@@ -16,6 +16,7 @@ const COMPANY = {
 };
 
 const LOGO_FILE = 'LOGO ALDIGENS2.jpeg';
+const RECEIVED_PO_CACHE_KEY = 'aldigens_received_po_numbers';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -304,10 +305,38 @@ function printPurchaseOrder(po) {
     printWindow.document.close();
 }
 
+const getReceivedPoSet = () => {
+    try {
+        const list = JSON.parse(localStorage.getItem(RECEIVED_PO_CACHE_KEY) || '[]');
+        return new Set(list.map((v) => String(v).trim().toLowerCase()));
+    } catch {
+        return new Set();
+    }
+};
+
+const addReceivedPoToCache = (poNumbers = []) => {
+    try {
+        const set = getReceivedPoSet();
+        poNumbers.filter(Boolean).forEach((num) => set.add(String(num).trim().toLowerCase()));
+        localStorage.setItem(RECEIVED_PO_CACHE_KEY, JSON.stringify(Array.from(set)));
+    } catch {
+        // abaikan error storage
+    }
+};
+
+const isPoAlreadyReceived = (po, receivedSet) => {
+    const statusStr = String(po?.status || '').toLowerCase();
+    if (statusStr.includes('received') || statusStr === 'sudah diterima') return true;
+    const keys = [po?.po_number, po?.customer_po_number, po?.id].filter(Boolean);
+    return keys.some((k) => receivedSet.has(String(k).trim().toLowerCase()));
+};
+
 export default function POList() {
     const [purchaseOrders, setPurchaseOrders] = useState(() => {
         try {
-            return JSON.parse(localStorage.getItem('aldigens_purchase_orders') || localStorage.getItem('purchase_orders') || '[]');
+            const receivedSet = getReceivedPoSet();
+            const raw = JSON.parse(localStorage.getItem('aldigens_purchase_orders') || localStorage.getItem('purchase_orders') || '[]');
+            return raw.map((po) => (isPoAlreadyReceived(po, receivedSet) ? { ...po, status: 'Received (RI)' } : po));
         } catch {
             return [];
         }
@@ -346,19 +375,60 @@ export default function POList() {
     const fetchPurchaseOrders = async () => {
         if (purchaseOrders.length === 0) setLoading(true);
         try {
-            const response = await api.get('/purchase-orders').catch(() => null);
-            const apiData = response?.data?.data || response?.data;
+            const [poResponse, riResponse] = await Promise.all([
+                api.get('/purchase-orders').catch(() => null),
+                api.get('/receive-items').catch(() => null),
+            ]);
+
+            const apiData = poResponse?.data?.data || poResponse?.data;
+            const riData = riResponse?.data?.data || riResponse?.data || [];
             const localData = JSON.parse(localStorage.getItem('aldigens_purchase_orders') || localStorage.getItem('purchase_orders') || '[]');
+
+            // Kumpulkan seluruh nomor PO yang sudah pernah diproses ke Receive Item (dari API RI, localStorage RI, & cache)
+            const receivedSet = getReceivedPoSet();
+            localData.forEach((po) => {
+                if (String(po?.status || '').toLowerCase().includes('received')) {
+                    if (po.po_number) receivedSet.add(String(po.po_number).trim().toLowerCase());
+                    if (po.customer_po_number) receivedSet.add(String(po.customer_po_number).trim().toLowerCase());
+                    if (po.id) receivedSet.add(String(po.id).trim().toLowerCase());
+                }
+            });
+
+            const localRiList = JSON.parse(localStorage.getItem('aldigens_receive_items') || localStorage.getItem('receive_items') || '[]');
+            [...(Array.isArray(riData) ? riData : []), ...(Array.isArray(localRiList) ? localRiList : [])].forEach((ri) => {
+                const ref = ri?.poRef || ri?.po_ref || ri?.po_number || ri?.reference_number;
+                if (ref) receivedSet.add(String(ref).trim().toLowerCase());
+                const notes = String(ri?.notes || '');
+                const match = notes.match(/PO Ref:\s*([^|\s]+)/i);
+                if (match && match[1]) receivedSet.add(String(match[1]).trim().toLowerCase());
+            });
+
+            addReceivedPoToCache(Array.from(receivedSet));
 
             if (Array.isArray(apiData) && apiData.length > 0) {
                 const mergedMap = new Map();
                 localData.forEach((item) => mergedMap.set(item.po_number || item.id, item));
-                apiData.forEach((item) => mergedMap.set(item.po_number || item.id, item));
-                const merged = Array.from(mergedMap.values());
+                apiData.forEach((item) => {
+                    const key = item.po_number || item.id;
+                    const existingLocal = mergedMap.get(key);
+                    const mergedItem = { ...existingLocal, ...item };
+                    if (isPoAlreadyReceived(mergedItem, receivedSet) || isPoAlreadyReceived(existingLocal, receivedSet)) {
+                        mergedItem.status = 'Received (RI)';
+                    }
+                    mergedMap.set(key, mergedItem);
+                });
+
+                const merged = Array.from(mergedMap.values()).map((po) =>
+                    isPoAlreadyReceived(po, receivedSet) ? { ...po, status: 'Received (RI)' } : po
+                );
                 setPurchaseOrders(merged);
                 localStorage.setItem('aldigens_purchase_orders', JSON.stringify(merged));
             } else {
-                setPurchaseOrders(localData);
+                const normalizedLocal = localData.map((po) =>
+                    isPoAlreadyReceived(po, receivedSet) ? { ...po, status: 'Received (RI)' } : po
+                );
+                setPurchaseOrders(normalizedLocal);
+                localStorage.setItem('aldigens_purchase_orders', JSON.stringify(normalizedLocal));
             }
         } catch {
             // tetap gunakan data lokal yang sudah dimuat
@@ -513,6 +583,7 @@ export default function POList() {
 
             if (targetPO) {
                 const poItems = targetPO.items || [];
+                const poRefNumber = targetPO.po_number || targetPO.customer_po_number;
 
                 const payload = {
                     receiveNo: `RI-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -520,10 +591,13 @@ export default function POList() {
                     vendorName: targetPO.customer_name || targetPO.supplier_name || targetPO.vendor_name || 'Supplier Umum',
                     vendor_name: targetPO.customer_name || targetPO.supplier_name || targetPO.vendor_name || 'Supplier Umum',
                     supplier_name: targetPO.customer_name || targetPO.supplier_name || targetPO.vendor_name || 'Supplier Umum',
-                    poRef: targetPO.po_number || targetPO.customer_po_number,
+                    poRef: poRefNumber,
+                    po_ref: poRefNumber,
+                    po_id: targetPO.id,
                     status: 'Completed',
-                    notes: `PO Ref: ${targetPO.po_number || 'PO'} | Vendor: ${targetPO.customer_name || targetPO.supplier_name || 'Supplier Umum'}`,
+                    notes: `PO Ref: ${poRefNumber || 'PO'} | Vendor: ${targetPO.customer_name || targetPO.supplier_name || 'Supplier Umum'}`,
                     items: poItems.map(item => ({
+                        product_id: item.product_id || null,
                         part_number: item.part_number || '',
                         description: item.description || '',
                         qty: Number(item.qty || item.quantity || 1),
@@ -532,6 +606,19 @@ export default function POList() {
                 };
 
                 await api.post('/receive-items', payload);
+
+                // Sinkronkan status PO di database backend agar permanen saat refresh
+                if (targetPO.id) {
+                    await api.put(`/purchase-orders/${targetPO.id}`, {
+                        ...targetPO,
+                        status: 'Received (RI)',
+                    }).catch(() =>
+                        api.patch(`/purchase-orders/${targetPO.id}/status`, { status: 'Received (RI)' }).catch(() => null)
+                    );
+                }
+
+                // Kunci permanen di cache lokal berdasarkan po_number & id
+                addReceivedPoToCache([targetPO.po_number, targetPO.customer_po_number, targetPO.id]);
             }
 
             const updated = purchaseOrders.map(po => {
@@ -581,42 +668,45 @@ export default function POList() {
                     </thead>
                     <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                         {pagination.paginatedItems.length > 0 ? (
-                            pagination.paginatedItems.map((po, idx) => (
-                                <tr key={po.id || idx}>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900 dark:text-slate-100">
-                                        {po.po_number} <br/><span className="text-xs text-slate-500">{po.customer_name || po.supplier_name}</span>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{po.date || po.po_date}</td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm">
-                                        <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
-                                            po.status?.includes('Received') || po.status?.includes('Completed') || po.status === 'Sudah Diterima'
-                                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' 
-                                                : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                                        }`}>
-                                            {po.status || 'Pending'}
-                                        </span>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium space-x-2">
-                                        <button
-                                            onClick={() => handlePrintPO(po)}
-                                            className="text-emerald-600 bg-emerald-50 px-3 py-1 rounded transition inline-flex items-center space-x-1 cursor-pointer"
-                                        >
-                                            <Printer className="h-3.5 w-3.5" />
-                                            <span>Cetak</span>
-                                        </button>
-                                        {!po.status?.includes('Received') ? (
+                            pagination.paginatedItems.map((po, idx) => {
+                                const alreadyReceived = String(po.status || '').toLowerCase().includes('received');
+                                return (
+                                    <tr key={po.id || idx}>
+                                        <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900 dark:text-slate-100">
+                                            {po.po_number} <br/><span className="text-xs text-slate-500">{po.customer_name || po.supplier_name}</span>
+                                        </td>
+                                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{po.date || po.po_date}</td>
+                                        <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                            <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                                                alreadyReceived || po.status?.includes('Completed') || po.status === 'Sudah Diterima'
+                                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' 
+                                                    : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                            }`}>
+                                                {alreadyReceived ? 'Received (RI)' : (po.status || 'Pending')}
+                                            </span>
+                                        </td>
+                                        <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium space-x-2">
                                             <button
-                                                onClick={() => handleConvertToReceiveItem(po.id || po.po_number)}
-                                                className="text-indigo-600 bg-indigo-50 px-3 py-1 rounded transition cursor-pointer"
+                                                onClick={() => handlePrintPO(po)}
+                                                className="text-emerald-600 bg-emerald-50 px-3 py-1 rounded transition inline-flex items-center space-x-1 cursor-pointer"
                                             >
-                                                Proses ke Receive Item
+                                                <Printer className="h-3.5 w-3.5" />
+                                                <span>Cetak</span>
                                             </button>
-                                        ) : (
-                                            <span className="text-gray-400 italic">Sudah Diterima</span>
-                                        )}
-                                    </td>
-                                </tr>
-                            ))
+                                            {!alreadyReceived ? (
+                                                <button
+                                                    onClick={() => handleConvertToReceiveItem(po.id || po.po_number)}
+                                                    className="text-indigo-600 bg-indigo-50 px-3 py-1 rounded transition cursor-pointer"
+                                                >
+                                                    Proses ke Receive Item
+                                                </button>
+                                            ) : (
+                                                <span className="text-gray-400 italic">Sudah Diterima</span>
+                                            )}
+                                        </td>
+                                    </tr>
+                                );
+                            })
                         ) : (
                             <tr><td colSpan="4" className="px-6 py-4 text-center text-sm text-slate-500">Belum ada data Purchase Order.</td></tr>
                         )}

@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
-import api, { getProducts } from '../services/api';
+import api from '../services/api';
 import { swalToast } from '../utils/swal';
 
 const PRODUCT_RESULT_STORAGE_KEY = 'aldigens_product_result';
@@ -23,14 +23,10 @@ export default function ProductResult() {
   });
 
   const [workOrders, setWorkOrders] = useState([]);
-  const [products, setProducts] = useState([]);
 
   useEffect(() => {
     const savedWO = JSON.parse(localStorage.getItem(WO_STORAGE_KEY) || '[]');
     setWorkOrders(savedWO);
-    getProducts()
-      .then((res) => setProducts(res?.data?.data || res?.data || []))
-      .catch(() => {});
   }, []);
 
   const [formData, setFormData] = useState({
@@ -112,25 +108,10 @@ export default function ProductResult() {
 
     setSaving(true);
     try {
-      await api.post('/product-results', formData).catch(() => null);
+      const response = await api.post('/product-results', formData);
 
-      // Jika disetujui dan produk terdaftar di Inventory, tambahkan stok barang jadi
+      // Tandai Work Order terkait menjadi Selesai saat disetujui masuk gudang
       if (formData.status === 'Disetujui') {
-        const matchedProduct =
-          products.find((p) => String(p.id) === String(formData.product_id)) ||
-          products.find((p) => String(p.name || '').toLowerCase() === String(formData.product || '').toLowerCase());
-
-        if (matchedProduct) {
-          const nextStock = Number(matchedProduct.stock || 0) + Number(formData.qtyIn || 0);
-          await api
-            .put(`/products/${matchedProduct.id}`, {
-              ...matchedProduct,
-              stock: nextStock,
-            })
-            .catch(() => null);
-        }
-
-        // Tandai Work Order terkait menjadi Selesai
         const updatedWO = workOrders.map((w) =>
           w.woNo === formData.refWO ? { ...w, status: 'Selesai', finish_date: formData.date } : w
         );
@@ -138,13 +119,16 @@ export default function ProductResult() {
         localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(updatedWO));
       }
 
-      const payload = { id: formData.prNo, ...formData };
+      const payload = { id: response.data?.data?.id || formData.prNo, ...formData };
       const updated = [payload, ...productResults];
       setProductResults(updated);
       localStorage.setItem(PRODUCT_RESULT_STORAGE_KEY, JSON.stringify(updated));
 
       if (typeof swalToast === 'function') {
-        swalToast(`Hasil produksi ${formData.product} berhasil dicatat!`, 'success');
+        swalToast(
+          response.data?.message || `Hasil produksi ${formData.product} berhasil masuk ke Inventory!`,
+          'success'
+        );
       }
       setViewMode('list');
     } catch (error) {
@@ -178,7 +162,7 @@ export default function ProductResult() {
               <div>
                 <h2 className="text-xl font-bold text-white">Catat Hasil Produksi (Product Result)</h2>
                 <p className="text-sm text-slate-400">
-                  Setor barang jadi hasil rakitan ke gudang berdasarkan Work Order.
+                  Setor barang jadi hasil rakitan ke gudang Inventory berdasarkan Work Order.
                 </p>
               </div>
             </div>
@@ -310,7 +294,6 @@ export default function ProductResult() {
 
   return (
     <div className="p-4 md:p-8 w-full max-w-full space-y-6">
-      {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
         <div className="flex items-center gap-4">
           <div className="bg-emerald-500/20 border border-emerald-500/30 p-3 rounded-xl shadow">
@@ -333,7 +316,6 @@ export default function ProductResult() {
         </button>
       </div>
 
-      {/* 3 Kartu KPI */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
           <div>
@@ -374,7 +356,6 @@ export default function ProductResult() {
         </div>
       </div>
 
-      {/* Tabel Utama */}
       <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">

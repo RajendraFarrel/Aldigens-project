@@ -1,9 +1,14 @@
-﻿import React, { useState, useEffect, useMemo } from 'react';
-import { Search, Plus, Filter, MoreVertical, ArrowLeft, Save, Trash2, Printer, CheckCircle2, Box } from 'lucide-react';
+﻿import { useState, useEffect, useMemo } from 'react';
+import {
+  Search, Plus, Filter, MoreVertical, ArrowLeft, Save, Trash2, Printer, CheckCircle2, Box,
+} from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
+import api from '../services/api';
 import { swalToast } from '../utils/swal';
-import axios from 'axios';
+
+const MR_STORAGE_KEY = 'aldigens_material_release';
+const WO_STORAGE_KEY = 'aldigens_wo';
 
 export default function MaterialRelease() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -14,20 +19,20 @@ export default function MaterialRelease() {
   const [loading, setLoading] = useState(false);
   const [formError, setFormError] = useState(null);
 
-  const fetchMaterialReleases = async () => {
+  const fetchMaterialReleases = () => {
     try {
-      const saved = localStorage.getItem('aldigens_material_release');
+      const saved = localStorage.getItem(MR_STORAGE_KEY);
       if (saved) {
         setMaterialReleases(JSON.parse(saved));
       }
     } catch (error) {
-      console.error("Error fetching material releases:", error);
+      console.error('Error fetching material releases:', error);
     }
   };
 
   useEffect(() => {
     fetchMaterialReleases();
-    const savedWO = localStorage.getItem('aldigens_wo');
+    const savedWO = localStorage.getItem(WO_STORAGE_KEY);
     if (savedWO) {
       setWorkOrders(JSON.parse(savedWO));
     }
@@ -39,7 +44,7 @@ export default function MaterialRelease() {
     date: new Date().toISOString().split('T')[0],
     pic: '',
     status: 'Dikeluarkan',
-    materials: []
+    materials: [],
   });
 
   const filteredRelease = useMemo(() => {
@@ -66,56 +71,61 @@ export default function MaterialRelease() {
 
   const handleOpenAddForm = () => {
     setFormError(null);
+    const latestWO = JSON.parse(localStorage.getItem(WO_STORAGE_KEY) || '[]');
+    setWorkOrders(latestWO);
     setFormData({
       mrNo: `MR-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`,
       refWO: '',
       date: new Date().toISOString().split('T')[0],
       pic: '',
       status: 'Dikeluarkan',
-      materials: []
+      materials: [],
     });
     setViewMode('form');
   };
 
   const handleWoChange = (e) => {
     const selectedWoNo = e.target.value;
-    const wo = workOrders.find(w => w.woNo === selectedWoNo);
-    
+    const wo = workOrders.find((w) => w.woNo === selectedWoNo);
+
     if (wo) {
-      const multiplier = Number(wo.targetQty || 1);
+      const baseOutput = Number(wo.bom_output_qty || 1);
+      const multiplier = Number(wo.targetQty || 1) / (baseOutput > 0 ? baseOutput : 1);
       const rawList = wo.raw_materials || [];
-      
-      const combined = rawList.map(m => ({
+
+      const combined = rawList.map((m) => ({
+        product_id: m.product_id || null,
+        part_number: m.part_number || m.part_no1 || '',
         desc: m.desc || m.description || m.itemName || 'Material',
-        qty: Number(m.qty || 1) * multiplier,
-        unit: m.unit || 'Set'
+        qty: Math.ceil(Number(m.qty || 1) * multiplier),
+        unit: m.unit || 'PCS',
       }));
 
       if (combined.length === 0 && wo.items) {
-        wo.items.forEach(it => {
+        wo.items.forEach((it) => {
           combined.push({
+            product_id: it.product_id || null,
+            part_number: it.part_number || '',
             desc: it.description || it.desc || 'Komponen',
             qty: Number(it.target_qty || it.qty_sent || 1),
-            unit: it.unit || 'Set'
+            unit: it.unit || 'PCS',
           });
         });
       }
 
-      setFormData(prev => ({
+      setFormData((prev) => ({
         ...prev,
         refWO: selectedWoNo,
-        materials: combined
+        materials: combined,
       }));
     } else {
-      setFormData(prev => ({ ...prev, refWO: '', materials: [] }));
+      setFormData((prev) => ({ ...prev, refWO: '', materials: [] }));
     }
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
     setFormError(null);
-
-    console.log("Tombol Simpan diklik! Data yang akan dikirim:", formData); // Cek apakah ini muncul di console F12
 
     if (!formData.refWO) {
       setFormError('Pilih referensi Work Order terlebih dahulu!');
@@ -129,31 +139,34 @@ export default function MaterialRelease() {
 
     setLoading(true);
     try {
-      // Ubah sementara menggunakan URL absolut lengkap atau pastikan axios terpanggil
-      const response = await axios.post('http://localhost:8000/api/material-releases', formData, {
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('auth_token')}`
-        }
-      });
-      
-      console.log("Respon dari Backend Laravel:", response.data);
+      const response = await api.post('/material-releases', formData);
 
-      alert('Sukses! Dokumen disimpan dan Stok di MySQL terpotong.');
-      
-      const payload = { id: formData.mrNo, ...formData };
+      if (formData.status === 'Dikeluarkan') {
+        const updatedWO = workOrders.map((w) =>
+          w.woNo === formData.refWO && w.status === 'Menunggu' ? { ...w, status: 'Dalam Proses' } : w
+        );
+        setWorkOrders(updatedWO);
+        localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(updatedWO));
+      }
+
+      const payload = { id: response.data?.data?.id || formData.mrNo, ...formData };
       const updated = [payload, ...materialReleases];
       setMaterialReleases(updated);
-      localStorage.setItem('aldigens_material_release', JSON.stringify(updated));
-      
+      localStorage.setItem(MR_STORAGE_KEY, JSON.stringify(updated));
+
+      if (typeof swalToast === 'function') {
+        swalToast(
+          response.data?.message || 'Material Release disimpan & stok komponen terpotong!',
+          'success'
+        );
+      }
+
       setViewMode('list');
     } catch (error) {
-      console.error("Detail Error Axios:", error);
       if (error.response) {
-        setFormError(`Gagal dari Server: ${error.response.data.message || JSON.stringify(error.response.data)}`);
+        setFormError(error.response.data?.message || JSON.stringify(error.response.data));
       } else if (error.request) {
-        setFormError('Server Laravel di http://localhost:8000 tidak merespons sama sekali!');
+        setFormError('Server Laravel tidak merespons. Pastikan backend aktif.');
       } else {
         setFormError(`Error: ${error.message}`);
       }
@@ -164,9 +177,9 @@ export default function MaterialRelease() {
 
   const handleDelete = (id) => {
     if (window.confirm('Apakah Anda yakin ingin menghapus dokumen Material Release ini?')) {
-      const updated = materialReleases.filter(item => item.id !== id);
+      const updated = materialReleases.filter((item) => item.id !== id);
       setMaterialReleases(updated);
-      localStorage.setItem('aldigens_material_release', JSON.stringify(updated));
+      localStorage.setItem(MR_STORAGE_KEY, JSON.stringify(updated));
       setActiveMenuId(null);
     }
   };
@@ -199,7 +212,7 @@ export default function MaterialRelease() {
               <tr><th class="center" style="width: 40px;">No</th><th>Deskripsi Material / Komponen</th><th class="center" style="width: 80px;">Kuantitas</th><th class="center" style="width: 80px;">Satuan</th></tr>
             </thead>
             <tbody>
-              ${(item.materials || []).map((m, idx) => `<tr><td class="center">${idx+1}</td><td>${m.desc}</td><td class="center">${m.qty}</td><td class="center">${m.unit}</td></tr>`).join('')}
+              ${(item.materials || []).map((m, idx) => `<tr><td class="center">${idx + 1}</td><td>${m.desc}</td><td class="center">${m.qty}</td><td class="center">${m.unit}</td></tr>`).join('')}
             </tbody>
           </table>
           <br/><br/>
@@ -222,12 +235,19 @@ export default function MaterialRelease() {
         <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 p-8">
           <div className="flex items-center justify-between mb-8 pb-4 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-3">
-              <button onClick={() => setViewMode('list')} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer">
+              <button
+                onClick={() => setViewMode('list')}
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer"
+              >
                 <ArrowLeft className="h-5 w-5 text-slate-500" />
               </button>
               <div>
-                <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100">Rilis Bahan Baku (Material Release)</h2>
-                <p className="text-xs text-slate-500">Keluarkan material berdasarkan referensi Work Order</p>
+                <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100">
+                  Rilis Bahan Baku (Material Release)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Keluarkan komponen satuan dari Inventory berdasarkan referensi Work Order
+                </p>
               </div>
             </div>
             <span className="px-3 py-1 bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 rounded-full text-xs font-semibold">
@@ -238,43 +258,68 @@ export default function MaterialRelease() {
           <form onSubmit={handleSave} className="space-y-6">
             {formError && (
               <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl text-rose-700 dark:text-rose-300 text-sm flex items-start gap-3">
-                <span className="font-bold">⚠️ Perhatian:</span>
+                <span className="font-bold">Perhatian:</span>
                 <div className="flex-1">{formError}</div>
               </div>
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-50 dark:bg-slate-950/50 p-5 rounded-xl border border-slate-200/60 dark:border-slate-800">
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Pilih Work Order (WO)</label>
-                <select required value={formData.refWO} onChange={handleWoChange} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  Pilih Work Order (WO)
+                </label>
+                <select
+                  required
+                  value={formData.refWO}
+                  onChange={handleWoChange}
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
+                >
                   <option value="">-- Pilih Referensi WO --</option>
-                  {workOrders.map(wo => (
+                  {workOrders.map((wo) => (
                     <option key={wo.id || wo.woNo} value={wo.woNo}>
-                      {wo.woNo} {wo.product || wo.model_bracket}
+                      {wo.woNo} — {wo.product || wo.model_bracket}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Penanggung Jawab (PIC)</label>
-                <input required type="text" placeholder="Nama petugas gudang..." value={formData.pic} onChange={e => setFormData({...formData, pic: e.target.value})} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white" />
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  Penanggung Jawab (PIC)
+                </label>
+                <input
+                  required
+                  type="text"
+                  placeholder="Nama petugas gudang..."
+                  value={formData.pic}
+                  onChange={(e) => setFormData({ ...formData, pic: e.target.value })}
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
+                />
               </div>
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Status Dokumen</label>
-                <select value={formData.status} onChange={e => setFormData({...formData, status: e.target.value})} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white">
-                  <option value="Dikeluarkan">Dikeluarkan</option>
-                  <option value="Draft">Draft</option>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  Status Dokumen
+                </label>
+                <select
+                  value={formData.status}
+                  onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
+                >
+                  <option value="Dikeluarkan">Dikeluarkan (Potong Stok Komponen)</option>
+                  <option value="Draft">Draft (Belum Potong Stok)</option>
                 </select>
               </div>
             </div>
 
             <div>
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3">Daftar Komponen Material</h3>
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3">
+                Daftar Komponen Material
+              </h3>
               <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-100 dark:bg-slate-950 text-slate-500 text-xs uppercase font-semibold">
                     <tr>
                       <th className="px-4 py-3 w-12 text-center">#</th>
+                      <th className="px-4 py-3">Part Number</th>
                       <th className="px-4 py-3">Deskripsi Komponen</th>
                       <th className="px-4 py-3 w-36">Kuantitas</th>
                       <th className="px-4 py-3 w-32">Satuan</th>
@@ -282,18 +327,32 @@ export default function MaterialRelease() {
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
                     {formData.materials.length === 0 ? (
-                      <tr><td colSpan="4" className="px-4 py-8 text-center text-slate-400">Pilih Work Order di atas untuk memuat daftar material.</td></tr>
+                      <tr>
+                        <td colSpan="5" className="px-4 py-8 text-center text-slate-400">
+                          Pilih Work Order di atas untuk memuat daftar material.
+                        </td>
+                      </tr>
                     ) : (
                       formData.materials.map((m, idx) => (
                         <tr key={idx}>
                           <td className="px-4 py-3 text-center text-slate-400">{idx + 1}</td>
+                          <td className="px-4 py-3 font-mono text-xs text-indigo-400">
+                            {m.part_number || '-'}
+                          </td>
                           <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200">{m.desc}</td>
                           <td className="px-4 py-3">
-                            <input type="number" min="0.01" step="any" value={m.qty} onChange={e => {
-                              const updated = [...formData.materials];
-                              updated[idx].qty = Number(e.target.value);
-                              setFormData({...formData, materials: updated});
-                            }} className="w-full px-3 py-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded text-sm dark:text-white outline-none focus:ring-1 focus:ring-blue-500" />
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={m.qty}
+                              onChange={(e) => {
+                                const updated = [...formData.materials];
+                                updated[idx].qty = Number(e.target.value);
+                                setFormData({ ...formData, materials: updated });
+                              }}
+                              className="w-full px-3 py-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded text-sm dark:text-white outline-none focus:ring-1 focus:ring-blue-500"
+                            />
                           </td>
                           <td className="px-4 py-3 text-slate-600 dark:text-slate-400">{m.unit}</td>
                         </tr>
@@ -305,8 +364,19 @@ export default function MaterialRelease() {
             </div>
 
             <div className="flex justify-end gap-3 pt-6 border-t border-slate-200 dark:border-slate-800">
-              <button type="button" onClick={() => setViewMode('list')} className="px-6 py-2.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl font-medium transition cursor-pointer" disabled={loading}>Batal</button>
-              <button type="submit" disabled={loading} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/25 transition cursor-pointer disabled:opacity-50">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className="px-6 py-2.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl font-medium transition cursor-pointer"
+                disabled={loading}
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/25 transition cursor-pointer disabled:opacity-50"
+              >
                 <Save className="h-4 w-4" /> {loading ? 'Menyimpan...' : 'Simpan Pengeluaran Bahan'}
               </button>
             </div>
@@ -323,9 +393,9 @@ export default function MaterialRelease() {
           <div className="flex items-center gap-3">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-              <input 
-                type="text" 
-                placeholder="Cari no. rilis, WO, atau PIC..." 
+              <input
+                type="text"
+                placeholder="Cari no. rilis, WO, atau PIC..."
                 className="pl-9 pr-4 py-2 w-full sm:w-72 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-slate-200"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
@@ -335,8 +405,11 @@ export default function MaterialRelease() {
               <Filter className="h-4 w-4" />
             </button>
           </div>
-          
-          <button onClick={handleOpenAddForm} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition shadow-sm cursor-pointer">
+
+          <button
+            onClick={handleOpenAddForm}
+            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition shadow-sm cursor-pointer"
+          >
             <Plus className="h-4 w-4" />
             Rilis Bahan Baku
           </button>
@@ -372,13 +445,17 @@ export default function MaterialRelease() {
                     <td className="px-6 py-4 text-slate-500 dark:text-slate-400">{item.refWO}</td>
                     <td className="px-6 py-4">{item.pic}</td>
                     <td className="px-6 py-4">
-                      <span className={`px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 w-max ${getStatusBadge(item.status)}`}>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 w-max ${getStatusBadge(
+                          item.status
+                        )}`}
+                      >
                         {item.status === 'Dikeluarkan' && <CheckCircle2 className="h-3 w-3" />}
                         {item.status}
                       </span>
                     </td>
                     <td className="px-6 py-4 text-center relative">
-                      <button 
+                      <button
                         onClick={() => setActiveMenuId(activeMenuId === item.id ? null : item.id)}
                         className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
@@ -387,13 +464,13 @@ export default function MaterialRelease() {
 
                       {activeMenuId === item.id && (
                         <div className="absolute right-12 top-10 w-44 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-20 text-left">
-                          <button 
+                          <button
                             onClick={() => handlePrint(item)}
                             className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
                           >
                             <Printer className="h-4 w-4 text-emerald-500" /> Cetak Slip Rilis
                           </button>
-                          <button 
+                          <button
                             onClick={() => handleDelete(item.id)}
                             className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 border-t border-slate-100 dark:border-slate-700 cursor-pointer"
                           >

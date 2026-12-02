@@ -6,9 +6,6 @@ import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
 
-// ============================================================
-// TEMPLATE CETAK SALES ORDER (mengikuti format Sales Order fisik / Accurate)
-// ============================================================
 const PRINT_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
   address: ['Ruko Bekasi Mas Blok C-25', 'Jl. Jend Ahmad Yani, Margajaya', 'Bekasi Selatan - 17141'],
@@ -73,7 +70,7 @@ const normalizeSalesOrderForPrint = (so = {}) => {
     subTotal,
     discount,
     ppn,
-    taxPct: so.tax_percentage ?? 11,
+    taxPct: ppn > 0 ? (so.tax_percentage ?? 11) : 0,
     total: subTotal - discount + ppn,
   };
 };
@@ -253,7 +250,6 @@ export default function SalesOrder() {
   const [activeMenuId, setActiveMenuId] = useState(null);
   const [editingId, setEditingId] = useState(null);
 
-  // State Master Data
   const [masterProducts, setMasterProducts] = useState([]);
   const [masterCustomers, setMasterCustomers] = useState([]);
   const [customerParts, setCustomerParts] = useState([]);
@@ -284,7 +280,7 @@ export default function SalesOrder() {
       let prods = res.data?.data || res.data || [];
       if (!Array.isArray(prods)) prods = Object.values(prods);
       setMasterProducts(prods);
-    } catch (e) {
+    } catch {
       const fallback = JSON.parse(localStorage.getItem('aldigens_products') || '[]');
       setMasterProducts(fallback);
     } finally {
@@ -298,7 +294,7 @@ export default function SalesOrder() {
       let dataCust = res.data?.data || res.data || [];
       if (!Array.isArray(dataCust)) dataCust = Object.values(dataCust);
       setMasterCustomers(dataCust);
-    } catch (e) {
+    } catch {
       const fallback = JSON.parse(localStorage.getItem('aldigens_master_customers') || '[]');
       setMasterCustomers(fallback);
     }
@@ -310,7 +306,7 @@ export default function SalesOrder() {
       let parts = res.data?.data || res.data || [];
       if (!Array.isArray(parts)) parts = Object.values(parts);
       setCustomerParts(parts);
-    } catch (e) {
+    } catch {
       const fallback = JSON.parse(localStorage.getItem('aldigens_customer_parts') || '[]');
       setCustomerParts(fallback);
     }
@@ -326,7 +322,6 @@ export default function SalesOrder() {
 
   const pagination = usePagination(filteredSalesOrders, 10);
 
-  // Generator otomatis 8 digit YYMM0001 (contoh: 26110001) real-time sesuai tahun & bulan
   const generateNewSoNumber = (targetDate = null) => {
     const d = targetDate ? new Date(targetDate) : new Date();
     const yy = String(d.getFullYear()).slice(-2);
@@ -374,7 +369,7 @@ export default function SalesOrder() {
 
       subTotal += totalItem;
       if ((it.tax_code || '').toUpperCase() === 'T') {
-        taxAmount += totalItem * ((formData.tax_percentage || 11) / 100);
+        taxAmount += totalItem * ((formData.tax_percentage ?? 11) / 100);
       }
     });
 
@@ -416,7 +411,7 @@ export default function SalesOrder() {
       refPo: item.refPo || item.reff_po || item.customer_po || '',
       salesman: item.salesman || item.admin_sales || 'Diah Ayu Komala',
       keterangan: item.keterangan || item.subject || '',
-      tax_percentage: item.tax_percentage || 11,
+      tax_percentage: item.tax_percentage ?? 11,
       items: (item.items || []).map(i => ({
         id: i.id || Date.now() + Math.random(),
         code: i.code || i.part_number || '',
@@ -558,6 +553,7 @@ export default function SalesOrder() {
 
     const currentSoNo = formData.soNo || generateNewSoNumber(formData.date);
     const { subTotal, taxAmount, grandTotal } = calculatedTotals;
+    const effectiveTaxPct = taxAmount > 0 ? Number(formData.tax_percentage || 11) : 0;
 
     const payload = {
       ...formData,
@@ -568,6 +564,7 @@ export default function SalesOrder() {
       customer_po: formData.refPo,
       ref_po: formData.refPo,
       subject: formData.keterangan,
+      tax_percentage: effectiveTaxPct,
       sub_total: subTotal,
       tax_amount: taxAmount,
       grand_total: grandTotal,
@@ -576,7 +573,8 @@ export default function SalesOrder() {
         part_number: it.code || it.part_number,
         description: it.name || it.description,
         qty_sent: it.qty || 1,
-        unit_price: it.price || 0
+        unit_price: it.price || 0,
+        tax_code: (it.tax_code || '').toUpperCase()
       }))
     };
 
@@ -609,6 +607,7 @@ export default function SalesOrder() {
     }
 
     const uniqueDoNumber = 'DO-' + Date.now().toString().slice(-6) + '-' + Math.floor(100 + Math.random() * 900);
+    const hasTax = Number(item.tax_amount || 0) > 0;
 
     const payload = {
       sales_order_id: null,
@@ -622,12 +621,15 @@ export default function SalesOrder() {
       vehicle_number: item.sentBy || 'B 1234 SZT',
       driver_name: 'Kurir Perusahaan',
       notes: 'Barang dikirim berdasarkan SO: ' + soNumber,
+      tax_percentage: hasTax ? Number(item.tax_percentage || 11) : 0,
       status: 'Draft',
       items: (item.items || []).map(i => ({
         part_number: i.code || i.part_number || '-',
         description: i.name || i.description || '-',
         qty_sent: i.qty || i.qty_sent || 1,
-        unit: i.unit || 'PCS'
+        unit: i.unit || 'PCS',
+        unit_price: i.price || i.unit_price || 0,
+        tax_code: i.tax_code || ''
       }))
     };
 
@@ -826,6 +828,7 @@ export default function SalesOrder() {
                               type="text"
                               maxLength="1"
                               placeholder="T"
+                              title="Isi T untuk kena PPN, kosongkan jika tanpa PPN"
                               value={item.tax_code || ''}
                               onChange={(e) => handleItemChange(item.id, 'tax_code', e.target.value.toUpperCase())}
                               className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white text-center font-bold"
@@ -854,7 +857,7 @@ export default function SalesOrder() {
                       <span>PPN (%):</span>
                       <select
                         value={formData.tax_percentage}
-                        onChange={(e) => setFormData({...formData, tax_percentage: Number(e.target.value.toUpperCase())})}
+                        onChange={(e) => setFormData({...formData, tax_percentage: Number(e.target.value)})}
                         className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 outline-none text-xs"
                       >
                         <option value={11}>11%</option>

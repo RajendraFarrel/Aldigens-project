@@ -10,9 +10,6 @@ const INVOICE_STORAGE_KEY = 'aldigens_invoices';
 const DO_STORAGE_KEY = 'aldigens_delivery_orders';
 const SO_STORAGE_KEY = 'aldigens_sales_orders';
 
-// ============================================================
-// TEMPLATE CETAK INVOICE (mengikuti format invoice fisik / Accurate)
-// ============================================================
 const PRINT_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
   address: ['Ruko Bekasi Mas Blok C-25', 'Jl. Jend Ahmad Yani, Margajaya', 'Bekasi Selatan - 17141'],
@@ -104,7 +101,7 @@ const normalizeInvoiceForPrint = (inv = {}) => {
     };
   });
 
-  const taxPct = Number(inv.tax_percentage ?? 11);
+  const taxPct = Number(inv.tax_percentage ?? 0);
   let subTotal = inv.sub_total ?? inv.subtotal ?? (items.length ? items.reduce((s, i) => s + i.total, 0) : null);
   let tax = inv.tax_amount ?? inv.tax ?? null;
   let grand = inv.grand_total ?? inv.total_amount ?? null;
@@ -279,7 +276,6 @@ ${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(
 </body>
 </html>`;
 }
-// ============================================================
 
 export default function Invoice() {
   const [invoices, setInvoices] = useState(() => {
@@ -326,12 +322,12 @@ export default function Invoice() {
     do_reference: '',
     customer_name: '',
     customer_address: '',
-    tax_percentage: 11,
+    tax_percentage: 0,
     notes: 'Pembayaran ditransfer ke rekening PT. Aldigens Putera Persada',
     items: [],
   });
 
-  const taxPct = Number(formData.tax_percentage ?? 11);
+  const taxPct = Number(formData.tax_percentage ?? 0);
   const formSubTotal = formData.items.reduce((acc, curr) => acc + calcLineTotal(curr), 0);
   const formTaxAmount = Math.round(formSubTotal * (taxPct / 100));
   const formGrandTotal = formSubTotal + formTaxAmount;
@@ -476,16 +472,33 @@ export default function Invoice() {
         matchedSoItem?.discount ?? matchedSoItem?.discount_percent ?? matchedSoItem?.disc_percent ?? it.discount ?? 0
       );
 
+      const itemTaxCode = String(matchedSoItem?.tax_code ?? it.tax_code ?? '').toUpperCase();
+
       return {
         part_number: it.part_number || it.code || matchedSoItem?.part_number || matchedSoItem?.code || '',
         description: it.description || it.name || matchedSoItem?.description || matchedSoItem?.name || it.part_number || '-',
         qty: Number(it.qty_sent ?? it.qty ?? it.quantity ?? 1),
         unit_price: finalPrice,
         discount: finalDisc,
+        tax_code: itemTaxCode,
       };
     });
 
-    const resolvedTax = Number(relatedSO?.tax_percentage ?? relatedSO?.tax_rate ?? selDO.tax_percentage ?? 11);
+    const hasTaxableItem = mappedItems.some((m) => m.tax_code === 'T');
+    let resolvedTax = 0;
+
+    if (relatedSO) {
+      const soHasTaxAmount = Number(relatedSO.tax_amount || 0) > 0;
+      if (soHasTaxAmount || hasTaxableItem) {
+        resolvedTax = Number(relatedSO.tax_percentage || 11);
+      } else {
+        resolvedTax = 0;
+      }
+    } else if (selDO.tax_percentage !== undefined && selDO.tax_percentage !== null) {
+      resolvedTax = Number(selDO.tax_percentage);
+    } else {
+      resolvedTax = hasTaxableItem ? 11 : 0;
+    }
 
     setFormData((prev) => ({
       ...prev,
@@ -496,7 +509,7 @@ export default function Invoice() {
         relatedSO?.billing_address ||
         relatedSO?.customer_address ||
         '',
-      tax_percentage: Number.isNaN(resolvedTax) ? 11 : resolvedTax,
+      tax_percentage: Number.isNaN(resolvedTax) ? 0 : resolvedTax,
       items: mappedItems,
     }));
   };
@@ -526,7 +539,7 @@ export default function Invoice() {
       do_reference: '',
       customer_name: '',
       customer_address: '',
-      tax_percentage: 11,
+      tax_percentage: 0,
       notes: 'Pembayaran ditransfer ke rekening PT. Aldigens Putera Persada',
       items: [],
     });
@@ -629,7 +642,7 @@ export default function Invoice() {
   };
 
   const selectedSubTotal = (selectedInvoice?.items || []).reduce((acc, curr) => acc + calcLineTotal(curr), 0);
-  const selectedTaxPct = Number(selectedInvoice?.tax_percentage ?? 11);
+  const selectedTaxPct = Number(selectedInvoice?.tax_percentage ?? 0);
   const selectedTaxAmount = Math.round(selectedSubTotal * (selectedTaxPct / 100));
   const selectedGrandTotal = selectedSubTotal + selectedTaxAmount;
 
@@ -802,7 +815,17 @@ export default function Invoice() {
                   <span className="text-slate-200 font-semibold">{formatRupiah(formSubTotal)}</span>
                 </div>
                 <div className="flex justify-between items-center text-sm font-medium text-slate-400">
-                  <span>PPN {taxPct}%:</span>
+                  <div className="flex items-center gap-2">
+                    <span>PPN:</span>
+                    <select
+                      value={taxPct}
+                      onChange={(e) => setFormData({ ...formData, tax_percentage: Number(e.target.value) })}
+                      className="bg-slate-800 border border-slate-600 text-slate-200 rounded-lg px-2 py-1 text-xs outline-none cursor-pointer"
+                    >
+                      <option value={0}>0% (Tanpa PPN)</option>
+                      <option value={11}>11%</option>
+                    </select>
+                  </div>
                   <span className="text-slate-200 font-semibold">{formatRupiah(formTaxAmount)}</span>
                 </div>
                 <div className="border-t border-slate-700/80 pt-3 flex justify-between items-center text-lg font-bold">

@@ -3,97 +3,127 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
 use App\Models\MaterialRelease;
+use App\Models\Product;
+use App\Services\InventoryStockService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class MaterialReleaseController extends Controller
 {
-    public function store(Request $request)
+    public function index()
     {
-        // 1. Mulai Transaksi Database
-        DB::beginTransaction();
+        return response()->json(['data' => MaterialRelease::with('details')->latest()->get()]);
+    }
+
+    public function store(Request $request, InventoryStockService $stockService)
+    {
+        $request->validate([
+            'mrNo' => 'required|string|max:100',
+            'refWO' => 'nullable|string|max:100',
+            'date' => 'required|date',
+            'pic' => 'nullable|string|max:150',
+            'status' => 'required|in:Draft,Dikeluarkan',
+            'materials' => 'required|array|min:1',
+            'materials.*.desc' => 'required|string',
+            'materials.*.qty' => 'required|numeric|min:0.001',
+            'materials.*.unit' => 'nullable|string|max:50',
+            'materials.*.product_id' => 'nullable|integer',
+            'materials.*.part_number' => 'nullable|string',
+        ]);
 
         try {
-            // 2. Simpan Dokumen Material Release
-            $mr = MaterialRelease::create([
-                'mr_no'  => $request->mrNo,
-                'ref_wo' => $request->refWO,
-                'date'   => $request->date,
-                'pic'    => $request->pic,
-                'status' => $request->status,
-            ]);
-
-            // Deteksi otomatis nama kolom di tabel inventories agar tidak error 1054
-            $hasItemName = Schema::hasColumn('inventories', 'item_name');
-            $hasName = Schema::hasColumn('inventories', 'name');
-            $hasProductName = Schema::hasColumn('inventories', 'product_name');
-            
-            // Deteksi otomatis nama kolom untuk stok
-            $stockColumn = 'stok'; // default
-            if (Schema::hasColumn('inventories', 'stock')) {
-                $stockColumn = 'stock';
-            } elseif (Schema::hasColumn('inventories', 'qty')) {
-                $stockColumn = 'qty';
-            } elseif (Schema::hasColumn('inventories', 'quantity')) {
-                $stockColumn = 'quantity';
-            }
-
-            // 3. Simpan Detail Material & POTONG STOK DI INVENTORY
-            foreach ($request->materials as $mat) {
-                $mr->details()->create([
-                    'item_desc' => $mat['desc'],
-                    'qty'       => $mat['qty'],
-                    'unit'      => $mat['unit'],
+            $mr = DB::transaction(function () use ($request, $stockService) {
+                $mr = MaterialRelease::create([
+                    'mr_no'  => $request->mrNo,
+                    'ref_wo' => $request->refWO,
+                    'date'   => $request->date,
+                    'pic'    => $request->pic,
+                    'status' => $request->status,
                 ]);
 
-                if ($request->status === 'Dikeluarkan') {
-                    $searchDesc = trim($mat['desc']);
-                    
-                    // Cari barang di database secara fleksibel berdasarkan nama/deskripsi terlebih dahulu
-                    $inventoryQuery = DB::table('inventories');
+                $context = [
+                    'user_id' => $request->user()?->id,
+                    'user_name' => $request->user()?->name,
+                    'reference_type' => 'MATERIAL_RELEASE',
+                    'reference_id' => $mr->id,
+                    'reference_number' => $mr->mr_no,
+                    'group_key' => (string) Str::uuid(),
+                    'notes' => "Pengeluaran bahan baku WO {$request->refWO} (PIC: {$request->pic})",
+                ];
 
-                    $inventoryQuery->where(function($query) use ($searchDesc, $hasItemName, $hasName, $hasProductName) {
-                        $hasMatched = false;
+                foreach ($request->materials as $mat) {
+                    $qty = (int) ceil((float) $mat['qty']);
+                    $unit = $mat['unit'] ?? 'PCS';
 
-                        if ($hasItemName) {
-                            $query->orWhere('item_name', 'LIKE', '%' . $searchDesc . '%');
-                            $hasMatched = true;
+                    $mr->details()->create([
+                        'item_desc' => $mat['desc'],
+                        'qty'       => $qty,
+                        'unit'      => $unit,
+                    ]);
+
+                    if ($request->status === 'Dikeluarkan') {
+                        $component = $this->resolveProduct($mat);
+                        if (!$component) {
+                            throw ValidationException::withMessages([
+                                'materials' => "Komponen '{$mat['desc']}' tidak ditemukan di master Inventory (Products).",
+                            ]);
                         }
-                        if ($hasName) {
-                            $query->orWhere('name', 'LIKE', '%' . $searchDesc . '%');
-                            $hasMatched = true;
-                        }
-                        if ($hasProductName) {
-                            $query->orWhere('product_name', 'LIKE', '%' . $searchDesc . '%');
-                            $hasMatched = true;
+                        if (strtoupper($component->item_type ?? '') === 'PRODUK JADI') {
+                            throw ValidationException::withMessages([
+                                'materials' => "{$component->name} bertipe PRODUK JADI, bukan komponen bahan baku.",
+                            ]);
                         }
 
-                        // Fallback jika tidak ada kolom nama standar, gunakan part_number
-                        if (!$hasMatched && Schema::hasColumn('inventories', 'part_number')) {
-                            $query->orWhere('part_number', 'LIKE', '%' . $searchDesc . '%');
-                        }
-                    });
-
-                    $inventory = $inventoryQuery->first();
-
-                    if ($inventory) {
-                        // Potong stok menggunakan nama kolom stok yang berhasil terdeteksi
-                        DB::table('inventories')
-                            ->where('id', $inventory->id)
-                            ->decrement($stockColumn, $mat['qty']);
+                        $stockService->adjust($component, $qty, 'PRODUKSI KELUAR', $context);
                     }
                 }
-            }
 
-            // 4. Jika semua sukses, simpan permanen ke MySQL
-            DB::commit();
-            return response()->json(['message' => 'Material Release berhasil disimpan & Stok terpotong!'], 201);
+                return $mr->load('details');
+            });
 
+            return response()->json([
+                'data' => $mr,
+                'message' => $request->status === 'Dikeluarkan'
+                    ? 'Material Release disimpan & stok komponen di Inventory berhasil dikurangi.'
+                    : 'Draft Material Release berhasil disimpan (stok belum berubah).',
+            ], 201);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'message' => collect($e->errors())->flatten()->first(),
+                'errors' => $e->errors(),
+            ], 422);
         } catch (\Exception $e) {
-            DB::rollback(); // Batalkan semua jika ada error
-            return response()->json(['error' => 'Gagal menyimpan: ' . $e->getMessage()], 500);
+            return response()->json([
+                'message' => 'Gagal menyimpan Material Release: ' . $e->getMessage(),
+            ], 500);
         }
+    }
+
+    private function resolveProduct(array $mat): ?Product
+    {
+        if (!empty($mat['product_id'])) {
+            $byId = Product::query()->lockForUpdate()->find($mat['product_id']);
+            if ($byId) return $byId;
+        }
+
+        if (!empty($mat['part_number'])) {
+            $byPart = Product::query()->lockForUpdate()->where('part_number', trim($mat['part_number']))->first();
+            if ($byPart) return $byPart;
+        }
+
+        $desc = trim($mat['desc'] ?? '');
+        if ($desc === '') return null;
+
+        return Product::query()
+            ->lockForUpdate()
+            ->where(function ($q) use ($desc) {
+                $q->where('part_number', $desc)
+                  ->orWhere('name', $desc)
+                  ->orWhere('name', 'LIKE', '%' . $desc . '%');
+            })
+            ->first();
     }
 }

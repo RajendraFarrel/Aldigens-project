@@ -4,6 +4,7 @@ import {
   Wallet, ArrowDownRight, ArrowUpRight, RefreshCw, PlusCircle, X,
   Car, Bike, Package, FileText, AlertTriangle, Wrench, ShieldAlert,
   Navigation, CheckCircle2, Plus, Trash2, TrendingUp, ShoppingCart, Pencil,
+  Factory,
 } from 'lucide-react';
 import { swalSuccess, swalError } from '../utils/swal';
 
@@ -101,6 +102,8 @@ const daysUntil = (dateStr) => {
 };
 
 export default function Dashboard() {
+  const [activeTab, setActiveTab] = useState('finance');
+
   const [summary, setSummary] = useState({
     total_cash_modal: 145500000,
     total_cash_in: 35200000,
@@ -108,7 +111,6 @@ export default function Dashboard() {
   });
   const [mutations, setMutations] = useState(DEFAULT_MUTATIONS);
 
-  // Cache produk instan agar daftar stok menipis langsung tampil (0 detik)
   const [products, setProducts] = useState(() => {
     try {
       const cached = localStorage.getItem(PRODUCTS_CACHE_KEY);
@@ -139,7 +141,7 @@ export default function Dashboard() {
   });
   const [workOrders, setWorkOrders] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem('aldigens_work_orders') || '[]');
+      return JSON.parse(localStorage.getItem('aldigens_work_orders') || localStorage.getItem('aldigens_wo') || '[]');
     } catch {
       return [];
     }
@@ -158,6 +160,7 @@ export default function Dashboard() {
     return DEFAULT_FLEET;
   });
   const [fleetFilter, setFleetFilter] = useState('ALL');
+  const [fleetSearch, setFleetSearch] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [isInputModalOpen, setIsInputModalOpen] = useState(false);
@@ -299,10 +302,13 @@ export default function Dashboard() {
         setPurchaseOrders(JSON.parse(localStorage.getItem('aldigens_purchase_orders') || '[]'));
       });
 
-    // 6. Work Orders (Manufaktur) - ambil langsung dari localStorage agar bebas 404
+    // 6. Work Orders (Manufaktur)
     try {
-      const localWOs = JSON.parse(localStorage.getItem('aldigens_work_orders') || '[]');
-      setWorkOrders(Array.isArray(localWOs) ? localWOs : []);
+      const woA = JSON.parse(localStorage.getItem('aldigens_work_orders') || '[]');
+      const woB = JSON.parse(localStorage.getItem('aldigens_wo') || '[]');
+      const mergedWO = [...(Array.isArray(woA) ? woA : []), ...(Array.isArray(woB) ? woB : [])];
+      const uniqueWO = Array.from(new Map(mergedWO.map((w) => [w.woNo || w.document_number || w.id, w])).values());
+      setWorkOrders(uniqueWO);
     } catch {
       setWorkOrders([]);
     }
@@ -312,7 +318,6 @@ export default function Dashboard() {
     fetchDashboardData();
   }, [fetchDashboardData]);
 
-  // Kirim 1 atau beberapa item kritis ke antrean Purchase Requisition tanpa reload
   const handleRequestPR = (itemsToOrder, remarksText = '') => {
     const queuePayload = {
       source: 'Dashboard Gudang / Inventory',
@@ -363,9 +368,19 @@ export default function Dashboard() {
   }, [fleet]);
 
   const filteredFleet = useMemo(() => {
-    if (fleetFilter === 'ALL') return fleet;
-    return fleet.filter((f) => f.type === fleetFilter);
-  }, [fleet, fleetFilter]);
+    const q = fleetSearch.trim().toLowerCase();
+    return fleet.filter((f) => {
+      const matchType = fleetFilter === 'ALL' || f.type === fleetFilter;
+      if (!matchType) return false;
+      if (!q) return true;
+      return (
+        String(f.plate_number || '').toLowerCase().includes(q) ||
+        String(f.name || '').toLowerCase().includes(q) ||
+        String(f.driver || '').toLowerCase().includes(q) ||
+        String(f.assignment || '').toLowerCase().includes(q)
+      );
+    });
+  }, [fleet, fleetFilter, fleetSearch]);
 
   const inventoryStats = useMemo(() => {
     const totalSku = products.length;
@@ -509,31 +524,45 @@ export default function Dashboard() {
     1
   );
 
+  const tabs = [
+    { id: 'finance', label: 'Ringkasan Bisnis & Keuangan', icon: Wallet },
+    { id: 'operations', label: 'Operasional & Manufaktur', icon: Factory },
+    { id: 'fleet', label: 'Aset Berjalan (Kendaraan)', icon: Car, badge: fleetStats.total },
+  ];
+
   return (
     <div className="p-6 space-y-6 bg-slate-50 dark:bg-slate-900 min-h-screen">
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Dashboard Operasional &amp; Keuangan</h1>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+            {activeTab === 'finance' && 'Ringkasan Bisnis & Keuangan'}
+            {activeTab === 'operations' && 'Operasional & Manufaktur'}
+            {activeTab === 'fleet' && 'Aset Berjalan (Kendaraan)'}
+          </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            PT. Aldigens Putera Persada &bull; Pemantauan Kas, Stok Gudang, Penjualan &amp; Aset Berjalan
+            PT. Aldigens Putera Persada &bull; Sistem Terintegrasi
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={openAddFleetModal}
-            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 px-3.5 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition cursor-pointer"
-          >
-            <Car className="h-4 w-4 text-sky-400" />
-            <span>+ Armada</span>
-          </button>
-          <button
-            onClick={() => setIsInputModalOpen(true)}
-            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition shadow-xs cursor-pointer"
-          >
-            <PlusCircle className="h-4 w-4" />
-            <span>Input Kas Masuk / Keluar</span>
-          </button>
+          {activeTab === 'fleet' && (
+            <button
+              onClick={openAddFleetModal}
+              className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-2 transition shadow-xs cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Tambah Kendaraan</span>
+            </button>
+          )}
+          {activeTab === 'finance' && (
+            <button
+              onClick={() => setIsInputModalOpen(true)}
+              className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition shadow-xs cursor-pointer"
+            >
+              <PlusCircle className="h-4 w-4" />
+              <span>Input Kas Masuk / Keluar</span>
+            </button>
+          )}
           <button
             onClick={fetchDashboardData}
             title="Muat ulang seluruh data"
@@ -544,439 +573,676 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* 4 Kartu KPI Utama */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
-        <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
-          <div>
-            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Kas &amp; Bank</p>
-            <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
-              Rp {Number(summary.total_cash_modal).toLocaleString('id-ID')}
-            </h3>
-            <span className="text-xs text-emerald-500 font-medium mt-1.5 inline-block">
-              +Rp {Number(summary.total_cash_in).toLocaleString('id-ID')} masuk
-            </span>
-          </div>
-          <div className="p-3.5 bg-blue-500/15 text-blue-400 rounded-xl">
-            <Wallet className="h-6 w-6" />
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
-          <div>
-            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Aset Berjalan</p>
-            <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
-              {fleetStats.mobilCount} Mobil &bull; {fleetStats.motorCount} Motor
-            </h3>
-            <span className="text-xs text-sky-400 font-medium mt-1.5 inline-block">
-              {fleetStats.standbyCount} Standby &bull; {fleetStats.onDutyCount} Jalan
-            </span>
-          </div>
-          <div className="p-3.5 bg-sky-500/15 text-sky-400 rounded-xl">
-            <Car className="h-6 w-6" />
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
-          <div>
-            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Persediaan Stok</p>
-            <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
-              {inventoryStats.totalSku} Item ({inventoryStats.totalQty.toLocaleString('id-ID')})
-            </h3>
-            <span className={`text-xs font-medium mt-1.5 inline-block ${inventoryStats.lowStockItems.length > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
-              {inventoryStats.lowStockItems.length} item stok menipis / habis
-            </span>
-          </div>
-          <div className="p-3.5 bg-amber-500/15 text-amber-400 rounded-xl">
-            <Package className="h-6 w-6" />
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
-          <div>
-            <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Penjualan &amp; Tagihan</p>
-            <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
-              Rp {Number(salesStats.totalInvoiceValue).toLocaleString('id-ID')}
-            </h3>
-            <span className="text-xs text-indigo-400 font-medium mt-1.5 inline-block">
-              {salesStats.unpaidCount} Inv Unpaid &bull; {salesStats.doCount} DO
-            </span>
-          </div>
-          <div className="p-3.5 bg-indigo-500/15 text-indigo-400 rounded-xl">
-            <FileText className="h-6 w-6" />
-          </div>
-        </div>
-      </div>
-
-      {/* Monitoring Aset Berjalan (Mobil & Motor) + Peringatan Pajak/Servis */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-          <div className="p-5 border-b border-slate-200 dark:border-slate-700 flex flex-wrap justify-between items-center gap-3">
-            <div>
-              <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
-                <Navigation className="w-4 h-4 text-sky-400" />
-                Status Aset Berjalan (Mobil &amp; Motor)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Klik badge status untuk mengganti kondisi operasional, atau klik ikon pensil untuk edit detail.
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-              {['ALL', 'Mobil', 'Motor'].map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setFleetFilter(tab)}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
-                    fleetFilter === tab
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+      {/* 3 Tab Navigasi Utama */}
+      <div className="flex flex-wrap gap-2 bg-white dark:bg-slate-800/80 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 w-fit">
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                isActive
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+              {typeof tab.badge === 'number' && (
+                <span
+                  className={`px-2 py-0.5 text-xs rounded-full font-bold ${
+                    isActive
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
                   }`}
                 >
-                  {tab === 'ALL' ? `Semua (${fleet.length})` : tab}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-700 text-sm">
-              <thead className="bg-slate-50 dark:bg-slate-900">
-                <tr>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Unit / Plat Nomor</th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Pemegang / Driver</th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Penugasan / Lokasi</th>
-                  <th className="px-5 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Status</th>
-                  <th className="px-5 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
-                {filteredFleet.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/40 transition">
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-3">
-                        <div className={`p-2 rounded-lg ${item.type === 'Mobil' ? 'bg-sky-500/15 text-sky-400' : 'bg-indigo-500/15 text-indigo-400'}`}>
-                          {item.type === 'Mobil' ? <Car className="w-4 h-4" /> : <Bike className="w-4 h-4" />}
-                        </div>
-                        <div>
-                          <p className="font-mono font-bold text-slate-900 dark:text-white">{item.plate_number}</p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">{item.name}</p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-700 dark:text-slate-200 font-medium">{item.driver || '-'}</td>
-                    <td className="px-5 py-3.5 text-xs text-slate-500 dark:text-slate-300">{item.assignment || '-'}</td>
-                    <td className="px-5 py-3.5 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleCycleFleetStatus(item)}
-                        title="Klik untuk ubah status"
-                        className={`px-3 py-1 rounded-full text-xs font-bold border transition cursor-pointer ${fleetStatusStyle(item.status)}`}
-                      >
-                        {item.status}
-                      </button>
-                    </td>
-                    <td className="px-5 py-3.5 text-center">
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditFleetModal(item)}
-                          title="Edit detail armada"
-                          className="p-1.5 text-sky-400 hover:bg-sky-500/15 rounded-lg transition cursor-pointer"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFleet(item)}
-                          title="Hapus unit"
-                          className="p-1.5 text-rose-400 hover:bg-rose-500/15 rounded-lg transition cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Radar Pajak STNK & Servis Berkala */}
-        <div className="lg:col-span-4 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-5 flex flex-col justify-between space-y-4">
-          <div className="space-y-4">
-            <div>
-              <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 text-amber-400" />
-                Radar Pajak STNK &amp; Servis
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Pengingat jatuh tempo STNK (H-30) &amp; jadwal servis berkala (H-14).
-              </p>
-            </div>
-
-            {fleetStats.alerts.length === 0 ? (
-              <div className="p-6 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center space-y-1">
-                <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
-                <p className="text-xs font-semibold text-emerald-300">Seluruh Pajak &amp; Servis Armada Aman</p>
-                <p className="text-[11px] text-slate-400">Tidak ada jatuh tempo dalam 30 hari ke depan.</p>
-              </div>
-            ) : (
-              <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1 custom-scrollbar">
-                {fleetStats.alerts.map((a) => (
-                  <div key={a.id} className="p-3 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 space-y-1.5">
-                    <div className="flex justify-between items-center">
-                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">{a.plate_number}</span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">{a.name}</span>
-                    </div>
-                    {a.taxDays !== null && a.taxDays <= 30 && (
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-500 dark:text-slate-400">Pajak STNK ({a.tax_due_date})</span>
-                        <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${a.taxDays < 0 ? 'bg-rose-500/20 text-rose-400' : 'bg-amber-500/20 text-amber-400'}`}>
-                          {a.taxDays < 0 ? `Lewat ${Math.abs(a.taxDays)} hari` : `H-${a.taxDays}`}
-                        </span>
-                      </div>
-                    )}
-                    {a.srvDays !== null && a.srvDays <= 14 && (
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                          <Wrench className="w-3 h-3 text-sky-400" /> Servis ({a.service_due_date})
-                        </span>
-                        <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${a.srvDays < 0 ? 'bg-rose-500/20 text-rose-400' : 'bg-sky-500/20 text-sky-400'}`}>
-                          {a.srvDays < 0 ? `Lewat ${Math.abs(a.srvDays)} hari` : `H-${a.srvDays}`}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-700/70 grid grid-cols-3 gap-2 text-center">
-            <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-              <p className="text-lg font-extrabold text-emerald-500 dark:text-emerald-400">{fleetStats.standbyCount}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Standby</p>
-            </div>
-            <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/20">
-              <p className="text-lg font-extrabold text-blue-500 dark:text-blue-400">{fleetStats.onDutyCount}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Jalan</p>
-            </div>
-            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20">
-              <p className="text-lg font-extrabold text-amber-500 dark:text-amber-400">{fleetStats.serviceCount}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">Servis</p>
-            </div>
-          </div>
-        </div>
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Ringkasan Arus Keuangan & Stok Menipis */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-6 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 flex flex-col justify-between space-y-5">
-          <div className="space-y-5">
-            <div>
-              <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-emerald-400" />
-                Ringkasan Penjualan &amp; Arus Kas
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Perbandingan omzet tagihan terhadap uang masuk dan uang keluar.</p>
+      {/* ===================================================================== */}
+      {/* TAB 1: RINGKASAN BISNIS & KEUANGAN                                    */}
+      {/* ===================================================================== */}
+      {activeTab === 'finance' && (
+        <div className="space-y-6">
+          {/* 4 Kartu KPI Keuangan & Penjualan */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Saldo Kas &amp; Bank</p>
+                <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
+                  Rp {Number(summary.total_cash_modal).toLocaleString('id-ID')}
+                </h3>
+                <span className="text-xs text-blue-400 font-medium mt-1.5 inline-block">
+                  Posisi likuiditas terkini
+                </span>
+              </div>
+              <div className="p-3.5 bg-blue-500/15 text-blue-400 rounded-xl">
+                <Wallet className="h-6 w-6" />
+              </div>
             </div>
 
-            <div className="space-y-4">
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
               <div>
-                <div className="flex justify-between text-xs font-semibold mb-1.5">
-                  <span className="text-slate-500 dark:text-slate-400">Total Penjualan (Invoice)</span>
-                  <span className="text-indigo-500 dark:text-indigo-400 font-bold">Rp {Number(salesStats.totalInvoiceValue).toLocaleString('id-ID')}</span>
-                </div>
-                <div className="w-full h-3 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-indigo-500 rounded-full transition-all"
-                    style={{ width: `${Math.min(100, Math.round((salesStats.totalInvoiceValue / maxChartVal) * 100))}%` }}
-                  />
-                </div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Uang Masuk</p>
+                <h3 className="text-xl font-extrabold text-emerald-500 dark:text-emerald-400 mt-1">
+                  + Rp {Number(summary.total_cash_in).toLocaleString('id-ID')}
+                </h3>
+                <span className="text-xs text-slate-400 font-medium mt-1.5 inline-block">
+                  Pelunasan &amp; kas masuk
+                </span>
               </div>
-
-              <div>
-                <div className="flex justify-between text-xs font-semibold mb-1.5">
-                  <span className="text-slate-500 dark:text-slate-400">Total Uang Masuk (Kas &amp; Bank)</span>
-                  <span className="text-emerald-500 dark:text-emerald-400 font-bold">+ Rp {Number(summary.total_cash_in).toLocaleString('id-ID')}</span>
-                </div>
-                <div className="w-full h-3 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 rounded-full transition-all"
-                    style={{ width: `${Math.min(100, Math.round((Number(summary.total_cash_in || 0) / maxChartVal) * 100))}%` }}
-                  />
-                </div>
+              <div className="p-3.5 bg-emerald-500/15 text-emerald-400 rounded-xl">
+                <ArrowDownRight className="h-6 w-6" />
               </div>
+            </div>
 
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
               <div>
-                <div className="flex justify-between text-xs font-semibold mb-1.5">
-                  <span className="text-slate-500 dark:text-slate-400">Total Uang Keluar (Operasional &amp; PO)</span>
-                  <span className="text-rose-500 dark:text-rose-400 font-bold">- Rp {Number(summary.total_cash_out).toLocaleString('id-ID')}</span>
-                </div>
-                <div className="w-full h-3 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-rose-500 rounded-full transition-all"
-                    style={{ width: `${Math.min(100, Math.round((Number(summary.total_cash_out || 0) / maxChartVal) * 100))}%` }}
-                  />
-                </div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Uang Keluar</p>
+                <h3 className="text-xl font-extrabold text-rose-500 dark:text-rose-400 mt-1">
+                  - Rp {Number(summary.total_cash_out).toLocaleString('id-ID')}
+                </h3>
+                <span className="text-xs text-slate-400 font-medium mt-1.5 inline-block">
+                  Pembayaran PO &amp; operasional
+                </span>
+              </div>
+              <div className="p-3.5 bg-rose-500/15 text-rose-400 rounded-xl">
+                <ArrowUpRight className="h-6 w-6" />
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Omzet Sales Invoice</p>
+                <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
+                  Rp {Number(salesStats.totalInvoiceValue).toLocaleString('id-ID')}
+                </h3>
+                <span className="text-xs text-indigo-400 font-medium mt-1.5 inline-block">
+                  {salesStats.unpaidCount} Inv Unpaid &bull; {salesStats.doCount} DO
+                </span>
+              </div>
+              <div className="p-3.5 bg-indigo-500/15 text-indigo-400 rounded-xl">
+                <FileText className="h-6 w-6" />
               </div>
             </div>
           </div>
 
-          <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 text-xs">
-            <div className="grid grid-cols-3 gap-3">
-              <div className="bg-slate-100 dark:bg-slate-900/60 p-3 rounded-xl">
-                <p className="text-slate-500 dark:text-slate-400">Purchase Order</p>
-                <p className="text-base font-bold text-slate-900 dark:text-white mt-0.5">{salesStats.poCount} Dokumen</p>
+          {/* Grafik Perbandingan Arus Kas & Ringkasan Dokumen Niaga */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <div className="lg:col-span-7 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 flex flex-col justify-between space-y-5">
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+                  Grafik Perbandingan Penjualan &amp; Arus Kas
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Perbandingan omzet tagihan terhadap uang masuk dan uang keluar perusahaan.
+                </p>
               </div>
-              <div className="bg-slate-100 dark:bg-slate-900/60 p-3 rounded-xl">
-                <p className="text-slate-500 dark:text-slate-400">Delivery Order</p>
-                <p className="text-base font-bold text-slate-900 dark:text-white mt-0.5">{salesStats.doCount} Dokumen</p>
-              </div>
-              <div className="bg-slate-100 dark:bg-slate-900/60 p-3 rounded-xl">
-                <p className="text-slate-500 dark:text-slate-400">Sales Invoice</p>
-                <p className="text-base font-bold text-slate-900 dark:text-white mt-0.5">{invoices.length} Dokumen</p>
+
+              <div className="space-y-4">
+                <div>
+                  <div className="flex justify-between text-xs font-semibold mb-1.5">
+                    <span className="text-slate-500 dark:text-slate-400">Total Penjualan (Invoice)</span>
+                    <span className="text-indigo-500 dark:text-indigo-400 font-bold">
+                      Rp {Number(salesStats.totalInvoiceValue).toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-500 rounded-full transition-all"
+                      style={{ width: `${Math.min(100, Math.round((salesStats.totalInvoiceValue / maxChartVal) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs font-semibold mb-1.5">
+                    <span className="text-slate-500 dark:text-slate-400">Total Uang Masuk (Kas &amp; Bank)</span>
+                    <span className="text-emerald-500 dark:text-emerald-400 font-bold">
+                      + Rp {Number(summary.total_cash_in).toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 rounded-full transition-all"
+                      style={{ width: `${Math.min(100, Math.round((Number(summary.total_cash_in || 0) / maxChartVal) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs font-semibold mb-1.5">
+                    <span className="text-slate-500 dark:text-slate-400">Total Uang Keluar (Operasional &amp; PO)</span>
+                    <span className="text-rose-500 dark:text-rose-400 font-bold">
+                      - Rp {Number(summary.total_cash_out).toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                  <div className="w-full h-3 bg-slate-200 dark:bg-slate-900 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-rose-500 rounded-full transition-all"
+                      style={{ width: `${Math.min(100, Math.round((Number(summary.total_cash_out || 0) / maxChartVal) * 100))}%` }}
+                    />
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-slate-100 dark:bg-slate-900/60 p-3 rounded-xl flex items-center justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Invoice Belum Lunas</span>
-                <span className="font-bold text-amber-500 dark:text-amber-400">{salesStats.unpaidCount} Tagihan</span>
+            <div className="lg:col-span-5 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 flex flex-col justify-between space-y-4">
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-white text-base">Ringkasan Dokumen Niaga</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Rekapitulasi transaksi pembelian dan penjualan.</p>
               </div>
-              <div className="bg-slate-100 dark:bg-slate-900/60 p-3 rounded-xl flex items-center justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Work Order Produksi</span>
-                <span className="font-bold text-sky-500 dark:text-sky-400">{salesStats.activeWoCount} Aktif / {salesStats.woCount} Total</span>
+
+              <div className="grid grid-cols-3 gap-3 text-xs">
+                <div className="bg-slate-100 dark:bg-slate-900/60 p-3.5 rounded-xl">
+                  <p className="text-slate-500 dark:text-slate-400">Purchase Order</p>
+                  <p className="text-lg font-extrabold text-slate-900 dark:text-white mt-1">{salesStats.poCount}</p>
+                  <p className="text-[11px] text-slate-400">Dokumen</p>
+                </div>
+                <div className="bg-slate-100 dark:bg-slate-900/60 p-3.5 rounded-xl">
+                  <p className="text-slate-500 dark:text-slate-400">Delivery Order</p>
+                  <p className="text-lg font-extrabold text-slate-900 dark:text-white mt-1">{salesStats.doCount}</p>
+                  <p className="text-[11px] text-slate-400">Dokumen</p>
+                </div>
+                <div className="bg-slate-100 dark:bg-slate-900/60 p-3.5 rounded-xl">
+                  <p className="text-slate-500 dark:text-slate-400">Sales Invoice</p>
+                  <p className="text-lg font-extrabold text-slate-900 dark:text-white mt-1">{invoices.length}</p>
+                  <p className="text-[11px] text-slate-400">Dokumen</p>
+                </div>
+              </div>
+
+              <div className="bg-amber-500/10 border border-amber-500/20 p-3.5 rounded-xl flex items-center justify-between text-xs">
+                <span className="text-slate-600 dark:text-slate-300 font-medium">Tagihan Invoice Belum Lunas</span>
+                <span className="font-extrabold text-amber-500 dark:text-amber-400 text-sm">{salesStats.unpaidCount} Tagihan</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Tabel Mutasi & Arus Kas Terakhir */}
+          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
+            <div className="p-6 border-b border-slate-200 dark:border-slate-700">
+              <h3 className="font-bold text-slate-800 dark:text-white text-lg">Mutasi &amp; Arus Kas Transaksi Terakhir</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Sinkronisasi real-time dari transaksi penjualan dan pembelian perusahaan.</p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+                <thead className="bg-gray-50 dark:bg-slate-900">
+                  <tr>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. Ref / Tanggal</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Keterangan Transaksi</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Akun Kas/Bank</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Jenis Arus</th>
+                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Nominal (IDR)</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
+                  {mutations.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
+                      <td className="px-6 py-4 whitespace-nowrap text-sm">
+                        <span className="font-bold text-slate-900 dark:text-white">{item.ref}</span>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">{item.date}</div>
+                      </td>
+                      <td className="px-6 py-4 text-sm text-slate-800 dark:text-slate-200 font-medium">{item.description}</td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 dark:text-slate-300">{item.account}</td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm">
+                        {item.type === 'IN' ? (
+                          <span className="px-2.5 py-1 text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-400 rounded-full inline-flex items-center gap-1">
+                            <ArrowDownRight className="h-3.5 w-3.5" /> Uang Masuk
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-1 text-xs font-semibold bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-400 rounded-full inline-flex items-center gap-1">
+                            <ArrowUpRight className="h-3.5 w-3.5" /> Uang Keluar
+                          </span>
+                        )}
+                      </td>
+                      <td className={`px-6 py-4 whitespace-nowrap text-sm text-right font-bold ${item.type === 'IN' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {item.type === 'IN' ? '+ ' : '- '} Rp {Number(item.amount).toLocaleString('id-ID')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2: OPERASIONAL & MANUFAKTUR                                       */}
+      {/* ===================================================================== */}
+      {activeTab === 'operations' && (
+        <div className="space-y-6">
+          {/* 3 Kartu KPI Operasional & Gudang */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Persediaan Stok</p>
+                <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mt-1">
+                  {inventoryStats.totalSku} SKU ({inventoryStats.totalQty.toLocaleString('id-ID')} Unit)
+                </h3>
+                <span className="text-xs text-emerald-400 font-medium mt-1.5 inline-block">
+                  Master Part Number &amp; Produk Jadi
+                </span>
+              </div>
+              <div className="p-3.5 bg-blue-500/15 text-blue-400 rounded-xl">
+                <Package className="h-6 w-6" />
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Stok Menipis / Habis</p>
+                <h3 className="text-xl font-extrabold text-amber-500 dark:text-amber-400 mt-1">
+                  {inventoryStats.lowStockItems.length} Item
+                </h3>
+                <span className="text-xs text-slate-400 font-medium mt-1.5 inline-block">
+                  Di bawah batas stok minimum
+                </span>
+              </div>
+              <div className="p-3.5 bg-amber-500/15 text-amber-400 rounded-xl">
+                <AlertTriangle className="h-6 w-6" />
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Work Order Produksi</p>
+                <h3 className="text-xl font-extrabold text-sky-500 dark:text-sky-400 mt-1">
+                  {salesStats.activeWoCount} Aktif / {salesStats.woCount} Total
+                </h3>
+                <span className="text-xs text-slate-400 font-medium mt-1.5 inline-block">
+                  Surat perintah perakitan workshop
+                </span>
+              </div>
+              <div className="p-3.5 bg-sky-500/15 text-sky-400 rounded-xl">
+                <Factory className="h-6 w-6" />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Radar Stok Menipis / Habis + Tombol Ajukan PR */}
+            <div className="lg:col-span-7 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 flex flex-col justify-between space-y-4">
+              <div className="flex flex-wrap justify-between items-start gap-2">
+                <div>
+                  <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    Peringatan Stok Menipis &amp; Habis
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Ajukan Purchase Requisition (PR) ke bagian Purchasing untuk pengadaan stok.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {inventoryStats.lowStockItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleRequestPR(
+                          inventoryStats.lowStockItems.slice(0, 10),
+                          'Pengajuan restock prioritas (10 item terendah dari Dashboard)'
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <ShoppingCart className="w-3.5 h-3.5" /> Ajukan PR (Top 10)
+                    </button>
+                  )}
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-500 dark:text-amber-300 text-xs font-bold border border-amber-500/30">
+                    {inventoryStats.lowStockItems.length} Item
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2 max-h-96 overflow-y-auto pr-1 custom-scrollbar">
+                {inventoryStats.lowStockItems.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-12">
+                    Semua stok barang di gudang berada di atas batas minimum.
+                  </p>
+                ) : (
+                  inventoryStats.lowStockItems.slice(0, 20).map((p) => {
+                    const stock = Number(p.stock || 0);
+                    return (
+                      <div
+                        key={p.id || p.part_number}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-mono font-semibold text-blue-500 dark:text-blue-400 truncate">
+                            {p.part_number || p.product_code || '-'}
+                          </p>
+                          <p className="text-slate-800 dark:text-slate-200 truncate">{p.name}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`px-2.5 py-1 rounded-lg font-bold ${
+                              stock === 0
+                                ? 'bg-rose-500/20 text-rose-500 dark:text-rose-300 border border-rose-500/30'
+                                : 'bg-amber-500/20 text-amber-500 dark:text-amber-300 border border-amber-500/30'
+                            }`}
+                          >
+                            {stock === 0 ? 'Habis (0)' : `Sisa ${stock} ${p.unit || ''}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestPR([p], `Pengajuan PR untuk ${p.part_number || p.name}`)}
+                            title="Ajukan Purchase Requisition"
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-600 text-white font-semibold flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> PR
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Antrean Work Order Manufaktur */}
+            <div className="lg:col-span-5 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 flex flex-col justify-between space-y-4">
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
+                  <Wrench className="w-4 h-4 text-sky-400" />
+                  Daftar Work Order Manufaktur
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Status perintah kerja produksi dari modul Manufacturing.
+                </p>
+              </div>
+
+              <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1 custom-scrollbar flex-1">
+                {workOrders.length === 0 ? (
+                  <div className="p-8 rounded-xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-center text-xs text-slate-400">
+                    Belum ada Work Order tercatat.
+                  </div>
+                ) : (
+                  workOrders.slice(0, 12).map((wo, i) => (
+                    <div
+                      key={wo.id || wo.woNo || i}
+                      className="p-3.5 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-sky-400">{wo.woNo || wo.document_number}</p>
+                        <p className="text-slate-800 dark:text-slate-200 font-medium truncate mt-0.5">
+                          {wo.product || wo.productName || 'Produk Manufaktur'}
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Target: {wo.targetQty || wo.quantity || 1} Unit
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30 shrink-0">
+                        {wo.status || 'Proses'}
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>
         </div>
+      )}
 
-        {/* Radar Stok Menipis / Habis + Tombol Ajukan PR */}
-        <div className="lg:col-span-6 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6 flex flex-col justify-between space-y-4">
-          <div className="flex flex-wrap justify-between items-start gap-2">
-            <div>
-              <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-400" />
-                Peringatan Stok Menipis &amp; Habis
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Ajukan Purchase Requisition (PR) ke bagian Purchasing untuk pengadaan stok.
-              </p>
+      {/* ===================================================================== */}
+      {/* TAB 3: ASET BERJALAN (KENDARAAN)                                      */}
+      {/* ===================================================================== */}
+      {activeTab === 'fleet' && (
+        <div className="space-y-6">
+          {/* 4 Kartu KPI Armada */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Armada</p>
+                <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{fleetStats.total} Unit</h3>
+                <span className="text-xs text-slate-400 font-medium mt-1 inline-block">
+                  {fleetStats.mobilCount} Mobil &bull; {fleetStats.motorCount} Motor
+                </span>
+              </div>
+              <div className="p-3.5 bg-slate-500/15 text-slate-300 rounded-xl">
+                <Car className="h-6 w-6" />
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              {inventoryStats.lowStockItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleRequestPR(
-                      inventoryStats.lowStockItems.slice(0, 10),
-                      'Pengajuan restock prioritas (10 item terendah dari Dashboard)'
-                    )
-                  }
-                  className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5" /> Ajukan PR (Top 10)
-                </button>
-              )}
-              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-500 dark:text-amber-300 text-xs font-bold border border-amber-500/30">
-                {inventoryStats.lowStockItems.length} Item
-              </span>
+
+            <div className="bg-emerald-600 p-5 rounded-2xl shadow-sm text-white flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-100">Siap Operasional</p>
+                <h3 className="text-2xl font-extrabold mt-1">{fleetStats.standbyCount} Unit</h3>
+                <span className="text-xs text-emerald-100 font-medium mt-1 inline-block">
+                  Standby di pool / kantor
+                </span>
+              </div>
+              <div className="p-3.5 bg-white/15 rounded-xl">
+                <CheckCircle2 className="h-6 w-6" />
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Sedang Jalan / Servis</p>
+                <h3 className="text-2xl font-extrabold text-amber-500 dark:text-amber-400 mt-1">
+                  {fleetStats.onDutyCount + fleetStats.serviceCount} Unit
+                </h3>
+                <span className="text-xs text-slate-400 font-medium mt-1 inline-block">
+                  {fleetStats.onDutyCount} Jalan &bull; {fleetStats.serviceCount} Servis
+                </span>
+              </div>
+              <div className="p-3.5 bg-amber-500/15 text-amber-400 rounded-xl">
+                <Wrench className="h-6 w-6" />
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-800 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Jatuh Tempo STNK / Servis</p>
+                <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
+                  {fleetStats.alerts.length} Unit
+                </h3>
+                <span className="text-xs text-sky-400 font-medium mt-1 inline-block">
+                  {fleetStats.total - fleetStats.alerts.length} unit jadwal aman
+                </span>
+              </div>
+              <div className="p-3.5 bg-sky-500/15 text-sky-400 rounded-xl">
+                <ShieldAlert className="h-6 w-6" />
+              </div>
             </div>
           </div>
 
-          <div className="space-y-2 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
-            {inventoryStats.lowStockItems.length === 0 ? (
-              <p className="text-xs text-slate-400 text-center py-10">
-                Semua stok barang di gudang berada di atas batas minimum.
-              </p>
-            ) : (
-              inventoryStats.lowStockItems.slice(0, 15).map((p) => {
-                const stock = Number(p.stock || 0);
-                return (
-                  <div
-                    key={p.id || p.part_number}
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="font-mono font-semibold text-blue-500 dark:text-blue-400 truncate">{p.part_number || p.product_code || '-'}</p>
-                      <p className="text-slate-800 dark:text-slate-200 truncate">{p.name}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`px-2.5 py-1 rounded-lg font-bold ${
-                          stock === 0
-                            ? 'bg-rose-500/20 text-rose-500 dark:text-rose-300 border border-rose-500/30'
-                            : 'bg-amber-500/20 text-amber-500 dark:text-amber-300 border border-amber-500/30'
+          {/* Tabel Daftar Aset Kendaraan Operasional + Radar Pajak/Servis */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
+              <div className="p-5 border-b border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div>
+                  <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
+                    <Navigation className="w-4 h-4 text-sky-400" />
+                    Daftar Aset Kendaraan Operasional
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Klik badge status untuk mengubah kondisi operasional, atau ikon pensil untuk edit.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <input
+                    type="text"
+                    value={fleetSearch}
+                    onChange={(e) => setFleetSearch(e.target.value)}
+                    placeholder="Cari Plat / Kendaraan / Driver..."
+                    className="px-3 py-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+                    {['ALL', 'Mobil', 'Motor'].map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => setFleetFilter(tab)}
+                        className={`px-3 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                          fleetFilter === tab
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        {stock === 0 ? 'Habis (0)' : `Sisa ${stock} ${p.unit || ''}`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleRequestPR([p], `Pengajuan PR untuk ${p.part_number || p.name}`)}
-                        title="Ajukan Purchase Requisition"
-                        className="px-2.5 py-1 rounded-lg bg-indigo-600/90 hover:bg-indigo-600 text-white font-semibold flex items-center gap-1 transition cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" /> PR
+                        {tab === 'ALL' ? `Semua (${fleet.length})` : tab}
                       </button>
-                    </div>
+                    ))}
                   </div>
-                );
-              })
-            )}
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-700 text-sm">
+                  <thead className="bg-slate-50 dark:bg-slate-900">
+                    <tr>
+                      <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Plat Nomor / Unit</th>
+                      <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Driver</th>
+                      <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Penugasan</th>
+                      <th className="px-5 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Status</th>
+                      <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Jadwal Servis</th>
+                      <th className="px-5 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Masa STNK</th>
+                      <th className="px-5 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                    {filteredFleet.length === 0 ? (
+                      <tr>
+                        <td colSpan="7" className="px-5 py-8 text-center text-xs text-slate-400">
+                          Tidak ada data kendaraan yang cocok.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredFleet.map((item) => (
+                        <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/40 transition">
+                          <td className="px-5 py-3.5 whitespace-nowrap">
+                            <div className="flex items-center gap-3">
+                              <div className={`p-2 rounded-lg ${item.type === 'Mobil' ? 'bg-sky-500/15 text-sky-400' : 'bg-indigo-500/15 text-indigo-400'}`}>
+                                {item.type === 'Mobil' ? <Car className="w-4 h-4" /> : <Bike className="w-4 h-4" />}
+                              </div>
+                              <div>
+                                <p className="font-mono font-bold text-slate-900 dark:text-white">{item.plate_number}</p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">{item.name}</p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3.5 whitespace-nowrap text-slate-700 dark:text-slate-200 font-medium">{item.driver || '-'}</td>
+                          <td className="px-5 py-3.5 text-xs text-slate-500 dark:text-slate-300">{item.assignment || '-'}</td>
+                          <td className="px-5 py-3.5 whitespace-nowrap text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleCycleFleetStatus(item)}
+                              title="Klik untuk ubah status"
+                              className={`px-3 py-1 rounded-full text-xs font-bold border transition cursor-pointer ${fleetStatusStyle(item.status)}`}
+                            >
+                              {item.status}
+                            </button>
+                          </td>
+                          <td className="px-5 py-3.5 whitespace-nowrap text-xs text-slate-400 font-mono">{item.service_due_date || '-'}</td>
+                          <td className="px-5 py-3.5 whitespace-nowrap text-xs text-slate-400 font-mono">{item.tax_due_date || '-'}</td>
+                          <td className="px-5 py-3.5 whitespace-nowrap text-center">
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditFleetModal(item)}
+                                title="Edit detail armada"
+                                className="p-1.5 text-sky-400 hover:bg-sky-500/15 rounded-lg transition cursor-pointer"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteFleet(item)}
+                                title="Hapus unit"
+                                className="p-1.5 text-rose-400 hover:bg-rose-500/15 rounded-lg transition cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Radar Pajak STNK & Servis Berkala */}
+            <div className="lg:col-span-4 bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-5 flex flex-col justify-between space-y-4">
+              <div className="space-y-4">
+                <div>
+                  <h3 className="font-bold text-slate-800 dark:text-white text-base flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-400" />
+                    Radar Pajak STNK &amp; Servis
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Pengingat jatuh tempo STNK (H-30) &amp; jadwal servis berkala (H-14).
+                  </p>
+                </div>
+
+                {fleetStats.alerts.length === 0 ? (
+                  <div className="p-6 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center space-y-1">
+                    <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
+                    <p className="text-xs font-semibold text-emerald-300">Seluruh Pajak &amp; Servis Armada Aman</p>
+                    <p className="text-[11px] text-slate-400">Tidak ada jatuh tempo dalam 30 hari ke depan.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1 custom-scrollbar">
+                    {fleetStats.alerts.map((a) => (
+                      <div key={a.id} className="p-3 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 space-y-1.5">
+                        <div className="flex justify-between items-center">
+                          <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">{a.plate_number}</span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">{a.name}</span>
+                        </div>
+                        {a.taxDays !== null && a.taxDays <= 30 && (
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="text-slate-500 dark:text-slate-400">Pajak STNK ({a.tax_due_date})</span>
+                            <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${a.taxDays < 0 ? 'bg-rose-500/20 text-rose-400' : 'bg-amber-500/20 text-amber-400'}`}>
+                              {a.taxDays < 0 ? `Lewat ${Math.abs(a.taxDays)} hari` : `H-${a.taxDays}`}
+                            </span>
+                          </div>
+                        )}
+                        {a.srvDays !== null && a.srvDays <= 14 && (
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                              <Wrench className="w-3 h-3 text-sky-400" /> Servis ({a.service_due_date})
+                            </span>
+                            <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${a.srvDays < 0 ? 'bg-rose-500/20 text-rose-400' : 'bg-sky-500/20 text-sky-400'}`}>
+                              {a.srvDays < 0 ? `Lewat ${Math.abs(a.srvDays)} hari` : `H-${a.srvDays}`}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-700/70 grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                  <p className="text-lg font-extrabold text-emerald-500 dark:text-emerald-400">{fleetStats.standbyCount}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Standby</p>
+                </div>
+                <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/20">
+                  <p className="text-lg font-extrabold text-blue-500 dark:text-blue-400">{fleetStats.onDutyCount}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Jalan</p>
+                </div>
+                <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20">
+                  <p className="text-lg font-extrabold text-amber-500 dark:text-amber-400">{fleetStats.serviceCount}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Servis</p>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-
-      {/* Tabel Mutasi & Arus Kas Terakhir */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
-        <div className="p-6 border-b border-slate-200 dark:border-slate-700">
-          <h3 className="font-bold text-slate-800 dark:text-white text-lg">Mutasi &amp; Arus Kas Transaksi Terakhir</h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Sinkronisasi real-time dari transaksi penjualan dan pembelian perusahaan.</p>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
-            <thead className="bg-gray-50 dark:bg-slate-900">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. Ref / Tanggal</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Keterangan Transaksi</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Akun Kas/Bank</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Jenis Arus</th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Nominal (IDR)</th>
-              </tr>
-            </thead>
-            <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
-              {mutations.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
-                  <td className="px-6 py-4 whitespace-nowrap text-sm">
-                    <span className="font-bold text-slate-900 dark:text-white">{item.ref}</span>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{item.date}</div>
-                  </td>
-                  <td className="px-6 py-4 text-sm text-slate-800 dark:text-slate-200 font-medium">{item.description}</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 dark:text-slate-300">{item.account}</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm">
-                    {item.type === 'IN' ? (
-                      <span className="px-2.5 py-1 text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-400 rounded-full inline-flex items-center gap-1">
-                        <ArrowDownRight className="h-3.5 w-3.5" /> Uang Masuk
-                      </span>
-                    ) : (
-                      <span className="px-2.5 py-1 text-xs font-semibold bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-400 rounded-full inline-flex items-center gap-1">
-                        <ArrowUpRight className="h-3.5 w-3.5" /> Uang Keluar
-                      </span>
-                    )}
-                  </td>
-                  <td className={`px-6 py-4 whitespace-nowrap text-sm text-right font-bold ${item.type === 'IN' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                    {item.type === 'IN' ? '+ ' : '- '} Rp {Number(item.amount).toLocaleString('id-ID')}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      )}
 
       {/* Modal Tambah / Edit Armada (Mobil / Motor) */}
       {isFleetModalOpen && (

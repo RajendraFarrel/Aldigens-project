@@ -42,6 +42,7 @@ export default function WorkOrder() {
       date: wo.wo_date || new Date().toISOString().split('T')[0],
       woNo: wo.wo_number,
       refBOM: wo.ref_do ? `Ref DO: ${wo.ref_do}` : 'Manual',
+      bom_output_qty: 1,
       product_id: wo.items?.[0]?.product_id || null,
       product: wo.items?.[0]?.description || wo.customer_name || 'Produk Pesanan DO',
       targetQty: wo.items?.[0]?.target_qty || 1,
@@ -51,7 +52,14 @@ export default function WorkOrder() {
       model_bracket: wo.items?.[0]?.description || '-',
       start_date: wo.wo_date,
       finish_date: '',
-      raw_materials: wo.items || [],
+      raw_materials: (wo.items || []).map((it) => ({
+        ...it,
+        product_id: it.product_id || null,
+        part_number: it.part_number || it.part_no1 || '',
+        desc: it.desc || it.description || '',
+        qty: Number(it.qty || it.target_qty || 1),
+        unit: it.unit || 'PCS',
+      })),
       consumables_b: [],
       consumables_c: [],
     }));
@@ -72,8 +80,8 @@ export default function WorkOrder() {
     model_bracket: '',
     start_date: '',
     finish_date: '',
-    qty: 0,
-    status: 'Dalam Proses',
+    qty: 1,
+    status: 'Menunggu',
     raw_materials: [],
     consumables_b: [],
     consumables_c: [],
@@ -83,6 +91,7 @@ export default function WorkOrder() {
     woNo: `WO-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`,
     date: new Date().toISOString().split('T')[0],
     refBOM: '',
+    bom_output_qty: 1,
     product_id: '',
     product: '',
     man_power: '',
@@ -91,7 +100,7 @@ export default function WorkOrder() {
     targetQty: 1,
     start_date: new Date().toISOString().split('T')[0],
     finish_date: '',
-    status: 'Dalam Proses',
+    status: 'Menunggu',
     raw_materials: [],
     consumables_b: [],
     consumables_c: [],
@@ -126,6 +135,7 @@ export default function WorkOrder() {
       woNo: `WO-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`,
       date: new Date().toISOString().split('T')[0],
       refBOM: '',
+      bom_output_qty: 1,
       product_id: '',
       product: '',
       man_power: '',
@@ -134,7 +144,7 @@ export default function WorkOrder() {
       targetQty: 1,
       start_date: new Date().toISOString().split('T')[0],
       finish_date: '',
-      status: 'Dalam Proses',
+      status: 'Menunggu',
       raw_materials: [],
       consumables_b: [],
       consumables_c: [],
@@ -151,8 +161,8 @@ export default function WorkOrder() {
       start_date: wo.start_date || '',
       finish_date: wo.finish_date || '',
       qty: wo.targetQty || 1,
-      status: wo.status || 'Dalam Proses',
-      raw_materials: wo.raw_materials?.length ? wo.raw_materials : [{ desc: '', unit: 'pcs' }],
+      status: wo.status || 'Menunggu',
+      raw_materials: wo.raw_materials?.length ? wo.raw_materials : [{ desc: '', unit: 'PCS' }],
       consumables_b: wo.consumables_b?.length ? wo.consumables_b : [{ desc: '', unit: 'Ea' }],
       consumables_c: wo.consumables_c?.length ? wo.consumables_c : [{ desc: '', unit: 'Ea' }],
     });
@@ -189,7 +199,7 @@ export default function WorkOrder() {
     }
   };
 
-  // Mengambil nama produk asli & daftar komponen dari BOM API
+  // Mengambil product_id produk jadi & product_id setiap komponen dari BOM API
   const handleBomChange = (e) => {
     const selectedDocNo = e.target.value;
     const bom = bomList.find((b) => String(b.document_number) === String(selectedDocNo));
@@ -197,15 +207,18 @@ export default function WorkOrder() {
     if (bom) {
       const realProductName = bom.product?.name || bom.product_name || '';
       const mappedRaw = (bom.items || []).map((it) => ({
+        product_id: it.product_id || it.product?.id || null,
+        part_number: it.product?.part_number || it.product?.product_code || '',
         desc: it.product?.name || '',
         part_no1: it.product?.part_number || '',
-        unit: it.unit || it.product?.unit || 'pcs',
+        unit: it.unit || it.product?.unit || 'PCS',
         qty: Number(it.quantity || 1),
       }));
 
       setNewWO((prev) => ({
         ...prev,
         refBOM: bom.document_number,
+        bom_output_qty: Number(bom.output_quantity || 1),
         product_id: bom.product_id || bom.product?.id || '',
         product: realProductName,
         model_bracket: realProductName,
@@ -219,6 +232,7 @@ export default function WorkOrder() {
       setNewWO((prev) => ({
         ...prev,
         refBOM: '',
+        bom_output_qty: 1,
         product_id: '',
         product: '',
         model_bracket: '',
@@ -268,10 +282,10 @@ export default function WorkOrder() {
         <td class="center">${idx + 1}</td>
         <td>${item.desc || item.description || ''}</td>
         <td>${item.supplier || ''}</td>
-        <td>${item.part_no1 || ''}</td>
+        <td>${item.part_no1 || item.part_number || ''}</td>
         <td>${item.part_no2 || ''}</td>
-        <td class="center">${item.qty || ''} ${item.unit || 'pcs'}</td>
-        <td class="center">${item.unit || 'pcs'}</td>
+        <td class="center">${item.qty || ''} ${item.unit || 'PCS'}</td>
+        <td class="center">${item.unit || 'PCS'}</td>
       </tr>
     `
       )
@@ -519,7 +533,6 @@ export default function WorkOrder() {
 
   return (
     <div className="p-4 md:p-8 w-full max-w-full space-y-6">
-      {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
         <div className="flex items-center gap-4">
           <div className="bg-sky-500/20 border border-sky-500/30 p-3 rounded-xl shadow">
@@ -551,13 +564,12 @@ export default function WorkOrder() {
         </div>
       </div>
 
-      {/* 3 Kartu KPI */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">WO Dalam Proses</p>
+            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">WO Aktif / Menunggu</p>
             <p className="text-xl font-extrabold text-sky-400 mt-1">{inProgressCount} Perintah Kerja</p>
-            <p className="text-xs text-slate-500 mt-1">Sedang dikerjakan di workshop</p>
+            <p className="text-xs text-slate-500 mt-1">Siap rilis bahan &amp; dirakit</p>
           </div>
           <div className="p-3 bg-sky-500/15 text-sky-400 rounded-xl">
             <Clock className="w-6 h-6" />
@@ -568,7 +580,7 @@ export default function WorkOrder() {
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">WO Selesai</p>
             <p className="text-xl font-extrabold text-emerald-400 mt-1">{completedCount} Selesai</p>
-            <p className="text-xs text-slate-500 mt-1">Siap disetor di Product Result</p>
+            <p className="text-xs text-slate-500 mt-1">Sudah masuk Product Result</p>
           </div>
           <div className="p-3 bg-emerald-500/15 text-emerald-400 rounded-xl">
             <CheckCircle2 className="w-6 h-6" />
@@ -592,7 +604,6 @@ export default function WorkOrder() {
         </div>
       </div>
 
-      {/* Tabel Utama */}
       <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -660,7 +671,6 @@ export default function WorkOrder() {
         />
       </div>
 
-      {/* Modal Edit WO */}
       {showEditModal && (
         <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-slate-900 rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-slate-800 my-8">

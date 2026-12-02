@@ -12,9 +12,6 @@ import usePagination from '../hooks/usePagination';
 const DO_STORAGE_KEY = 'aldigens_delivery_orders';
 const SO_STORAGE_KEY = 'aldigens_sales_orders';
 
-// ============================================================
-// TEMPLATE CETAK DELIVERY ORDER (mengikuti format fisik / Accurate)
-// ============================================================
 const DO_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
   address: ['Ruko Bekasi Mas Blok C-25', 'Jl. Jend Ahmad Yani, Margajaya', 'Bekasi Selatan - 17141'],
@@ -186,7 +183,7 @@ function buildDeliveryOrderHtml(doData = {}, { autoPrint = false, logoUrl = '' }
       <div class="sign-line">${dEsc(DO_COMPANY.name)}</div>
     </div>
     <div class="sign-col">
-      <div className="sign-header">Diterima dan Diperiksa Oleh :</div>
+      <div class="sign-header">Diterima dan Diperiksa Oleh :</div>
       <div class="sign-space"></div>
       <div class="sign-line">${dEsc(customerName)}</div>
     </div>
@@ -201,7 +198,6 @@ ${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(
 </body>
 </html>`;
 }
-// ============================================================
 
 export default function DeliveryOrder() {
   const [deliveryOrders, setDeliveryOrders] = useState(() => {
@@ -244,6 +240,7 @@ export default function DeliveryOrder() {
     customer_address: '',
     delivery_address: '',
     notes: '',
+    tax_percentage: 0,
     items: [],
   });
 
@@ -281,6 +278,7 @@ export default function DeliveryOrder() {
             ...apiItem,
             customer_address: apiItem.customer_address || localMatch.customer_address || '',
             warehouse: apiItem.warehouse || localMatch.warehouse || '',
+            tax_percentage: localMatch.tax_percentage ?? apiItem.tax_percentage ?? 0,
             items: (apiItem.items && apiItem.items.length ? apiItem.items : localMatch.items || []).map((it, idx) => ({
               ...(localMatch.items?.[idx] || {}),
               ...it,
@@ -346,6 +344,7 @@ export default function DeliveryOrder() {
     const custName = so.customer || so.customer_name || '';
     const custAddr = so.customer_address || so.address || '';
     const shipTo = so.shipTo || so.delivery_address || [custName, custAddr].filter(Boolean).join('\n');
+    const hasTax = Number(so.tax_amount || 0) > 0 || (so.items || []).some((x) => String(x.tax_code || '').toUpperCase() === 'T');
 
     const items = (so.items || []).map((it) => ({
       sales_order_item_id: it.id,
@@ -354,6 +353,8 @@ export default function DeliveryOrder() {
       description: it.name || it.description || '-',
       qty_sent: Number(it.qty || it.qty_sent || 1),
       unit: it.unit || 'PCS',
+      unit_price: Number(it.price ?? it.unit_price ?? 0),
+      tax_code: it.tax_code || '',
       notes: it.notes || it.keterangan || '',
     }));
 
@@ -367,9 +368,10 @@ export default function DeliveryOrder() {
       vehicle_number: so.sentBy || so.delivery_by || prev.vehicle_number,
       warehouse: so.warehouse || prev.warehouse || 'GUDANG ELECTRICAL',
       notes: so.notes || prev.notes,
+      tax_percentage: hasTax ? Number(so.tax_percentage || 11) : 0,
       items: items.length
         ? items
-        : [{ part_number: '', description: '-', qty_sent: 1, unit: 'PCS', notes: '' }],
+        : [{ part_number: '', description: '-', qty_sent: 1, unit: 'PCS', unit_price: 0, tax_code: '', notes: '' }],
     }));
   };
 
@@ -382,7 +384,7 @@ export default function DeliveryOrder() {
   const handleAddItem = () => {
     setFormData({
       ...formData,
-      items: [...formData.items, { part_number: '', description: '', qty_sent: 1, unit: 'PCS', notes: '' }],
+      items: [...formData.items, { part_number: '', description: '', qty_sent: 1, unit: 'PCS', unit_price: 0, tax_code: '', notes: '' }],
     });
   };
 
@@ -402,6 +404,7 @@ export default function DeliveryOrder() {
       customer_address: '',
       delivery_address: '',
       notes: '',
+      tax_percentage: 0,
       items: [],
     });
     setError('');
@@ -425,6 +428,8 @@ export default function DeliveryOrder() {
       description: it.description || '-',
       qty_sent: Number(it.qty_sent || 1),
       unit: it.unit || 'PCS',
+      unit_price: Number(it.unit_price || 0),
+      tax_code: it.tax_code || '',
       notes: it.notes || '',
     }));
 
@@ -466,6 +471,7 @@ export default function DeliveryOrder() {
         status: apiCreated.status || 'Ready',
         customer_address: formData.customer_address,
         warehouse: formData.warehouse,
+        tax_percentage: formData.tax_percentage ?? 0,
         items: sanitizedItems,
       };
 

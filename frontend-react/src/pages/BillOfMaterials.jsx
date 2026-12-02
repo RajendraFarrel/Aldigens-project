@@ -1,14 +1,38 @@
-﻿import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState, useCallback } from 'react';
 import {
   ArrowLeft, Box, Edit3, Plus, Printer, Save, Search, Trash2,
-  RefreshCw, Layers, CheckCircle2, FileEdit,
+  RefreshCw, Layers, CheckCircle2, FileEdit, X,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import { createBom, deleteBom, finalizeBom, getBoms, getProducts, updateBom } from '../services/api';
 
+const BOM_CACHE_KEY = 'aldigens_bom_list';
+const PRODUCTS_CACHE_KEY = 'aldigens_products_cache';
+
+const readCache = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeCache = (key, data) => {
+  try {
+    if (Array.isArray(data)) {
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+  } catch {
+    // abaikan jika kuota storage penuh
+  }
+};
+
 const newBomNumber = () =>
   `BOM-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`;
+
 const emptyForm = () => ({
   document_number: newBomNumber(),
   product_id: '',
@@ -17,9 +41,10 @@ const emptyForm = () => ({
   notes: '',
   status: 'DRAFT',
 });
+
 const isFinished = (product) => String(product?.item_type || '').toUpperCase() === 'PRODUK JADI';
 const productLabel = (product) =>
-  `${product.part_number || product.product_code || ''} — ${product.name} (Stok: ${product.stock ?? 0} ${product.unit || 'PCS'})`;
+  `${product.part_number || product.product_code || ''} — ${product.name}`;
 const formatQuantity = (value) => {
   const quantity = Number(value);
   if (!Number.isFinite(quantity)) return value ?? '';
@@ -30,35 +55,62 @@ export default function BillOfMaterials() {
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState('list');
   const [editingId, setEditingId] = useState(null);
-  const [boms, setBoms] = useState([]);
-  const [products, setProducts] = useState([]);
+
+  const [boms, setBoms] = useState(() => readCache(BOM_CACHE_KEY));
+  const [products, setProducts] = useState(() => readCache(PRODUCTS_CACHE_KEY));
+
   const [formData, setFormData] = useState(emptyForm);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => readCache(BOM_CACHE_KEY).length === 0);
+  const [syncing, setSyncing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [finishedSearch, setFinishedSearch] = useState('');
-  const [componentSearch, setComponentSearch] = useState({});
 
-  const loadData = async () => {
-    setLoading(true);
+  // State pencarian & dropdown autocomplete
+  const [finishedSearch, setFinishedSearch] = useState('');
+  const [finishedDropdownOpen, setFinishedDropdownOpen] = useState(false);
+  const [componentSearch, setComponentSearch] = useState({});
+  const [openComponentDropdown, setOpenComponentDropdown] = useState(null);
+
+  const loadData = useCallback(async (forceSpinner = false) => {
+    const hasCachedBoms = readCache(BOM_CACHE_KEY).length > 0;
+    if (forceSpinner || !hasCachedBoms) {
+      setLoading(true);
+    }
+    setSyncing(true);
+
     try {
-      const [bomResponse, productResponse] = await Promise.all([getBoms(), getProducts()]);
-      setBoms(bomResponse.data?.data || []);
-      setProducts(productResponse.data?.data || []);
-    } catch (requestError) {
-      setError(
-        requestError.response?.data?.message ||
-          'Data BOM dan Inventory gagal dimuat. Pastikan API aktif dan Anda memiliki akses.'
-      );
+      const [bomRes, prodRes] = await Promise.allSettled([getBoms(), getProducts()]);
+
+      if (bomRes.status === 'fulfilled') {
+        const bomList = bomRes.value?.data?.data || bomRes.value?.data || [];
+        if (Array.isArray(bomList)) {
+          setBoms(bomList);
+          writeCache(BOM_CACHE_KEY, bomList);
+        }
+      } else if (!hasCachedBoms) {
+        setError(
+          bomRes.reason?.response?.data?.message ||
+            'Data BOM gagal dimuat. Pastikan server API aktif.'
+        );
+      }
+
+      if (prodRes.status === 'fulfilled') {
+        const prodList = prodRes.value?.data?.data || prodRes.value?.data || [];
+        if (Array.isArray(prodList)) {
+          setProducts(prodList);
+          writeCache(PRODUCTS_CACHE_KEY, prodList);
+        }
+      }
     } finally {
       setLoading(false);
+      setSyncing(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    loadData(false);
+  }, [loadData]);
 
   const componentProducts = useMemo(
     () => products.filter((product) => !isFinished(product) && product.status !== 'NONAKTIF'),
@@ -90,26 +142,37 @@ export default function BillOfMaterials() {
     );
   }, [finishedProducts, finishedSearch]);
 
+  const selectedFinishedProduct = useMemo(
+    () => finishedProducts.find((p) => String(p.id) === String(formData.product_id)),
+    [finishedProducts, formData.product_id]
+  );
+
   const openAddForm = () => {
     setError('');
     setNotice('');
     setEditingId(null);
     setFinishedSearch('');
+    setFinishedDropdownOpen(false);
     setComponentSearch({});
+    setOpenComponentDropdown(null);
     setFormData(emptyForm());
     setViewMode('form');
   };
 
   const openEditForm = (bom) => {
-    if (bom.status !== 'DRAFT') {
-      setError('Hanya BOM draft yang dapat diedit karena BOM aktif sudah memengaruhi stok.');
-      return;
-    }
     setError('');
     setNotice('');
     setEditingId(bom.id);
-    setFinishedSearch('');
-    setComponentSearch({});
+    setFinishedSearch(bom.product ? productLabel(bom.product) : '');
+    setFinishedDropdownOpen(false);
+    const initialSearch = {};
+    (bom.items || []).forEach((item, idx) => {
+      if (item.product) {
+        initialSearch[idx] = productLabel(item.product);
+      }
+    });
+    setComponentSearch(initialSearch);
+    setOpenComponentDropdown(null);
     setFormData({
       document_number: bom.document_number,
       product_id: String(bom.product_id),
@@ -119,7 +182,7 @@ export default function BillOfMaterials() {
         quantity: String(Number(item.quantity)),
       })),
       notes: bom.notes || '',
-      status: 'DRAFT',
+      status: bom.status || 'DRAFT',
     });
     setViewMode('form');
   };
@@ -131,6 +194,30 @@ export default function BillOfMaterials() {
     }));
   };
 
+  const handleSelectFinished = (product) => {
+    setFormData((prev) => ({ ...prev, product_id: String(product.id) }));
+    setFinishedSearch(productLabel(product));
+    setFinishedDropdownOpen(false);
+  };
+
+  const handleClearFinished = () => {
+    setFormData((prev) => ({ ...prev, product_id: '' }));
+    setFinishedSearch('');
+    setFinishedDropdownOpen(true);
+  };
+
+  const handleSelectComponent = (index, product) => {
+    updateItem(index, 'product_id', String(product.id));
+    setComponentSearch((prev) => ({ ...prev, [index]: productLabel(product) }));
+    setOpenComponentDropdown(null);
+  };
+
+  const handleClearComponent = (index) => {
+    updateItem(index, 'product_id', '');
+    setComponentSearch((prev) => ({ ...prev, [index]: '' }));
+    setOpenComponentDropdown(index);
+  };
+
   const handleSave = async (event) => {
     event.preventDefault();
     setError('');
@@ -140,6 +227,7 @@ export default function BillOfMaterials() {
       if (!selectedProduct) throw new Error('Pilih produk jadi yang terdaftar di Inventory.');
       if (formData.items.some((item) => !item.product_id || Number(item.quantity) < 1))
         throw new Error('Pilih komponen dan jumlahnya untuk setiap baris.');
+
       const payload = {
         document_number: formData.document_number,
         product_id: Number(formData.product_id),
@@ -155,16 +243,27 @@ export default function BillOfMaterials() {
           };
         }),
       };
+
       const response = editingId
-        ? await updateBom(editingId, { ...payload, status: 'DRAFT', action: 'draft' })
+        ? await updateBom(editingId, { ...payload, status: formData.status, action: 'draft' })
         : await createBom({ ...payload, status: 'DRAFT', action: 'draft' });
+
+      const savedBom = response.data?.data;
+      if (savedBom) {
+        const nextBoms = editingId
+          ? boms.map((b) => (b.id === editingId ? savedBom : b))
+          : [savedBom, ...boms];
+        setBoms(nextBoms);
+        writeCache(BOM_CACHE_KEY, nextBoms);
+      }
+
       setNotice(
-        `BOM draft ${response.data?.data?.document_number || payload.document_number} berhasil ${
+        `Formula BOM ${savedBom?.document_number || payload.document_number} berhasil ${
           editingId ? 'diperbarui' : 'disimpan'
-        }. Stok belum berubah.`
+        }.`
       );
       setViewMode('list');
-      await loadData();
+      loadData(false);
     } catch (requestError) {
       const validationMessages = requestError.response?.data?.errors;
       setError(
@@ -191,10 +290,10 @@ export default function BillOfMaterials() {
     })),
   });
 
-  const handleFinalize = async (bom) => {
+  const handleActivate = async (bom) => {
     if (
       !window.confirm(
-        `Finalisasi BOM ${bom.document_number}? Stok komponen akan berkurang dan stok produk jadi bertambah.`
+        `Aktifkan formula BOM ${bom.document_number}? Formula akan siap ditarik ke Work Order (mutasi stok dilakukan saat Material Release & Product Result).`
       )
     )
       return;
@@ -202,26 +301,31 @@ export default function BillOfMaterials() {
     setNotice('');
     try {
       await finalizeBom(bom.id, buildPayload(bom));
-      setNotice(`BOM ${bom.document_number} difinalisasi. Stok Inventory telah diperbarui.`);
-      await loadData();
+      const optimistic = boms.map((b) => (b.id === bom.id ? { ...b, status: 'ACTIVE' } : b));
+      setBoms(optimistic);
+      writeCache(BOM_CACHE_KEY, optimistic);
+      setNotice(`Formula BOM ${bom.document_number} berhasil diaktifkan dan siap digunakan di Work Order.`);
+      loadData(false);
     } catch (requestError) {
       const validationMessages = requestError.response?.data?.errors;
       setError(
         requestError.response?.data?.message ||
           Object.values(validationMessages || {}).flat()[0] ||
-          'BOM draft gagal difinalisasi.'
+          'Formula BOM gagal diaktifkan.'
       );
     }
   };
 
   const handleDelete = async (bom) => {
-    if (!window.confirm(`Hapus BOM ${bom.document_number}? Hanya BOM draft yang dapat dihapus.`)) return;
+    if (!window.confirm(`Hapus formula BOM ${bom.document_number}?`)) return;
     setError('');
     setNotice('');
     try {
       await deleteBom(bom.id);
-      setNotice('BOM dihapus. Stok tidak berubah karena penghapusan BOM tidak membatalkan mutasi stok.');
-      await loadData();
+      const remaining = boms.filter((b) => b.id !== bom.id);
+      setBoms(remaining);
+      writeCache(BOM_CACHE_KEY, remaining);
+      setNotice(`BOM ${bom.document_number} berhasil dihapus.`);
     } catch (requestError) {
       setError(requestError.response?.data?.message || 'BOM gagal dihapus.');
     }
@@ -256,10 +360,10 @@ export default function BillOfMaterials() {
             </button>
             <div>
               <h2 className="text-xl font-bold text-white">
-                {editingId ? 'Edit Draft BOM' : 'Buat Bill of Materials (BOM) Baru'}
+                {editingId ? 'Edit Formula BOM' : 'Buat Bill of Materials (BOM) Baru'}
               </h2>
               <p className="text-sm text-slate-400">
-                Susun komposisi komponen bahan baku untuk merakit Produk Jadi di Inventory.
+                Susun master komposisi komponen bahan baku untuk merakit Produk Jadi (tanpa mengubah stok).
               </p>
             </div>
           </div>
@@ -287,32 +391,97 @@ export default function BillOfMaterials() {
                 />
               </label>
 
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Produk Jadi (Target Rakitan)
-                <input
-                  type="search"
-                  value={finishedSearch}
-                  onChange={(event) => setFinishedSearch(event.target.value)}
-                  placeholder="Cari Part Number atau nama produk jadi..."
-                  className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-2.5 text-sm normal-case text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-                <select
-                  className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm normal-case text-white outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-                  value={formData.product_id}
-                  onChange={(event) => setFormData({ ...formData, product_id: event.target.value })}
-                  required
-                >
-                  <option value="">-- Pilih Part Number / Nama Produk Jadi --</option>
-                  {visibleFinishedProducts.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.part_number || product.product_code} — {product.name} (stok {product.stock || 0})
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {/* Searchable Autocomplete Produk Jadi */}
+              <div className="relative">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Produk Jadi (Target Rakitan) *
+                </label>
+                <div className="relative mt-2">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
+                  <input
+                    type="text"
+                    value={finishedSearch}
+                    onFocus={() => setFinishedDropdownOpen(true)}
+                    onBlur={() => setTimeout(() => setFinishedDropdownOpen(false), 180)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setFinishedSearch(val);
+                      setFinishedDropdownOpen(true);
+                      if (formData.product_id) {
+                        setFormData((prev) => ({ ...prev, product_id: '' }));
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && visibleFinishedProducts.length === 1) {
+                        event.preventDefault();
+                        handleSelectFinished(visibleFinishedProducts[0]);
+                      }
+                    }}
+                    placeholder="Ketik Part Number atau nama produk jadi..."
+                    className={`w-full rounded-xl border bg-slate-900 pl-10 pr-10 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500 ${
+                      selectedFinishedProduct ? 'border-emerald-500/60' : 'border-slate-800'
+                    }`}
+                  />
+                  {finishedSearch && (
+                    <button
+                      type="button"
+                      onClick={handleClearFinished}
+                      className="absolute right-3 top-3 text-slate-400 hover:text-white cursor-pointer"
+                      title="Hapus pilihan"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {selectedFinishedProduct ? (
+                  <p className="mt-1.5 text-xs text-emerald-400 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Terpilih: <strong>{selectedFinishedProduct.name}</strong> (Stok saat ini:{' '}
+                    {selectedFinishedProduct.stock ?? 0} {selectedFinishedProduct.unit || 'PCS'})
+                  </p>
+                ) : (
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    Klik daftar hasil di bawah kotak pencarian untuk memilih Produk Jadi.
+                  </p>
+                )}
+
+                {finishedDropdownOpen && (
+                  <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl divide-y divide-slate-800">
+                    {visibleFinishedProducts.length === 0 ? (
+                      <div className="px-4 py-3 text-xs text-slate-400">
+                        Tidak ada Produk Jadi yang cocok dengan "{finishedSearch}".
+                      </div>
+                    ) : (
+                      visibleFinishedProducts.map((product) => (
+                        <button
+                          key={product.id}
+                          type="button"
+                          onMouseDown={() => handleSelectFinished(product)}
+                          className={`w-full text-left px-4 py-2.5 text-sm hover:bg-indigo-600/20 transition flex items-center justify-between cursor-pointer ${
+                            String(formData.product_id) === String(product.id)
+                              ? 'bg-indigo-600/25 text-indigo-300 font-semibold'
+                              : 'text-slate-200'
+                          }`}
+                        >
+                          <span>
+                            <span className="font-mono text-xs text-indigo-400 mr-2">
+                              {product.part_number || product.product_code}
+                            </span>
+                            {product.name}
+                          </span>
+                          <span className="text-xs text-slate-400 ml-2 shrink-0">
+                            Stok: {product.stock ?? 0} {product.unit || 'PCS'}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
 
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Jumlah Hasil Produksi (Output)
+                Jumlah Hasil Produksi (Output per 1x BOM)
                 <input
                   type="number"
                   min="1"
@@ -325,10 +494,10 @@ export default function BillOfMaterials() {
               </label>
 
               <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Catatan Produksi
+                Catatan Formula
                 <input
                   className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm normal-case text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                  placeholder="Keterangan proses perakitan..."
+                  placeholder="Keterangan standar perakitan..."
                   value={formData.notes}
                   onChange={(event) => setFormData({ ...formData, notes: event.target.value })}
                 />
@@ -339,11 +508,17 @@ export default function BillOfMaterials() {
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="font-bold text-white">Komponen &amp; Barang Satuan</h3>
-                  <p className="text-xs text-slate-400">Jumlah bahan baku yang dibutuhkan per 1x BOM.</p>
+                  <p className="text-xs text-slate-400">
+                    Ketik nama atau part number komponen lalu klik item dari daftar yang muncul.
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setFormData({ ...formData, items: [...formData.items, { product_id: '', quantity: '1' }] })}
+                  onClick={() => {
+                    const nextIdx = formData.items.length;
+                    setFormData({ ...formData, items: [...formData.items, { product_id: '', quantity: '1' }] });
+                    setOpenComponentDropdown(nextIdx);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
                 >
                   <Plus className="h-4 w-4" /> Tambah Part
@@ -362,44 +537,109 @@ export default function BillOfMaterials() {
                           .includes(componentTerm)
                       )
                     : componentProducts;
+
                   return (
                     <div
                       key={index}
-                      className="grid grid-cols-1 md:grid-cols-[1fr_160px_auto] gap-3 items-end rounded-2xl bg-slate-950 border border-slate-800 p-4"
+                      className="grid grid-cols-1 md:grid-cols-[1fr_160px_auto] gap-3 items-start rounded-2xl bg-slate-950 border border-slate-800 p-4"
                     >
-                      <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                        Komponen Bahan Baku #{index + 1}
-                        <input
-                          type="search"
-                          value={componentSearch[index] || ''}
-                          onChange={(event) =>
-                            setComponentSearch((current) => ({ ...current, [index]: event.target.value }))
-                          }
-                          placeholder="Filter part number atau nama barang..."
-                          className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm normal-case text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                        <select
-                          className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2.5 text-sm normal-case text-white outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-                          value={item.product_id}
-                          onChange={(event) => updateItem(index, 'product_id', event.target.value)}
-                          required
-                        >
-                          <option value="">-- Pilih Part Number / Nama Komponen --</option>
-                          {visibleComponents.map((product) => (
-                            <option key={product.id} value={product.id}>
-                              {productLabel(product)}
-                            </option>
-                          ))}
-                        </select>
-                        {selected && (
-                          <span className="mt-1.5 block text-[11px] normal-case text-sky-400">
-                            Dibutuhkan total: {required} {selected.unit || 'PCS'} (Tersedia: {selected.stock || 0})
+                      {/* Searchable Autocomplete Komponen */}
+                      <div className="relative">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+                          Komponen Bahan Baku #{index + 1} *
+                        </label>
+                        <div className="relative mt-2">
+                          <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                          <input
+                            type="text"
+                            value={componentSearch[index] || ''}
+                            onFocus={() => setOpenComponentDropdown(index)}
+                            onBlur={() => setTimeout(() => setOpenComponentDropdown(null), 180)}
+                            onChange={(event) => {
+                              const val = event.target.value;
+                              setComponentSearch((current) => ({ ...current, [index]: val }));
+                              setOpenComponentDropdown(index);
+                              if (item.product_id) {
+                                updateItem(index, 'product_id', '');
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' && visibleComponents.length === 1) {
+                                event.preventDefault();
+                                handleSelectComponent(index, visibleComponents[0]);
+                              }
+                            }}
+                            placeholder="Ketik part number atau nama barang satuan (misal: baud)..."
+                            className={`w-full rounded-xl border bg-slate-900 pl-10 pr-10 py-2.5 text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500 ${
+                              selected ? 'border-emerald-500/60' : 'border-slate-800'
+                            }`}
+                          />
+                          {(componentSearch[index] || item.product_id) && (
+                            <button
+                              type="button"
+                              onClick={() => handleClearComponent(index)}
+                              className="absolute right-3 top-2.5 text-slate-400 hover:text-white cursor-pointer"
+                              title="Hapus pilihan"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+
+                        {selected ? (
+                          <span className="mt-1.5 flex items-center gap-1.5 text-[11px] text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            Terpilih: <strong>{selected.name}</strong> — Kebutuhan batch: {required}{' '}
+                            {selected.unit || 'PCS'} (Stok Gudang: {selected.stock ?? 0})
+                          </span>
+                        ) : (
+                          <span className="mt-1.5 block text-[11px] text-slate-500">
+                            {componentTerm
+                              ? `Ditemukan ${visibleComponents.length} barang cocok — klik salah satu di bawah.`
+                              : 'Ketik kata kunci untuk mencari dari master Inventory.'}
                           </span>
                         )}
-                      </label>
+
+                        {openComponentDropdown === index && (
+                          <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl divide-y divide-slate-800">
+                            {visibleComponents.length === 0 ? (
+                              <div className="px-4 py-3 text-xs text-slate-400">
+                                Tidak ada komponen yang cocok dengan "{componentSearch[index]}".
+                              </div>
+                            ) : (
+                              visibleComponents.map((product) => (
+                                <button
+                                  key={product.id}
+                                  type="button"
+                                  onMouseDown={() => handleSelectComponent(index, product)}
+                                  className={`w-full text-left px-4 py-2.5 text-sm hover:bg-indigo-600/20 transition flex items-center justify-between cursor-pointer ${
+                                    String(item.product_id) === String(product.id)
+                                      ? 'bg-indigo-600/25 text-indigo-300 font-semibold'
+                                      : 'text-slate-200'
+                                  }`}
+                                >
+                                  <span>
+                                    <span className="font-mono text-xs text-indigo-400 mr-2">
+                                      {product.part_number || product.product_code}
+                                    </span>
+                                    {product.name}
+                                  </span>
+                                  <span
+                                    className={`text-xs ml-2 shrink-0 ${
+                                      Number(product.stock || 0) > 0 ? 'text-emerald-400' : 'text-rose-400'
+                                    }`}
+                                  >
+                                    Stok: {product.stock ?? 0} {product.unit || 'PCS'}
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
 
                       <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                        Qty / Produk
+                        Qty / Batch
                         <input
                           type="number"
                           min="1"
@@ -414,13 +654,17 @@ export default function BillOfMaterials() {
                       <button
                         type="button"
                         disabled={formData.items.length === 1}
-                        onClick={() =>
-                          setFormData({
-                            ...formData,
-                            items: formData.items.filter((_, itemIndex) => itemIndex !== index),
-                          })
-                        }
-                        className="h-11 rounded-xl px-3.5 text-rose-400 hover:bg-rose-500/20 disabled:opacity-30 cursor-pointer"
+                        onClick={() => {
+                          const nextItems = formData.items.filter((_, itemIndex) => itemIndex !== index);
+                          const nextSearch = {};
+                          nextItems.forEach((it, idx) => {
+                            const prod = componentProducts.find((p) => String(p.id) === String(it.product_id));
+                            if (prod) nextSearch[idx] = productLabel(prod);
+                          });
+                          setComponentSearch(nextSearch);
+                          setFormData({ ...formData, items: nextItems });
+                        }}
+                        className="mt-6 h-10 rounded-xl px-3.5 text-rose-400 hover:bg-rose-500/20 disabled:opacity-30 cursor-pointer"
                         title="Hapus baris"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -445,7 +689,7 @@ export default function BillOfMaterials() {
                 className="flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-6 py-2.5 font-semibold text-white disabled:opacity-50 cursor-pointer"
               >
                 <Save className="h-4 w-4" />
-                {saving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan Draft' : 'Simpan Draft BOM'}
+                {saving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan Formula' : 'Simpan Formula BOM'}
               </button>
             </div>
           </form>
@@ -459,7 +703,6 @@ export default function BillOfMaterials() {
 
   return (
     <div className="p-4 md:p-8 w-full max-w-full space-y-6">
-      {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
         <div className="flex items-center gap-4">
           <div className="bg-indigo-500/20 border border-indigo-500/30 p-3 rounded-xl shadow">
@@ -468,18 +711,18 @@ export default function BillOfMaterials() {
           <div>
             <h1 className="text-2xl font-extrabold text-white tracking-tight">Bill of Materials (BOM)</h1>
             <p className="text-sm text-slate-400 mt-1">
-              Formula komposisi bahan baku &amp; komponen untuk perakitan produk jadi.
+              Master formula komposisi bahan baku &amp; komponen (mutasi stok diproses via Material Release &amp; Product Result).
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5">
           <button
-            onClick={loadData}
+            onClick={() => loadData(true)}
             className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
             title="Muat ulang"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
           </button>
           <button
             onClick={openAddForm}
@@ -491,11 +734,10 @@ export default function BillOfMaterials() {
         </div>
       </div>
 
-      {/* 3 Kartu KPI */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">BOM Aktif (Terproses)</p>
+            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Formula Aktif</p>
             <p className="text-xl font-extrabold text-emerald-400 mt-1">{activeCount} Dokumen</p>
             <p className="text-xs text-slate-500 mt-1">Siap ditarik ke Work Order</p>
           </div>
@@ -506,9 +748,9 @@ export default function BillOfMaterials() {
 
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Draft BOM</p>
+            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Draft Formula</p>
             <p className="text-xl font-extrabold text-amber-400 mt-1">{draftCount} Dokumen</p>
-            <p className="text-xs text-slate-500 mt-1">Menunggu finalisasi stok</p>
+            <p className="text-xs text-slate-500 mt-1">Menunggu aktivasi formula</p>
           </div>
           <div className="p-3 bg-amber-500/15 text-amber-400 rounded-xl">
             <FileEdit className="w-6 h-6" />
@@ -543,7 +785,6 @@ export default function BillOfMaterials() {
         </div>
       )}
 
-      {/* Tabel Utama */}
       <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -558,7 +799,7 @@ export default function BillOfMaterials() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800 text-sm">
-              {loading ? (
+              {loading && boms.length === 0 ? (
                 <tr>
                   <td colSpan="6" className="p-12 text-center text-slate-400">
                     <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat BOM...
@@ -605,23 +846,21 @@ export default function BillOfMaterials() {
                     </td>
                     <td className="p-5 text-center">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => openEditForm(bom)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition cursor-pointer"
+                          title="Edit Formula"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
                         {bom.status === 'DRAFT' && (
-                          <>
-                            <button
-                              onClick={() => openEditForm(bom)}
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition cursor-pointer"
-                              title="Edit Draft"
-                            >
-                              <Edit3 className="h-4 w-4" />
-                            </button>
-                            <button
-                              onClick={() => handleFinalize(bom)}
-                              className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 text-emerald-300 hover:text-white text-xs font-semibold transition cursor-pointer"
-                              title="Finalisasi & Proses Stok"
-                            >
-                              Finalisasi
-                            </button>
-                          </>
+                          <button
+                            onClick={() => handleActivate(bom)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 text-emerald-300 hover:text-white text-xs font-semibold transition cursor-pointer"
+                            title="Aktifkan Formula BOM"
+                          >
+                            Aktifkan
+                          </button>
                         )}
                         <button
                           onClick={() => handlePrint(bom)}

@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
-import api, {
+import {
   getPurchasePayments,
   getPurchaseInvoices,
   createPurchasePayment,
@@ -381,33 +381,6 @@ export default function PurchasePayment() {
         );
         localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedInv));
         setAllInvoices(updatedInv);
-
-        if (formData.invoice_id) {
-          try {
-            await api.put(`/purchase-invoices/${formData.invoice_id}`, {
-              status: nextStatus === 'Lunas' ? 'Paid' : 'Partial',
-              paid_amount: totalPaidAfter,
-            });
-          } catch {
-            // abaikan jika endpoint put tidak tersedia
-          }
-        }
-      }
-
-      if (!editingId) {
-        try {
-          await api.post('/financial-mutations', {
-            transaction_type: 'OUT',
-            reference_number: formData.paymentNo,
-            date: formData.date,
-            bank_account: formData.paymentMethod,
-            contact_name: formData.vendorName,
-            amount: payAmount,
-            description: formData.notes || `Pembayaran supplier ${formData.vendorName}`,
-          });
-        } catch {
-          // abaikan jika endpoint mutasi tidak tersedia
-        }
       }
 
       swalSuccess(
@@ -417,25 +390,10 @@ export default function PurchasePayment() {
       await loadData();
       setViewMode('list');
     } catch (err) {
-      const msg = String(err.response?.data?.message || err.message || '');
-      if (msg.includes('paymentNo')) {
-        const existingPay = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
-        const updatedPay = editingId
-          ? existingPay.map((p) => (p.id === editingId ? localRecord : p))
-          : [localRecord, ...existingPay];
-        localStorage.setItem(PP_STORAGE_KEY, JSON.stringify(updatedPay));
-        setPayments(updatedPay);
-        swalSuccess(
-          'Tersimpan Lokal',
-          `${formData.paymentNo} sebesar ${formatRupiah(payAmount)} tersimpan di lokal. Tambahkan 'paymentNo' ke $fillable model PurchasePayment di Laravel agar masuk ke MySQL.`
-        );
-        setViewMode('list');
-      } else {
-        swalError(
-          'Gagal Menyimpan',
-          err.response?.data?.message || err.response?.data?.error || err.message || 'Terjadi kesalahan saat menyimpan.'
-        );
-      }
+      swalError(
+        'Gagal Menyimpan',
+        err.response?.data?.message || err.response?.data?.error || err.message || 'Terjadi kesalahan saat menyimpan.'
+      );
     } finally {
       setSaving(false);
     }
@@ -631,7 +589,7 @@ export default function PurchasePayment() {
               >
                 <option value="">-- Pilih No. Purchase Invoice ({unpaidInvoices.length} aktif) --</option>
                 {unpaidInvoices.map((inv, idx) => (
-                  <option key={inv.id || idx} value={inv.invoice_number}>
+                  <option key={`${inv.invoice_number || inv.id}-${idx}`} value={inv.invoice_number}>
                     {inv.invoice_number} - {inv._supplierName} (Sisa: {formatRupiah(inv._remaining)})
                   </option>
                 ))}
@@ -831,8 +789,11 @@ export default function PurchasePayment() {
                     </td>
                   </tr>
                 ) : (
-                  pagination.paginatedItems.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-800/50 transition">
+                  pagination.paginatedItems.map((item, idx) => (
+                    <tr
+                      key={`${item.paymentNo || item.payment_no || item.id}-${idx}`}
+                      className="hover:bg-slate-800/50 transition"
+                    >
                       <td className="p-5 font-mono font-bold text-rose-400">
                         {item.paymentNo || item.payment_no}
                       </td>

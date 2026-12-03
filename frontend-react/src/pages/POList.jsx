@@ -136,13 +136,13 @@ const STYLE = `
 function buildPurchaseOrderHtml(po = {}, { autoPrint = false, logoUrl = '' } = {}) {
     const items = Array.isArray(po.items) ? po.items : [];
 
-    const subTotal = Number(po.sub_total ?? items.reduce((s, i) => s + Number(i.qty || 0) * Number(i.unit_price || 0), 0));
+    const subTotal = Number(po.sub_total ?? items.reduce((s, i) => s + Number(i.qty || i.quantity || 0) * Number(i.unit_price || 0), 0));
     const discount = Number(po.discount ?? po.discount_amount ?? 0);
     const taxPct = Number(po.tax_percentage || 0);
     const taxAmount = Number(
         po.tax_amount ??
             items.reduce((sum, it) => {
-                const base = Number(it.qty || 0) * Number(it.unit_price || 0);
+                const base = Number(it.qty || it.quantity || 0) * Number(it.unit_price || 0);
                 return String(it.tax_code || '').toUpperCase() === 'T' ? sum + base * ((taxPct || 11) / 100) : sum;
             }, 0)
     );
@@ -174,7 +174,7 @@ function buildPurchaseOrderHtml(po = {}, { autoPrint = false, logoUrl = '' } = {
 
     const rows = items
         .map((it) => {
-            const qty = Number(it.qty || 0);
+            const qty = Number(it.qty || it.quantity || 0);
             const price = Number(it.unit_price || 0);
             const disc = Number(it.discount_percent ?? it.disc_percent ?? 0);
             const amount = qty * price * (1 - disc / 100);
@@ -326,7 +326,7 @@ const addReceivedPoToCache = (poNumbers = []) => {
 
 const isPoAlreadyReceived = (po, receivedSet) => {
     const statusStr = String(po?.status || '').toLowerCase();
-    if (statusStr.includes('received') || statusStr === 'sudah diterima') return true;
+    if (statusStr.includes('received') || statusStr === 'processed_to_so' || statusStr === 'sudah diterima') return true;
     const keys = [po?.po_number, po?.customer_po_number, po?.id].filter(Boolean);
     return keys.some((k) => receivedSet.has(String(k).trim().toLowerCase()));
 };
@@ -384,7 +384,6 @@ export default function POList() {
             const riData = riResponse?.data?.data || riResponse?.data || [];
             const localData = JSON.parse(localStorage.getItem('aldigens_purchase_orders') || localStorage.getItem('purchase_orders') || '[]');
 
-            // Kumpulkan seluruh nomor PO yang sudah pernah diproses ke Receive Item (dari API RI, localStorage RI, & cache)
             const receivedSet = getReceivedPoSet();
             localData.forEach((po) => {
                 if (String(po?.status || '').toLowerCase().includes('received')) {
@@ -405,22 +404,21 @@ export default function POList() {
 
             addReceivedPoToCache(Array.from(receivedSet));
 
-            if (Array.isArray(apiData) && apiData.length > 0) {
-                const mergedMap = new Map();
-                localData.forEach((item) => mergedMap.set(item.po_number || item.id, item));
-                apiData.forEach((item) => {
-                    const key = item.po_number || item.id;
-                    const existingLocal = mergedMap.get(key);
-                    const mergedItem = { ...existingLocal, ...item };
+            if (Array.isArray(apiData)) {
+                const localByPoNum = new Map();
+                localData.forEach((item) => {
+                    if (item.po_number) localByPoNum.set(item.po_number, item);
+                });
+
+                const merged = apiData.map((item) => {
+                    const existingLocal = localByPoNum.get(item.po_number);
+                    const mergedItem = { ...existingLocal, ...item, id: item.id };
                     if (isPoAlreadyReceived(mergedItem, receivedSet) || isPoAlreadyReceived(existingLocal, receivedSet)) {
                         mergedItem.status = 'Received (RI)';
                     }
-                    mergedMap.set(key, mergedItem);
+                    return mergedItem;
                 });
 
-                const merged = Array.from(mergedMap.values()).map((po) =>
-                    isPoAlreadyReceived(po, receivedSet) ? { ...po, status: 'Received (RI)' } : po
-                );
                 setPurchaseOrders(merged);
                 localStorage.setItem('aldigens_purchase_orders', JSON.stringify(merged));
             } else {
@@ -548,14 +546,18 @@ export default function POList() {
                 status: 'Pending'
             };
 
+            let savedPO = newPOItem;
             try {
-                await api.post('/purchase-orders', newPOItem);
+                const res = await api.post('/purchase-orders', newPOItem);
+                if (res?.data?.data) {
+                    savedPO = res.data.data;
+                }
             } catch {
                 // fallback tersimpan di localStorage
             }
 
             const existingLocal = JSON.parse(localStorage.getItem('aldigens_purchase_orders') || '[]');
-            const updatedList = [newPOItem, ...existingLocal];
+            const updatedList = [savedPO, ...existingLocal];
             localStorage.setItem('aldigens_purchase_orders', JSON.stringify(updatedList));
             setPurchaseOrders(updatedList);
 
@@ -607,17 +609,12 @@ export default function POList() {
 
                 await api.post('/receive-items', payload);
 
-                // Sinkronkan status PO di database backend agar permanen saat refresh
-                if (targetPO.id) {
+                if (targetPO.id && Number(targetPO.id) < 1000000000000) {
                     await api.put(`/purchase-orders/${targetPO.id}`, {
-                        ...targetPO,
                         status: 'Received (RI)',
-                    }).catch(() =>
-                        api.patch(`/purchase-orders/${targetPO.id}/status`, { status: 'Received (RI)' }).catch(() => null)
-                    );
+                    }).catch(() => null);
                 }
 
-                // Kunci permanen di cache lokal berdasarkan po_number & id
                 addReceivedPoToCache([targetPO.po_number, targetPO.customer_po_number, targetPO.id]);
             }
 
@@ -669,7 +666,7 @@ export default function POList() {
                     <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                         {pagination.paginatedItems.length > 0 ? (
                             pagination.paginatedItems.map((po, idx) => {
-                                const alreadyReceived = String(po.status || '').toLowerCase().includes('received');
+                                const alreadyReceived = String(po.status || '').toLowerCase().includes('received') || po.status === 'processed_to_so';
                                 return (
                                     <tr key={po.id || idx}>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900 dark:text-slate-100">

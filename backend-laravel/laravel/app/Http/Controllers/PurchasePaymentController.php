@@ -33,13 +33,13 @@ class PurchasePaymentController extends Controller
                 $invoiceRef = $request->invoice_reference ?? $request->invoice_no;
 
                 $payment = PurchasePayment::create([
-                    'payment_no'        => $request->paymentNo ?? $request->payment_no ?? ('PP-' . rand(100000, 999999)),
+                    'paymentNo'         => $request->paymentNo ?? $request->payment_no ?? ('PP-' . rand(100000, 999999)),
                     'date'              => $request->date,
-                    'vendor_name'       => $request->vendorName ?? $request->vendor_name,
-                    'payment_method'    => $request->paymentMethod ?? $request->payment_method,
+                    'invoice_reference' => $invoiceRef,
+                    'vendorName'        => $request->vendorName ?? $request->vendor_name ?? '-',
+                    'paymentMethod'     => $request->paymentMethod ?? $request->payment_method ?? 'Bank Permata (070.224.339-4)',
                     'amount'            => $request->amount,
                     'notes'             => $request->notes,
-                    'invoice_reference' => $invoiceRef,
                 ]);
 
                 $this->syncInvoiceStatus($invoiceRef);
@@ -71,13 +71,13 @@ class PurchasePaymentController extends Controller
 
             DB::transaction(function () use ($request, $payment, $oldInvoiceRef, $newInvoiceRef) {
                 $payment->update([
-                    'payment_no'        => $request->paymentNo ?? $request->payment_no ?? $payment->payment_no,
+                    'paymentNo'         => $request->paymentNo ?? $request->payment_no ?? $payment->paymentNo,
                     'date'              => $request->date ?? $payment->date,
-                    'vendor_name'       => $request->vendorName ?? $request->vendor_name ?? $payment->vendor_name,
-                    'payment_method'    => $request->paymentMethod ?? $request->payment_method ?? $payment->payment_method,
+                    'invoice_reference' => $newInvoiceRef,
+                    'vendorName'        => $request->vendorName ?? $request->vendor_name ?? $payment->vendorName,
+                    'paymentMethod'     => $request->paymentMethod ?? $request->payment_method ?? $payment->paymentMethod,
                     'amount'            => $request->amount ?? $payment->amount,
                     'notes'             => $request->notes ?? $payment->notes,
-                    'invoice_reference' => $newInvoiceRef,
                 ]);
 
                 $this->syncInvoiceStatus($oldInvoiceRef);

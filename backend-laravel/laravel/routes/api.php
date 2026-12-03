@@ -36,6 +36,7 @@ use App\Http\Controllers\CashBankTransactionController;
 use App\Http\Controllers\CashBankReportController;
 use App\Http\Controllers\PurchaseInvoiceController;
 use App\Http\Controllers\PurchasePaymentController;
+use App\Http\Controllers\PurchaseReturnController;
 use App\Http\Controllers\ReceivablePayableController;
 // Modul Operasional (SPK) — Step 3A
 use App\Http\Controllers\SpkController;
@@ -95,10 +96,6 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('permission:inventory.products.manage');
     Route::post('/inventory/products/import', [ProductController::class, 'import'])
         ->middleware('permission:inventory.products.manage');
-        
-    // PERBAIKAN: Menambahkan rute GET /inventory/products agar tidak 405 Method Not Allowed
-    Route::get('/inventory/products', [ApiProductController::class, 'index'])
-        ->middleware('permission:inventory.products.view');
         
     Route::apiResource('/inventory/products', ProductController::class)->only([]);
     Route::get('/inventory/products', [ProductController::class, 'index'])
@@ -384,7 +381,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/accounting/receivables-payables/pembayaran', [ReceivablePayableController::class, 'storePembayaran'])
         ->middleware('permission:accounting.payables.pay');
 
-    // Purchase Invoice & Purchase Payment
+    // Purchase Invoice, Purchase Payment & Purchase Return
     Route::get('/purchase-invoices', [PurchaseInvoiceController::class, 'index'])
         ->middleware('permission:accounting.payables.view');
     Route::post('/purchase-invoices', [PurchaseInvoiceController::class, 'store'])
@@ -408,6 +405,8 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('permission:accounting.payables.pay');
     Route::delete('/purchase-payments/{purchase_payment}', [PurchasePaymentController::class, 'destroy'])
         ->middleware('permission:accounting.payables.pay');
+
+    Route::apiResource('purchase-returns', PurchaseReturnController::class);
 
     // Laporan akuntansi
     Route::get('/accounting/reports/summary', [AccountingReportController::class, 'summary'])

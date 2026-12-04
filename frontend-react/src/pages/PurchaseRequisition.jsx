@@ -11,26 +11,51 @@ import { swalToast } from '../utils/swal';
 
 const PR_STORAGE_KEY = 'aldigens_purchase_requisitions';
 const PR_QUEUE_KEY = 'aldigens_pr_draft_queue';
+const PRODUCTS_CACHE_KEY = 'aldigens_products_cache';
 
 const generatePrNo = () =>
   'PR-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + Math.floor(1000 + Math.random() * 9000);
 
+const readCachedProducts = () => {
+  try {
+    const cached = localStorage.getItem(PRODUCTS_CACHE_KEY);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // abaikan error parse cache
+  }
+  return [];
+};
+
 export default function PurchaseRequisition() {
   const [searchTerm, setSearchTerm] = useState('');
   const [loadingProducts, setLoadingProducts] = useState(false);
-  const [inventoryItems, setInventoryItems] = useState([]);
+  const [inventoryItems, setInventoryItems] = useState(() => readCachedProducts());
 
   useEffect(() => {
     let active = true;
     const loadProducts = async () => {
-      setLoadingProducts(true);
+      const cached = readCachedProducts();
+      if (cached.length === 0) setLoadingProducts(true);
+
       try {
         const res = await getProducts('');
         const rows = res.data?.data || res.data || [];
-        if (active) setInventoryItems(Array.isArray(rows) ? rows : []);
-      } catch (err) {
-        console.error('Gagal memuat daftar barang inventory:', err);
-        if (active) setInventoryItems([]);
+        if (active && Array.isArray(rows) && rows.length > 0) {
+          setInventoryItems(rows);
+          try {
+            localStorage.setItem(PRODUCTS_CACHE_KEY, JSON.stringify(rows));
+          } catch {
+            // abaikan jika kuota penuh
+          }
+        }
+      } catch {
+        // Fallback otomatis ke cache localStorage bila API timeout/lambat
+        if (active && cached.length > 0) {
+          setInventoryItems(cached);
+        }
       } finally {
         if (active) setLoadingProducts(false);
       }
@@ -41,9 +66,16 @@ export default function PurchaseRequisition() {
     };
   }, []);
 
-  const productOptions = useMemo(
-    () =>
-      inventoryItems.map((inv) => {
+  const productOptions = useMemo(() => {
+    const seen = new Set();
+    return inventoryItems
+      .filter((inv) => {
+        const key = inv.part_number || inv.product_code || inv.id;
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((inv) => {
         const code = inv.part_number || inv.product_code || inv.barcode;
         const name = inv.name || inv.description || '';
         return {
@@ -54,9 +86,8 @@ export default function PurchaseRequisition() {
           label: name ? `${code} — ${name}` : code,
           raw: inv,
         };
-      }),
-    [inventoryItems]
-  );
+      });
+  }, [inventoryItems]);
 
   const [viewMode, setViewMode] = useState('list');
   const [activeMenuId, setActiveMenuId] = useState(null);

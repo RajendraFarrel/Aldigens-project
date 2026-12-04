@@ -22,6 +22,24 @@ const pEsc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pFmt = (n) => Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 0 });
 
+const isValidDbId = (id) => {
+  const num = Number(id);
+  return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const normalizeReceiptRecord = (r = {}) => ({
+  ...r,
+  id: r.id ?? `sr-${Date.now()}`,
+  receipt_number: r.receipt_number ?? r.form_no ?? '-',
+  date: r.date ?? r.payment_date ?? new Date().toISOString().split('T')[0],
+  invoice_number: r.invoice_number ?? r.bill_to_no ?? '-',
+  customer_name: r.customer_name ?? r.name ?? '-',
+  amount_received: Number(r.amount_received ?? r.amount ?? 0),
+  payment_method: r.payment_method ?? 'Transfer Bank',
+  bank_account: r.bank_account ?? 'Bank Permata (070.224.339-4)',
+  notes: r.notes ?? r.description ?? '',
+});
+
 const calcInvoiceGrandTotal = (inv) => {
   if (!inv) return 0;
   const direct = Number(inv.grand_total ?? inv.total_amount ?? 0);
@@ -120,7 +138,7 @@ export default function SalesReceipt() {
   const [receipts, setReceipts] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
+      return Array.isArray(saved) ? saved.map(normalizeReceiptRecord) : [];
     } catch {
       return [];
     }
@@ -155,26 +173,27 @@ export default function SalesReceipt() {
     notes: '',
   });
 
-  const fetchAllData = useCallback(async () => {
-    if (receipts.length === 0) setLoading(true);
+  const fetchAllData = useCallback(async (silent = false) => {
+    if (!silent && receipts.length === 0) setLoading(true);
     try {
       const [recRes, invRes] = await Promise.allSettled([
-        api.get('/sales-receipts'),
-        api.get('/invoices'),
+        api.get('/sales-receipts', { timeout: 4000 }),
+        api.get('/invoices', { timeout: 4000 }),
       ]);
 
       let apiReceipts = [];
       if (recRes.status === 'fulfilled') {
         const raw = recRes.value.data?.data || recRes.value.data || [];
-        apiReceipts = Array.isArray(raw) ? raw : [];
+        apiReceipts = Array.isArray(raw) ? raw.map(normalizeReceiptRecord) : [];
       }
       const localReceipts = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || '[]');
       const recMap = new Map();
       (Array.isArray(localReceipts) ? localReceipts : []).forEach((r) => {
-        if (r?.receipt_number || r?.id) recMap.set(r.receipt_number || r.id, r);
+        const norm = normalizeReceiptRecord(r);
+        if (norm.receipt_number || norm.id) recMap.set(norm.receipt_number || norm.id, norm);
       });
-      apiReceipts.forEach((r) => {
-        if (r?.receipt_number || r?.id) recMap.set(r.receipt_number || r.id, r);
+      apiReceipts.forEach((norm) => {
+        if (norm.receipt_number || norm.id) recMap.set(norm.receipt_number || norm.id, norm);
       });
       const uniqueReceipts = Array.from(recMap.values());
       setReceipts(uniqueReceipts);
@@ -306,33 +325,38 @@ export default function SalesReceipt() {
     const newReceipt = {
       id: `sr-${Date.now()}`,
       receipt_number: formData.receipt_number,
+      form_no: formData.receipt_number,
       date: formData.date,
-      invoice_id: formData.invoice_id,
+      payment_date: formData.date,
+      invoice_id: isValidDbId(formData.invoice_id) ? Number(formData.invoice_id) : null,
       invoice_number: formData.invoice_number || '-',
+      bill_to_no: formData.invoice_number || null,
       customer_name: formData.customer_name,
+      name: formData.customer_name,
       invoice_total: Number(formData.invoice_total || received),
       amount_received: received,
+      amount: received,
       payment_method: formData.payment_method,
       bank_account: formData.bank_account,
       notes: formData.notes,
+      description: formData.notes,
     };
 
     try {
-      // 1. Simpan Sales Receipt ke backend & sinkronkan localStorage
-      try {
-        const res = await api.post('/sales-receipts', newReceipt);
-        if (res.data?.data) newReceipt.id = res.data.data.id;
-      } catch {
-        // tetap simpan lokal
+      // 1. Simpan Sales Receipt ke backend (dengan timeout cepat 4 detik)
+      const res = await api.post('/sales-receipts', newReceipt, { timeout: 4000 }).catch(() => null);
+      if (res?.data?.data?.id) {
+        newReceipt.id = res.data.data.id;
       }
+
       const existingLocal = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || '[]').filter(
-        (r) => r.receipt_number !== newReceipt.receipt_number
+        (r) => (r.receipt_number || r.form_no) !== newReceipt.receipt_number
       );
-      const updatedReceipts = [newReceipt, ...existingLocal];
+      const updatedReceipts = [normalizeReceiptRecord(newReceipt), ...existingLocal.map(normalizeReceiptRecord)];
       localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updatedReceipts));
       setReceipts(updatedReceipts);
 
-      // 2. Perbarui status Invoice menjadi Paid atau Partial (backend + localStorage)
+      // 2. Perbarui status Invoice menjadi Paid atau Partial
       if (formData.invoice_number) {
         const newTotalPaid = Number(formData.already_paid || 0) + received;
         const nextStatus = newTotalPaid >= Number(formData.invoice_total || 0) ? 'Paid' : 'Partial';
@@ -345,37 +369,19 @@ export default function SalesReceipt() {
         setInvoices(updatedInvoices);
         localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(updatedInvoices));
 
-        if (formData.invoice_id) {
-          try {
-            await api.put(`/invoices/${formData.invoice_id}`, {
-              status: nextStatus,
-              paid_amount: newTotalPaid,
-            });
-          } catch {
-            // abaikan jika offline
-          }
+        if (isValidDbId(formData.invoice_id)) {
+          api.put(
+            `/invoices/${formData.invoice_id}`,
+            { status: nextStatus, paid_amount: newTotalPaid },
+            { timeout: 4000 }
+          ).catch(() => {});
         }
-      }
-
-      // 3. Catat otomatis ke mutasi Kas & Bank (Dashboard Keuangan)
-      try {
-        await api.post('/financial-mutations', {
-          transaction_type: 'IN',
-          reference_number: formData.receipt_number,
-          date: formData.date,
-          bank_account: formData.bank_account,
-          contact_name: formData.customer_name,
-          amount: received,
-          description: formData.notes || `Penerimaan pembayaran ${formData.invoice_number}`,
-        });
-      } catch {
-        // abaikan jika endpoint mutasi offline
       }
 
       swalSuccess('Pembayaran Tercatat', `${formData.receipt_number} berhasil disimpan & saldo piutang diperbarui.`);
       setIsCreating(false);
       resetForm();
-      fetchAllData();
+      fetchAllData(true);
     } catch (err) {
       swalError('Gagal Menyimpan', err.response?.data?.message || 'Terjadi kesalahan saat menyimpan Sales Receipt.');
     } finally {
@@ -394,7 +400,7 @@ export default function SalesReceipt() {
       swalError('Pop-up diblokir browser. Izinkan pop-up untuk mencetak bukti pembayaran.');
       return;
     }
-    win.document.write(buildReceiptHtml(rec, { autoPrint: true, logoUrl }));
+    win.document.write(buildReceiptHtml(normalizeReceiptRecord(rec), { autoPrint: true, logoUrl }));
     win.document.close();
   };
 
@@ -421,7 +427,7 @@ export default function SalesReceipt() {
 
             <div className="flex items-center gap-2.5">
               <button
-                onClick={fetchAllData}
+                onClick={() => fetchAllData(false)}
                 className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
                 title="Muat ulang"
               >

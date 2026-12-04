@@ -7,10 +7,26 @@ import { swalError, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 
+const readCache = (keys) => {
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // abaikan
+    }
+  }
+  return [];
+};
+
 export default function Quotation() {
-  const [quotations, setQuotations] = useState([]);
-  const [masterCustomers, setMasterCustomers] = useState([]);
-  const [customerParts, setCustomerParts] = useState([]);
+  const [quotations, setQuotations] = useState(() => readCache(['aldigens_quotations']));
+  const [masterProducts, setMasterProducts] = useState(() => readCache(['aldigens_products_cache']));
+  const [masterCustomers, setMasterCustomers] = useState(() => readCache(['aldigens_master_customers', 'customers']));
+  const [customerParts, setCustomerParts] = useState(() => readCache(['aldigens_customer_parts', 'customer_part_numbers']));
   const [isCreating, setIsCreating] = useState(false);
   const [selectedQuotation, setSelectedQuotation] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -41,65 +57,70 @@ export default function Quotation() {
   const grandTotal = subTotal + taxAmount;
 
   useEffect(() => {
-    fetchMasterProducts();
-    fetchMasterCustomers();
-    fetchCustomerParts();
-    const savedData = JSON.parse(localStorage.getItem('aldigens_quotations') || '[]');
-    setQuotations(savedData);
+    let active = true;
+
+    const syncMasterData = async () => {
+      // 1. Master Customer
+      try {
+        const res = await getCustomers();
+        let dataCust = res.data?.data || res.data || [];
+        if (!Array.isArray(dataCust)) dataCust = Object.values(dataCust);
+        if (active && dataCust.length > 0) {
+          setMasterCustomers(dataCust);
+          localStorage.setItem('aldigens_master_customers', JSON.stringify(dataCust));
+        }
+      } catch {
+        // gunakan cache yang sudah dimuat di state
+      }
+
+      // 2. Master Part Number Customer
+      try {
+        const res = await getCustomerPartNumbers({ limit: 5000, per_page: 5000, all: true });
+        let parts = res.data?.data || res.data || [];
+        if (!Array.isArray(parts)) parts = Object.values(parts);
+        if (active && parts.length > 0) {
+          setCustomerParts(parts);
+          localStorage.setItem('aldigens_customer_parts', JSON.stringify(parts));
+        }
+      } catch {
+        // gunakan cache yang sudah dimuat di state
+      }
+
+      // 3. Master Products Inventory
+      if (masterProducts.length === 0 && active) setLoadingProducts(true);
+      try {
+        const res = await getProducts('');
+        const dataProducts = res.data?.data || res.data || [];
+        if (active && Array.isArray(dataProducts) && dataProducts.length > 0) {
+          setMasterProducts(dataProducts);
+          try {
+            localStorage.setItem('aldigens_products_cache', JSON.stringify(dataProducts));
+          } catch {
+            // abaikan kuota penuh
+          }
+        }
+      } catch {
+        // gunakan cache yang sudah dimuat di state
+      } finally {
+        if (active) setLoadingProducts(false);
+      }
+    };
+
+    syncMasterData();
+    return () => {
+      active = false;
+    };
   }, []);
-
-  const fetchMasterProducts = async () => {
-    setLoadingProducts(true);
-    try {
-      const res = await getProducts('');
-      const dataProducts = res.data.data || res.data || [];
-      setMasterProducts(dataProducts);
-    } catch (e) {
-      console.error("Gagal memuat produk dari API", e);
-    } finally {
-      setLoadingProducts(false);
-    }
-  };
-
-  const fetchMasterCustomers = async () => {
-    try {
-      const res = await getCustomers();
-      let dataCust = res.data?.data || res.data || [];
-      if (!Array.isArray(dataCust)) dataCust = Object.values(dataCust);
-      
-      setMasterCustomers(dataCust);
-      localStorage.setItem('aldigens_master_customers', JSON.stringify(dataCust));
-    } catch (e) {
-      console.error("Gagal memuat master customer", e);
-      const fallback = JSON.parse(localStorage.getItem('aldigens_master_customers') || localStorage.getItem('customers') || '[]');
-      setMasterCustomers(fallback);
-    }
-  };
-
-  const fetchCustomerParts = async () => {
-    try {
-      const res = await getCustomerPartNumbers({ limit: 5000, per_page: 5000, all: true });
-      let parts = res.data?.data || res.data || [];
-      if (!Array.isArray(parts)) parts = Object.values(parts);
-      
-      setCustomerParts(parts);
-      localStorage.setItem('aldigens_customer_parts', JSON.stringify(parts));
-    } catch (e) {
-      console.error("Gagal memuat master part number customer", e);
-      const fallback = JSON.parse(localStorage.getItem('aldigens_customer_parts') || localStorage.getItem('customer_part_numbers') || '[]');
-      setCustomerParts(fallback);
-    }
-  };
 
   const handleCustomerChange = (customerName) => {
     const selectedCust = masterCustomers.find(c => (c.customer_name || c.name) === customerName);
-    
+
     setFormData({
       ...formData,
       customer_name: customerName,
       customer_address: selectedCust?.customer_address || selectedCust?.address || formData.customer_address,
       attention_person: selectedCust?.attention_person || selectedCust?.pic || selectedCust?.contact_person || selectedCust?.phone || formData.attention_person,
-      items: [] 
+      items: []
     });
   };
 
@@ -118,11 +139,13 @@ export default function Quotation() {
       }
     }
 
-    return filteredParts.map(p => ({
+    const sourceList = filteredParts.length > 0 ? filteredParts : masterProducts;
+
+    return sourceList.map(p => ({
       ...p,
-      _part_number: p.part_number || p.part_no || p.code || p.item_code || '',
+      _part_number: p.part_number || p.part_no || p.product_code || p.code || p.item_code || '',
       _description: p.item_description || p.description || p.part_name || p.name || '',
-      _price: p.harga_jual || p.price || p.unit_price || 0,
+      _price: p.harga_jual || p.price || p.unit_price || p.selling_price || 0,
       _unit: p.unit || 'SET'
     }));
   };
@@ -186,7 +209,7 @@ export default function Quotation() {
       return;
     }
     setSaving(true);
-    
+
     const newQuotation = {
       ...formData,
       tax_percentage: taxPercentage,
@@ -201,7 +224,7 @@ export default function Quotation() {
       const updatedList = [newQuotation, ...quotations];
       setQuotations(updatedList);
       localStorage.setItem('aldigens_quotations', JSON.stringify(updatedList));
-      
+
       setSaving(false);
       setSuccessMsg('Quotation berhasil disimpan!');
       swalToast('Quotation berhasil disimpan', 'success');
@@ -211,7 +234,6 @@ export default function Quotation() {
     }, 400);
   };
 
-  // FUNGSI UNTUK GENERATE NOMOR SO OTOMATIS BERURUTAN (SUDAH DIPERBAIKI)
   const generateNextSoNumber = (existingSOs) => {
     if (!existingSOs || existingSOs.length === 0) {
       return 'SO-00001';
@@ -223,8 +245,6 @@ export default function Quotation() {
       const match = soStr.match(/SO-(\d+)/);
       if (match) {
         const num = parseInt(match[1], 10);
-        // PENTING: Hanya hitung jika angkanya di bawah 100.000
-        // Agar sistem mengabaikan nomor acak lama (yang digitnya panjang/ratusan ribu)
         if (num < 100000 && num > maxNumber) {
           maxNumber = num;
         }
@@ -237,25 +257,23 @@ export default function Quotation() {
 
   const handleActionStatus = (q, newStatus, e) => {
     e.stopPropagation();
-    
+
     if (newStatus === 'Deal') {
       const existingSOs = JSON.parse(localStorage.getItem('aldigens_sales_orders') || localStorage.getItem('sales_orders') || '[]');
       const filteredSOs = existingSOs.filter(so => so.quotation_number !== q.quotation_number && so.source_quotation !== q.quotation_number);
-      
-      // Menggunakan fungsi yang sudah tahan terhadap nomor acak lama
       const newSoNumber = generateNextSoNumber(existingSOs);
-      
+
       const newSO = {
         ...q,
         id: Date.now(),
         so_number: newSoNumber,
-        soNo: newSoNumber, 
+        soNo: newSoNumber,
         date: new Date().toISOString().split('T')[0],
         source_quotation: q.quotation_number,
         ref_po: '',
         status: 'Open'
       };
-      
+
       localStorage.setItem('aldigens_sales_orders', JSON.stringify([newSO, ...filteredSOs]));
       setSuccessMsg(`Penawaran ${q.quotation_number} berstatus Deal dan dialihkan ke Sales Order (${newSoNumber})!`);
     } else {
@@ -406,13 +424,13 @@ export default function Quotation() {
           <div style="display: flex; justify-content: space-between; width: 100%;">
             <div style="width: 55%; font-size: 9px; line-height: 1.4; padding-right: 15px;">
               <strong>GENERAL SALES TERMS & CONDITION:</strong><br/>
-              - Place of Delivery: Franco Jakarta<br/>
-              - Terms of Delivery: Indent 3-5 days<br/>
-              - Terms of Payment: Full payment 30 days after invoice received<br/>
-              - Terms of Warranty: 1 Year<br/>
+- Place of Delivery: Franco Jakarta<br/>
+- Terms of Delivery: Indent 3-5 days<br/>
+- Terms of Payment: Full payment 30 days after invoice received<br/>
+- Terms of Warranty: 1 Year<br/>
               <em>* Harga di atas sudah termasuk PPN ${printTaxLabel}%.<br/>* Pembayaran ditransfer ke rekening PT. Aldigens Putera Persada.</em>
             </div>
-            
+
             <table class="summary-table">
               <tr>
                 <td><strong>Total</strong></td>
@@ -592,7 +610,7 @@ export default function Quotation() {
                         onChange={(e) => handleItemChange(index, 'part_number', e.target.value)}
                         className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-500"
                         required
-                        disabled={!formData.customer_name} 
+                        disabled={!formData.customer_name}
                       />
                       <datalist id={`master-parts-${index}`}>
                         {getFilteredProductsForCustomer().map((prod, idx) => (
@@ -627,7 +645,7 @@ export default function Quotation() {
                 ))}
               </div>
             )}
-            
+
             {/* Bagian Perhitungan Sub Total, PPN, dan Grand Total */}
             {formData.items.length > 0 && (
               <div className="bg-slate-50 rounded-xl p-5 border border-slate-200 space-y-4 mt-6 shadow-sm">
@@ -637,20 +655,20 @@ export default function Quotation() {
                     Rp {subTotal.toLocaleString('id-ID')}
                   </span>
                 </div>
-                
+
                 <div className="flex justify-between items-center text-sm">
                   <div className="flex items-center gap-3">
                     <span className="font-bold text-slate-700">PPN (%):</span>
                     <div className="flex gap-1.5">
-                      <button 
-                        type="button" 
+                      <button
+                        type="button"
                         onClick={() => setTaxPercentage(11)}
                         className={`px-3 py-1 rounded text-xs font-semibold border transition ${taxPercentage === 11 ? 'bg-teal-600 text-white border-teal-600' : 'bg-slate-200 text-slate-600 border-slate-300 hover:bg-slate-300'}`}
                       >
                         11%
                       </button>
-                      <button 
-                        type="button" 
+                      <button
+                        type="button"
                         onClick={() => setTaxPercentage(0)}
                         className={`px-3 py-1 rounded text-xs font-semibold border transition ${taxPercentage === 0 ? 'bg-slate-700 text-white border-slate-700' : 'bg-slate-200 text-slate-600 border-slate-300 hover:bg-slate-300'}`}
                       >
@@ -659,11 +677,11 @@ export default function Quotation() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <input 
-                      type="number" 
-                      min="0" 
+                    <input
+                      type="number"
+                      min="0"
                       max="100"
-                      value={taxPercentage} 
+                      value={taxPercentage}
                       onChange={(e) => setTaxPercentage(Number(e.target.value))}
                       className="w-16 px-2 py-1 bg-white border border-slate-300 rounded text-center text-sm font-medium outline-none focus:ring-2 focus:ring-teal-500"
                     />
@@ -672,7 +690,7 @@ export default function Quotation() {
                     </span>
                   </div>
                 </div>
-                
+
                 <div className="border-t border-slate-300 pt-4 flex justify-between items-center text-lg font-bold">
                   <span className="text-slate-800">Grand Total:</span>
                   <span className="text-teal-600">
@@ -681,7 +699,7 @@ export default function Quotation() {
                 </div>
               </div>
             )}
-            
+
           </div>
         </form>
       ) : selectedQuotation ? (
@@ -754,7 +772,7 @@ export default function Quotation() {
                 ))}
               </tbody>
             </table>
-            
+
             {/* Bagian Perhitungan di Halaman Lihat Detail */}
             <div className="bg-slate-100 border-t border-slate-200 p-5 space-y-2 text-sm">
               <div className="flex justify-end items-center gap-6">

@@ -50,6 +50,8 @@ const formatQuantity = (value) => {
   if (!Number.isFinite(quantity)) return value ?? '';
   return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 3, useGrouping: false }).format(quantity);
 };
+const escHtml = (v) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export default function BillOfMaterials() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -63,6 +65,7 @@ export default function BillOfMaterials() {
   const [loading, setLoading] = useState(() => readCache(BOM_CACHE_KEY).length === 0);
   const [syncing, setSyncing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [activatingId, setActivatingId] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -120,26 +123,29 @@ export default function BillOfMaterials() {
     () => products.filter((product) => isFinished(product) && product.status !== 'NONAKTIF'),
     [products]
   );
-  const filteredBOMs = useMemo(
-    () =>
-      boms.filter(
-        (bom) =>
-          String(bom.document_number || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-          String(bom.product?.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-          String(bom.product?.part_number || '').toLowerCase().includes(searchTerm.toLowerCase())
-      ),
-    [boms, searchTerm]
-  );
+  const filteredBOMs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return boms;
+    return boms.filter(
+      (bom) =>
+        String(bom.document_number || '').toLowerCase().includes(q) ||
+        String(bom.product?.name || '').toLowerCase().includes(q) ||
+        String(bom.product?.part_number || '').toLowerCase().includes(q)
+    );
+  }, [boms, searchTerm]);
+
   const pagination = usePagination(filteredBOMs, 10);
 
   const visibleFinishedProducts = useMemo(() => {
     const term = finishedSearch.trim().toLowerCase();
-    if (!term) return finishedProducts;
-    return finishedProducts.filter((product) =>
-      `${product.part_number || ''} ${product.product_code || ''} ${product.name || ''}`
-        .toLowerCase()
-        .includes(term)
-    );
+    const list = term
+      ? finishedProducts.filter((product) =>
+          `${product.part_number || ''} ${product.product_code || ''} ${product.name || ''}`
+            .toLowerCase()
+            .includes(term)
+        )
+      : finishedProducts;
+    return list.slice(0, 40);
   }, [finishedProducts, finishedSearch]);
 
   const selectedFinishedProduct = useMemo(
@@ -220,6 +226,7 @@ export default function BillOfMaterials() {
 
   const handleSave = async (event) => {
     event.preventDefault();
+    if (saving) return;
     setError('');
     setSaving(true);
     try {
@@ -291,6 +298,7 @@ export default function BillOfMaterials() {
   });
 
   const handleActivate = async (bom) => {
+    if (activatingId) return;
     if (
       !window.confirm(
         `Aktifkan formula BOM ${bom.document_number}? Formula akan siap ditarik ke Work Order (mutasi stok dilakukan saat Material Release & Product Result).`
@@ -299,6 +307,7 @@ export default function BillOfMaterials() {
       return;
     setError('');
     setNotice('');
+    setActivatingId(bom.id);
     try {
       await finalizeBom(bom.id, buildPayload(bom));
       const optimistic = boms.map((b) => (b.id === bom.id ? { ...b, status: 'ACTIVE' } : b));
@@ -313,6 +322,8 @@ export default function BillOfMaterials() {
           Object.values(validationMessages || {}).flat()[0] ||
           'Formula BOM gagal diaktifkan.'
       );
+    } finally {
+      setActivatingId(null);
     }
   };
 
@@ -332,18 +343,19 @@ export default function BillOfMaterials() {
   };
 
   const handlePrint = (bom) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
     const rows = (bom.items || [])
       .map(
         (item, index) =>
-          `<tr><td>${index + 1}</td><td>${item.product?.part_number || ''}</td><td>${item.product?.name || ''}</td><td>${formatQuantity(item.quantity)} ${item.unit || ''}</td></tr>`
+          `<tr><td>${index + 1}</td><td>${escHtml(item.product?.part_number || '')}</td><td>${escHtml(item.product?.name || '')}</td><td>${escHtml(formatQuantity(item.quantity))} ${escHtml(item.unit || '')}</td></tr>`
       )
       .join('');
-    printWindow.document.write(
-      `<html><head><title>${bom.document_number}</title><style>body{font-family:Arial;padding:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:8px;text-align:left}</style></head><body><h2>PT. ALDIGENS PUTERA PERSADA</h2><h3>Bill of Materials: ${bom.document_number}</h3><p>Produk jadi: ${bom.product?.part_number || ''} — ${bom.product?.name || ''} | Hasil: ${formatQuantity(bom.output_quantity)} ${bom.unit}</p><table><thead><tr><th>No</th><th>Part Number</th><th>Komponen</th><th>Kuantitas</th></tr></thead><tbody>${rows}</tbody></table><script>window.onload=()=>window.print()</script></body></html>`
-    );
-    printWindow.document.close();
+
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${escHtml(bom.document_number)}</title><style>body{font-family:Arial,sans-serif;padding:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:8px;text-align:left}</style></head><body><h2>PT. ALDIGENS PUTERA PERSADA</h2><h3>Bill of Materials: ${escHtml(bom.document_number)}</h3><p>Produk jadi: ${escHtml(bom.product?.part_number || '')} — ${escHtml(bom.product?.name || '')} | Hasil: ${escHtml(formatQuantity(bom.output_quantity))} ${escHtml(bom.unit)}</p><table><thead><tr><th>No</th><th>Part Number</th><th>Komponen</th><th>Kuantitas</th></tr></thead><tbody>${rows}</tbody></table><script>window.onload=function(){setTimeout(function(){window.print();},250);};</script></body></html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
 
   if (viewMode === 'form') {
@@ -530,13 +542,14 @@ export default function BillOfMaterials() {
                   const selected = componentProducts.find((product) => String(product.id) === String(item.product_id));
                   const required = Number(item.quantity || 0) * Number(formData.output_quantity || 0);
                   const componentTerm = (componentSearch[index] || '').trim().toLowerCase();
-                  const visibleComponents = componentTerm
+                  const filteredComponents = componentTerm
                     ? componentProducts.filter((product) =>
                         `${product.part_number || ''} ${product.product_code || ''} ${product.name || ''}`
                           .toLowerCase()
                           .includes(componentTerm)
                       )
                     : componentProducts;
+                  const visibleComponents = filteredComponents.slice(0, 40);
 
                   return (
                     <div
@@ -595,7 +608,7 @@ export default function BillOfMaterials() {
                         ) : (
                           <span className="mt-1.5 block text-[11px] text-slate-500">
                             {componentTerm
-                              ? `Ditemukan ${visibleComponents.length} barang cocok — klik salah satu di bawah.`
+                              ? `Ditemukan ${filteredComponents.length} barang cocok — klik salah satu di bawah.`
                               : 'Ketik kata kunci untuk mencari dari master Inventory.'}
                           </span>
                         )}
@@ -856,10 +869,11 @@ export default function BillOfMaterials() {
                         {bom.status === 'DRAFT' && (
                           <button
                             onClick={() => handleActivate(bom)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 text-emerald-300 hover:text-white text-xs font-semibold transition cursor-pointer"
+                            disabled={activatingId === bom.id}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 text-emerald-300 hover:text-white disabled:opacity-50 text-xs font-semibold transition cursor-pointer"
                             title="Aktifkan Formula BOM"
                           >
-                            Aktifkan
+                            {activatingId === bom.id ? 'Mengaktifkan...' : 'Aktifkan'}
                           </button>
                         )}
                         <button

@@ -42,6 +42,11 @@ const formatShipToHtml = (rawShipTo, fallbackName, fallbackAddr) => {
   return `<div class="bold">${dEsc(lines[0])}</div><div>${lines.slice(1).map(dEsc).join('<br/>')}</div>`;
 };
 
+const isValidDbId = (id) => {
+  const num = Number(id);
+  return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
 const PRINT_DO_STYLE = `
   @page { size: A4 portrait; margin: 0; }
   * { box-sizing: border-box; }
@@ -347,8 +352,8 @@ export default function DeliveryOrder() {
     const hasTax = Number(so.tax_amount || 0) > 0 || (so.items || []).some((x) => String(x.tax_code || '').toUpperCase() === 'T');
 
     const items = (so.items || []).map((it) => ({
-      sales_order_item_id: it.id,
-      product_id: it.product_id || '',
+      sales_order_item_id: isValidDbId(it.id) ? Number(it.id) : null,
+      product_id: isValidDbId(it.product_id) ? Number(it.product_id) : null,
       part_number: it.code || it.part_number || it.inventory_part_number || '',
       description: it.name || it.description || '-',
       qty_sent: Number(it.qty || it.qty_sent || 1),
@@ -424,9 +429,11 @@ export default function DeliveryOrder() {
     setError('');
 
     const sanitizedItems = formData.items.map((it) => ({
+      ...(isValidDbId(it.sales_order_item_id) ? { sales_order_item_id: Number(it.sales_order_item_id) } : {}),
+      ...(isValidDbId(it.product_id) ? { product_id: Number(it.product_id) } : {}),
       part_number: it.part_number || '',
       description: it.description || '-',
-      qty_sent: Number(it.qty_sent || 1),
+      qty_sent: Math.max(1, Math.round(Number(it.qty_sent || 1))),
       unit: it.unit || 'PCS',
       unit_price: Number(it.unit_price || 0),
       tax_code: it.tax_code || '',
@@ -441,7 +448,7 @@ export default function DeliveryOrder() {
     );
 
     const payload = {
-      sales_order_id: matchedSO && !Number.isNaN(Number(matchedSO.id)) ? Number(matchedSO.id) : null,
+      sales_order_id: matchedSO && isValidDbId(matchedSO.id) ? Number(matchedSO.id) : null,
       so_number: matchedSO?.soNo || matchedSO?.so_number || String(formData.sales_order_id),
       do_number: formData.do_number,
       do_date: formData.do_date,
@@ -581,9 +588,9 @@ export default function DeliveryOrder() {
     if (!ok) return;
 
     try {
-      let targetId = doData.id;
+      let targetId = isValidDbId(doData.id) ? Number(doData.id) : null;
 
-      if (!targetId || String(targetId).length > 10 || String(targetId).startsWith('17')) {
+      if (!targetId) {
         try {
           const response = await api.post('/delivery-orders', {
             sales_order_id: null,
@@ -598,23 +605,30 @@ export default function DeliveryOrder() {
             warehouse: doData.warehouse,
             notes: doData.notes,
             ref_po: doData.ref_po,
-            items: doData.items,
+            items: (doData.items || []).map((it) => ({
+              part_number: it.part_number || '',
+              description: it.description || '-',
+              qty_sent: Math.max(1, Math.round(Number(it.qty_sent || 1))),
+              unit: it.unit || 'PCS',
+            })),
           });
           targetId = response.data?.data?.id;
         } catch {
           // abaikan jika sudah tersinkronisasi
         }
 
-        try {
-          const listRes = await api.get('/delivery-orders');
-          const foundInApi = (listRes.data?.data || listRes.data || []).find(
-            (item) => item.do_number === doData.do_number
-          );
-          if (foundInApi) {
-            targetId = foundInApi.id;
+        if (!targetId) {
+          try {
+            const listRes = await api.get('/delivery-orders');
+            const foundInApi = (listRes.data?.data || listRes.data || []).find(
+              (item) => item.do_number === doData.do_number
+            );
+            if (foundInApi) {
+              targetId = foundInApi.id;
+            }
+          } catch {
+            // abaikan jika offline
           }
-        } catch {
-          // abaikan jika offline
         }
       }
 

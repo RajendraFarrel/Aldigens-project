@@ -15,6 +15,19 @@ const DEFAULT_ITEMS = [
     { no: 'D.1', check_item: 'Wiring Harness Treeway Valve', physical: 'Good', function: 'Good', remarks: '' },
 ];
 
+const normalizeChecklistItems = (rawItems) => {
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+        return [{ no: 'A.1', check_item: 'Pemeriksaan Visual & Fisik', physical: 'Good', function: 'Good', remarks: '' }];
+    }
+    return rawItems.map((it, idx) => ({
+        no: it?.no ?? `${String.fromCharCode(65 + idx)}.1`,
+        check_item: it?.check_item ?? '',
+        physical: it?.physical ?? it?.result ?? 'Good',
+        function: it?.function ?? 'Good',
+        remarks: it?.remarks ?? '',
+    }));
+};
+
 export default function Commissioning() {
     const [commissionings, setCommissionings] = useState(() => {
         try {
@@ -134,7 +147,7 @@ export default function Commissioning() {
 
     // --- FUNGSI AUTO-FILL DARI DELIVERY ORDER ---
     const handleDoChange = (selectedDoNum) => {
-        setDoNumber(selectedDoNum);
+        setDoNumber(selectedDoNum ?? '');
         if (!selectedDoNum) {
             setSoNumber('');
             setRefPo('');
@@ -149,15 +162,15 @@ export default function Commissioning() {
                 alert('Peringatan: Delivery Order ini belum dikirim (Status: ' + selected.status + '). Komisioning biasanya dilakukan setelah barang sampai di lokasi pelanggan.');
             }
 
-            setSoNumber(selected.so_number || '');
-            setRefPo(selected.customer_po || selected.ref_po || '');
+            setSoNumber(selected.so_number ?? '');
+            setRefPo(selected.customer_po ?? selected.ref_po ?? '');
 
             if (selected.items && selected.items.length > 0) {
-                setUnitModel(selected.items[0].description || selected.items[0].part_number || '');
+                setUnitModel(selected.items[0].description ?? selected.items[0].part_number ?? '');
             }
 
             if (selected.customer_id) {
-                setCustomerId(selected.customer_id);
+                setCustomerId(String(selected.customer_id));
             } else if (selected.customer_name) {
                 const matchedCust = customersList.find(
                     (c) =>
@@ -166,7 +179,7 @@ export default function Commissioning() {
                         (c.customer_name || '').toLowerCase().includes((selected.customer_name || '').toLowerCase())
                 );
                 if (matchedCust) {
-                    setCustomerId(matchedCust.id);
+                    setCustomerId(String(matchedCust.id));
                 }
             }
         }
@@ -185,7 +198,7 @@ export default function Commissioning() {
 
     const handleItemChange = (index, field, value) => {
         const newItems = [...items];
-        newItems[index][field] = value;
+        newItems[index] = { ...newItems[index], [field]: value ?? '' };
         setItems(newItems);
     };
 
@@ -207,21 +220,17 @@ export default function Commissioning() {
 
     const handleOpenEdit = (comm) => {
         setEditingId(comm.id);
-        setDoNumber(comm.do_number || '');
-        setSoNumber(comm.so_number || '');
-        setRefPo(comm.ref_po || '');
-        setCustomerId(comm.customer_id || comm.customer?.id || '');
-        setUnitModel(comm.unit_model || comm.unit || comm.model || comm.unit_name || '');
-        setSerialNo(comm.serial_no || comm.serial_number || comm.sn || '');
-        setInstallationDate(comm.installation_date || '');
-        setCommissioningDate(comm.commissioning_date || '');
-        setTechnicianName(comm.technician_name || '');
-        setNotes(comm.notes || '');
-        setItems(
-            comm.items && comm.items.length > 0
-                ? comm.items
-                : [{ no: 'A.1', check_item: 'Pemeriksaan Visual & Fisik', physical: 'Good', function: 'Good', remarks: '' }]
-        );
+        setDoNumber(comm.do_number ?? '');
+        setSoNumber(comm.so_number ?? '');
+        setRefPo(comm.ref_po ?? '');
+        setCustomerId(comm.customer_id != null ? String(comm.customer_id) : (comm.customer?.id != null ? String(comm.customer.id) : ''));
+        setUnitModel(comm.unit_model ?? comm.unit ?? comm.model ?? comm.unit_name ?? '');
+        setSerialNo(comm.serial_no ?? comm.serial_number ?? comm.sn ?? '');
+        setInstallationDate(comm.installation_date ? String(comm.installation_date).slice(0, 10) : '');
+        setCommissioningDate(comm.commissioning_date ? String(comm.commissioning_date).slice(0, 10) : '');
+        setTechnicianName(comm.technician_name ?? '');
+        setNotes(comm.notes ?? '');
+        setItems(normalizeChecklistItems(comm.items));
         setShowModal(true);
     };
 
@@ -246,7 +255,7 @@ export default function Commissioning() {
             commissioning_date: commissioningDate,
             technician_name: technicianName,
             notes: notes,
-            items: items,
+            items: normalizeChecklistItems(items),
             status: 'COMPLETED',
         };
 
@@ -498,7 +507,7 @@ export default function Commissioning() {
                                     <div>
                                         <label className="block text-xs font-bold text-slate-700 mb-1">1. Tarik Data dari DO (Surat Jalan)</label>
                                         <select
-                                            value={doNumber}
+                                            value={doNumber ?? ''}
                                             onChange={(e) => handleDoChange(e.target.value)}
                                             className="w-full border border-blue-300 rounded-lg p-2 text-sm bg-white focus:ring-2 focus:ring-blue-500"
                                         >
@@ -514,7 +523,7 @@ export default function Commissioning() {
                                         <label className="block text-xs font-bold text-slate-700 mb-1">2. No. PO Pelanggan (Otomatis)</label>
                                         <input
                                             type="text"
-                                            value={refPo}
+                                            value={refPo ?? ''}
                                             readOnly
                                             placeholder="Terisi otomatis dari DO..."
                                             className="w-full border rounded-lg p-2 text-sm bg-slate-100 text-slate-600 font-semibold"
@@ -523,14 +532,14 @@ export default function Commissioning() {
                                     <div>
                                         <label className="block text-xs font-bold text-slate-700 mb-1">3. Pilih Customer</label>
                                         <select
-                                            value={customerId}
+                                            value={customerId ?? ''}
                                             onChange={(e) => setCustomerId(e.target.value)}
                                             className="w-full border border-blue-300 rounded-lg p-2 text-sm bg-white"
                                             required
                                         >
                                             <option value="">-- Pilih Customer --</option>
                                             {customersList.map((cust) => (
-                                                <option key={cust.id} value={cust.id}>
+                                                <option key={cust.id} value={String(cust.id)}>
                                                     {cust.customer_name} ({cust.customer_code || 'CUST'})
                                                 </option>
                                             ))}
@@ -545,7 +554,7 @@ export default function Commissioning() {
                                     <input
                                         type="text"
                                         placeholder="Contoh: D65P-12 / SY215H"
-                                        value={unitModel}
+                                        value={unitModel ?? ''}
                                         onChange={(e) => setUnitModel(e.target.value)}
                                         className="w-full border rounded-lg p-2 text-sm"
                                     />
@@ -555,7 +564,7 @@ export default function Commissioning() {
                                     <input
                                         type="text"
                                         placeholder="Nomor Seri Unit"
-                                        value={serialNo}
+                                        value={serialNo ?? ''}
                                         onChange={(e) => setSerialNo(e.target.value)}
                                         className="w-full border rounded-lg p-2 text-sm"
                                     />
@@ -567,7 +576,7 @@ export default function Commissioning() {
                                     <label className="block text-xs font-semibold text-slate-600 mb-1">Installation Date</label>
                                     <input
                                         type="date"
-                                        value={installationDate}
+                                        value={installationDate ?? ''}
                                         onChange={(e) => setInstallationDate(e.target.value)}
                                         className="w-full border rounded-lg p-2 text-sm"
                                     />
@@ -576,7 +585,7 @@ export default function Commissioning() {
                                     <label className="block text-xs font-semibold text-slate-600 mb-1">Commissioning Date</label>
                                     <input
                                         type="date"
-                                        value={commissioningDate}
+                                        value={commissioningDate ?? ''}
                                         onChange={(e) => setCommissioningDate(e.target.value)}
                                         className="w-full border rounded-lg p-2 text-sm"
                                         required
@@ -587,7 +596,7 @@ export default function Commissioning() {
                                     <input
                                         type="text"
                                         placeholder="Nama teknisi"
-                                        value={technicianName}
+                                        value={technicianName ?? ''}
                                         onChange={(e) => setTechnicianName(e.target.value)}
                                         className="w-full border rounded-lg p-2 text-sm"
                                         required
@@ -607,20 +616,20 @@ export default function Commissioning() {
                                         <input
                                             type="text"
                                             placeholder="No (Cth: A.1)"
-                                            value={item.no}
+                                            value={item.no ?? ''}
                                             onChange={(e) => handleItemChange(idx, 'no', e.target.value)}
                                             className="w-20 border rounded p-1.5 text-xs text-center"
                                         />
                                         <input
                                             type="text"
                                             placeholder="Inspection Item..."
-                                            value={item.check_item}
+                                            value={item.check_item ?? ''}
                                             onChange={(e) => handleItemChange(idx, 'check_item', e.target.value)}
                                             className="flex-2 border rounded p-1.5 text-xs w-full"
                                             required
                                         />
                                         <select
-                                            value={item.physical}
+                                            value={item.physical ?? 'Good'}
                                             onChange={(e) => handleItemChange(idx, 'physical', e.target.value)}
                                             className="border rounded p-1.5 text-xs bg-white w-28 font-bold"
                                         >
@@ -629,7 +638,7 @@ export default function Commissioning() {
                                             <option value="Fixed">Corrected [-]</option>
                                         </select>
                                         <select
-                                            value={item.function}
+                                            value={item.function ?? 'Good'}
                                             onChange={(e) => handleItemChange(idx, 'function', e.target.value)}
                                             className="border rounded p-1.5 text-xs bg-white w-28 font-bold"
                                         >
@@ -640,7 +649,7 @@ export default function Commissioning() {
                                         <input
                                             type="text"
                                             placeholder="Remarks..."
-                                            value={item.remarks}
+                                            value={item.remarks ?? ''}
                                             onChange={(e) => handleItemChange(idx, 'remarks', e.target.value)}
                                             className="flex-1 border rounded p-1.5 text-xs"
                                         />
@@ -654,7 +663,7 @@ export default function Commissioning() {
                             <div>
                                 <label className="block text-xs font-semibold text-slate-600 mb-1">Customer Comment & Remarks</label>
                                 <textarea
-                                    value={notes}
+                                    value={notes ?? ''}
                                     onChange={(e) => setNotes(e.target.value)}
                                     className="w-full border rounded-lg p-2 text-sm"
                                     rows="2"

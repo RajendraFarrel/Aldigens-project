@@ -31,11 +31,20 @@ const writeCache = (key, data) => {
   }
 };
 
+const deduplicateByKey = (list, keySelector) => {
+  const seen = new Set();
+  return list.filter((item, idx) => {
+    const k = keySelector(item) ?? `idx-${idx}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+};
+
 const readMergedWorkOrders = () => {
   const listA = readCache(WO_STORAGE_KEY);
   const listB = readCache(WO_ALT_STORAGE_KEY);
-  const merged = [...listA, ...listB];
-  return Array.from(new Map(merged.map((w) => [w.woNo || w.document_number || w.id, w])).values());
+  return deduplicateByKey([...listA, ...listB], (w) => w.woNo || w.document_number || w.id);
 };
 
 const normalizeApiProd = (item) => ({
@@ -60,14 +69,27 @@ const normalizeLocalProd = (item) => ({
   status: item.status || 'Selesai',
 });
 
-const buildInitialRows = () => {
-  const localProd = readCache(PROD_STORAGE_KEY).map(normalizeLocalProd);
-  const cachedApiProd = readCache(PROD_CACHE_KEY).map(normalizeApiProd);
-  return [
-    ...localProd,
-    ...cachedApiProd.filter((a) => !localProd.some((l) => l.document_number === a.document_number)),
-  ];
+const mergeProductionRows = (localRaw, apiRaw) => {
+  const localProd = deduplicateByKey(
+    localRaw.map(normalizeLocalProd),
+    (item) => item.document_number || item.id
+  );
+  const apiProd = deduplicateByKey(
+    apiRaw.map(normalizeApiProd),
+    (item) => item.document_number || item.id
+  );
+
+  return deduplicateByKey(
+    [
+      ...localProd,
+      ...apiProd.filter((a) => !localProd.some((l) => l.document_number === a.document_number)),
+    ],
+    (item) => `${item.document_number || ''}-${item.id || ''}`
+  );
 };
+
+const buildInitialRows = () =>
+  mergeProductionRows(readCache(PROD_STORAGE_KEY), readCache(PROD_CACHE_KEY));
 
 const formatQty = (value) => {
   const num = Number(value);
@@ -85,9 +107,9 @@ const formatDate = (value) => {
 
 export default function Production() {
   const [rows, setRows] = useState(buildInitialRows);
-  const [boms, setBoms] = useState(() => readCache(BOM_CACHE_KEY));
+  const [boms, setBoms] = useState(() => deduplicateByKey(readCache(BOM_CACHE_KEY), (b) => b.id || b.document_number));
   const [workOrders, setWorkOrders] = useState(readMergedWorkOrders);
-  const [warehouses, setWarehouses] = useState(() => readCache(WAREHOUSE_CACHE_KEY));
+  const [warehouses, setWarehouses] = useState(() => deduplicateByKey(readCache(WAREHOUSE_CACHE_KEY), (w) => w.id || w.code));
   const [syncing, setSyncing] = useState(false);
 
   const [form, setForm] = useState({
@@ -118,8 +140,9 @@ export default function Production() {
       if (bomRes.status === 'fulfilled') {
         const bomData = bomRes.value?.data?.data || bomRes.value?.data || [];
         if (Array.isArray(bomData)) {
-          setBoms(bomData);
-          writeCache(BOM_CACHE_KEY, bomData);
+          const uniqueBoms = deduplicateByKey(bomData, (b) => b.id || b.document_number);
+          setBoms(uniqueBoms);
+          writeCache(BOM_CACHE_KEY, uniqueBoms);
         }
       }
 
@@ -127,12 +150,7 @@ export default function Production() {
         const rawApiProd = prodRes.value?.data?.data || prodRes.value?.data || [];
         if (Array.isArray(rawApiProd)) {
           writeCache(PROD_CACHE_KEY, rawApiProd);
-          const apiProd = rawApiProd.map(normalizeApiProd);
-          const localProd = readCache(PROD_STORAGE_KEY).map(normalizeLocalProd);
-          setRows([
-            ...localProd,
-            ...apiProd.filter((a) => !localProd.some((l) => l.document_number === a.document_number)),
-          ]);
+          setRows(mergeProductionRows(readCache(PROD_STORAGE_KEY), rawApiProd));
         }
       } else {
         setRows(buildInitialRows());
@@ -141,8 +159,9 @@ export default function Production() {
       if (whRes.status === 'fulfilled') {
         const whData = whRes.value?.data?.data || whRes.value?.data || [];
         if (Array.isArray(whData)) {
-          setWarehouses(whData);
-          writeCache(WAREHOUSE_CACHE_KEY, whData);
+          const uniqueWh = deduplicateByKey(whData, (w) => w.id || w.code);
+          setWarehouses(uniqueWh);
+          writeCache(WAREHOUSE_CACHE_KEY, uniqueWh);
         }
       }
     } catch {
@@ -182,7 +201,7 @@ export default function Production() {
     const selectedWo = workOrders.find((w) => (w.woNo || w.document_number) === form.ref_wo);
 
     const newRecord = {
-      id: Date.now(),
+      id: `${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
       prodNo: form.document_number,
       date: form.production_date,
       refWO: form.ref_wo || '-',
@@ -195,11 +214,18 @@ export default function Production() {
     };
 
     const existing = readCache(PROD_STORAGE_KEY);
-    const updatedLocal = [newRecord, ...existing];
+    const updatedLocal = deduplicateByKey(
+      [newRecord, ...existing],
+      (item) => item.prodNo || item.document_number || item.id
+    );
     writeCache(PROD_STORAGE_KEY, updatedLocal);
 
-    // Update tabel secara instan
-    setRows((prev) => [normalizeLocalProd(newRecord), ...prev]);
+    setRows((prev) =>
+      deduplicateByKey(
+        [normalizeLocalProd(newRecord), ...prev],
+        (item) => `${item.document_number || ''}-${item.id || ''}`
+      )
+    );
 
     setMessage(
       `Catatan eksekusi produksi ${form.document_number} (${formatQty(form.quantity)} Unit) berhasil disimpan. Lanjutkan ke Product Result untuk menyetor stok barang jadi ke Inventory.`
@@ -277,10 +303,10 @@ export default function Production() {
               className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
             >
               <option value="">-- Pilih Work Order (Opsional) --</option>
-              {workOrders.map((wo) => {
+              {workOrders.map((wo, idx) => {
                 const woCode = wo.woNo || wo.document_number;
                 return (
-                  <option key={wo.id || woCode} value={woCode}>
+                  <option key={`${wo.id || woCode}-${idx}`} value={woCode}>
                     {woCode} — {wo.product} ({wo.targetQty || wo.quantity || 1} Unit)
                   </option>
                 );
@@ -299,8 +325,8 @@ export default function Production() {
               className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
             >
               <option value="">-- Pilih Formula BOM --</option>
-              {boms.map((b) => (
-                <option key={b.id} value={b.id}>
+              {boms.map((b, idx) => (
+                <option key={`${b.id || b.document_number}-${idx}`} value={b.id}>
                   {b.document_number} — {b.product?.name || 'Produk Manufaktur'}
                 </option>
               ))}
@@ -346,8 +372,8 @@ export default function Production() {
               className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
             >
               <option value="">Warehouse Utama</option>
-              {warehouses.map((w) => (
-                <option key={w.id} value={w.id}>
+              {warehouses.map((w, idx) => (
+                <option key={`${w.id || w.code}-${idx}`} value={w.id}>
                   {w.code} — {w.name}
                 </option>
               ))}
@@ -399,8 +425,11 @@ export default function Production() {
                   </td>
                 </tr>
               ) : (
-                pagination.paginatedItems.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition">
+                pagination.paginatedItems.map((r, idx) => (
+                  <tr
+                    key={`${r.document_number || r.id || 'prod'}-${idx}`}
+                    className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition"
+                  >
                     <td className="p-4 font-mono font-medium text-blue-600 dark:text-blue-400">
                       {r.document_number}
                     </td>

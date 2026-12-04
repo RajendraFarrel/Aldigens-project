@@ -6,7 +6,7 @@ import {
   Navigation, CheckCircle2, Plus, Trash2, TrendingUp, ShoppingCart, Pencil,
   Factory,
 } from 'lucide-react';
-import { swalSuccess, swalError } from '../utils/swal';
+import { swalSuccess } from '../utils/swal';
 
 const FLEET_STORAGE_KEY = 'aldigens_fleet_assets';
 const PR_QUEUE_KEY = 'aldigens_pr_draft_queue';
@@ -234,7 +234,7 @@ export default function Dashboard() {
       const allPayments = [...(Array.isArray(apiPayments) ? apiPayments : []), ...localPayments];
 
       const receiptMutations = allReceipts.map((r, idx) => ({
-        id: `sr-${r.id || r.receipt_number || idx}`,
+        id: `sr-${r.id || r.receipt_number || idx}-${idx}`,
         ref: r.receipt_number || r.reference_number || `SR-${idx + 1}`,
         date: String(r.payment_date || r.date || '2026-11-26').slice(0, 10),
         description: `Penerimaan Pelunasan ${r.customer_name || r.invoice_number || 'Customer'}`,
@@ -244,11 +244,11 @@ export default function Dashboard() {
       })).filter((m) => m.amount > 0);
 
       const paymentMutations = allPayments.map((p, idx) => ({
-        id: `pp-${p.id || p.payment_number || idx}`,
-        ref: p.payment_number || p.reference_number || `PP-${idx + 1}`,
+        id: `pp-${p.id || p.paymentNo || p.payment_number || idx}-${idx}`,
+        ref: p.paymentNo || p.payment_number || p.reference_number || `PP-${idx + 1}`,
         date: String(p.payment_date || p.date || '2026-11-26').slice(0, 10),
-        description: `Pembayaran Supplier ${p.supplier_name || p.po_number || 'Vendor'}`,
-        account: p.payment_method || p.bank_account || 'Bank Permata (070.224.339-4)',
+        description: `Pembayaran Supplier ${p.vendorName || p.supplier_name || p.po_number || 'Vendor'}`,
+        account: p.paymentMethod || p.payment_method || p.bank_account || 'Bank Permata (070.224.339-4)',
         type: 'OUT',
         amount: Number(p.amount || p.total_paid || 0),
       })).filter((m) => m.amount > 0);
@@ -383,9 +383,18 @@ export default function Dashboard() {
   }, [fleet, fleetFilter, fleetSearch]);
 
   const inventoryStats = useMemo(() => {
-    const totalSku = products.length;
-    const totalQty = products.reduce((sum, p) => sum + Number(p.stock || 0), 0);
-    const lowStockItems = products
+    const uniqueMap = new Map();
+    products.forEach((p, idx) => {
+      const key = p.part_number || p.product_code || p.id || `item-${idx}`;
+      if (!uniqueMap.has(key)) {
+        uniqueMap.set(key, p);
+      }
+    });
+    const uniqueProducts = Array.from(uniqueMap.values());
+
+    const totalSku = uniqueProducts.length;
+    const totalQty = uniqueProducts.reduce((sum, p) => sum + Number(p.stock || 0), 0);
+    const lowStockItems = uniqueProducts
       .filter((p) => Number(p.stock || 0) <= Number(p.minimum_stock ?? p.min_stock ?? 5))
       .sort((a, b) => Number(a.stock || 0) - Number(b.stock || 0));
 
@@ -425,25 +434,37 @@ export default function Dashboard() {
 
   const handleSubmitModal = async (e) => {
     e.preventDefault();
-    try {
-      const payload = {
-        transaction_type: formData.type,
-        reference_number: formData.ref_number,
-        date: formData.date,
-        bank_account: formData.account,
-        contact_name: formData.contact_name,
-        amount: Number(formData.amount),
-        description: formData.description,
-      };
+    const nominal = Number(formData.amount || 0);
+    const newMutation = {
+      id: `manual-${Date.now()}`,
+      ref: formData.ref_number,
+      date: formData.date,
+      description: formData.contact_name
+        ? `${formData.description} (${formData.contact_name})`
+        : formData.description,
+      account: formData.account,
+      type: formData.type,
+      amount: nominal,
+    };
 
-      await api.post('/financial-mutations', payload);
-      swalSuccess('Berhasil', 'Transaksi kas berhasil dicatat!');
-      setIsInputModalOpen(false);
-      fetchDashboardData();
-    } catch (error) {
-      console.error('Gagal menyimpan mutasi kas:', error);
-      swalError('Gagal', error.response?.data?.message || 'Terjadi kesalahan saat menyimpan transaksi.');
-    }
+    setMutations((prev) => [newMutation, ...prev]);
+    setSummary((prev) => ({
+      total_cash_modal:
+        formData.type === 'IN'
+          ? Number(prev.total_cash_modal || 0) + nominal
+          : Number(prev.total_cash_modal || 0) - nominal,
+      total_cash_in:
+        formData.type === 'IN'
+          ? Number(prev.total_cash_in || 0) + nominal
+          : Number(prev.total_cash_in || 0),
+      total_cash_out:
+        formData.type === 'OUT'
+          ? Number(prev.total_cash_out || 0) + nominal
+          : Number(prev.total_cash_out || 0),
+    }));
+
+    swalSuccess('Berhasil', 'Transaksi kas berhasil dicatat!');
+    setIsInputModalOpen(false);
   };
 
   const openAddFleetModal = () => {
@@ -786,8 +807,8 @@ export default function Dashboard() {
                   </tr>
                 </thead>
                 <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
-                  {mutations.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
+                  {mutations.map((item, idx) => (
+                    <tr key={`${item.id}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition">
                       <td className="px-6 py-4 whitespace-nowrap text-sm">
                         <span className="font-bold text-slate-900 dark:text-white">{item.ref}</span>
                         <div className="text-xs text-slate-500 dark:text-slate-400">{item.date}</div>
@@ -910,11 +931,11 @@ export default function Dashboard() {
                     Semua stok barang di gudang berada di atas batas minimum.
                   </p>
                 ) : (
-                  inventoryStats.lowStockItems.slice(0, 20).map((p) => {
+                  inventoryStats.lowStockItems.slice(0, 20).map((p, idx) => {
                     const stock = Number(p.stock || 0);
                     return (
                       <div
-                        key={p.id || p.part_number}
+                        key={`${p.part_number || p.product_code || p.id || 'low'}-${idx}`}
                         className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 text-xs"
                       >
                         <div className="min-w-0 flex-1">
@@ -969,7 +990,7 @@ export default function Dashboard() {
                 ) : (
                   workOrders.slice(0, 12).map((wo, i) => (
                     <div
-                      key={wo.id || wo.woNo || i}
+                      key={`${wo.woNo || wo.document_number || wo.id || 'wo'}-${i}`}
                       className="p-3.5 rounded-xl bg-slate-100 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="min-w-0">

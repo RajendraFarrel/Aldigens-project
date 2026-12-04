@@ -31,6 +31,34 @@ const emptyItem = (seq = 0) => ({
   reason: 'Barang Cacat / Rusak',
 });
 
+const normalizeReturnRecord = (r = {}) => {
+  const rawItems = Array.isArray(r.items) ? r.items : [];
+  const normalizedItems = rawItems.map((it, idx) => ({
+    id: it.id ?? Date.now() + idx,
+    part_number: it.part_number ?? it.partNumber ?? '',
+    description: it.description ?? it.name ?? '',
+    qty: Number(it.qty ?? it.quantity ?? 1),
+    unit_price: Number(it.unit_price ?? it.unitPrice ?? it.price ?? 0),
+    reason: it.reason ?? 'Barang Cacat / Rusak',
+  }));
+
+  const calcAmt = normalizedItems.reduce((sum, it) => sum + it.qty * it.unit_price, 0);
+
+  return {
+    ...r,
+    id: r.id ?? `sret-${Date.now()}`,
+    returnNo: r.returnNo ?? r.return_no ?? r.return_number ?? '-',
+    date: r.date ?? r.return_date ?? r.created_at?.slice(0, 10) ?? new Date().toISOString().split('T')[0],
+    customerName: r.customerName ?? r.customer_name ?? r.customer?.customer_name ?? '-',
+    invoiceNo: r.invoiceNo ?? r.invoice_no ?? r.invoice_number ?? '',
+    settlementType: r.settlementType ?? r.settlement_type ?? 'Potong Piutang',
+    status: r.status ?? 'Selesai',
+    description: r.description ?? r.notes ?? '',
+    amount: Number(r.amount ?? r.total_amount ?? r.total ?? calcAmt),
+    items: normalizedItems,
+  };
+};
+
 function buildSalesReturnHtml(item, { autoPrint = false, logoUrl = '' } = {}) {
   const rows = Array.isArray(item.items) ? item.items : [];
   const totalValue = Number(
@@ -157,7 +185,7 @@ export default function SalesReturn() {
   const [returns, setReturns] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(SALES_RETURN_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
+      return Array.isArray(saved) ? saved.map(normalizeReturnRecord) : [];
     } catch {
       return [];
     }
@@ -194,17 +222,25 @@ export default function SalesReturn() {
       let apiReturns = [];
       if (retRes.status === 'fulfilled') {
         const raw = retRes.value?.data?.data || retRes.value?.data || [];
-        apiReturns = Array.isArray(raw) ? raw : [];
+        apiReturns = Array.isArray(raw) ? raw.map(normalizeReturnRecord) : [];
       }
       const localReturns = JSON.parse(localStorage.getItem(SALES_RETURN_STORAGE_KEY) || '[]');
       const retMap = new Map();
       (Array.isArray(localReturns) ? localReturns : []).forEach((r) => {
-        const key = r?.returnNo || r?.return_no || r?.id;
-        if (key) retMap.set(key, r);
+        const norm = normalizeReturnRecord(r);
+        const key = norm.returnNo || norm.id;
+        if (key) retMap.set(key, norm);
       });
-      apiReturns.forEach((r) => {
-        const key = r?.returnNo || r?.return_no || r?.id;
-        if (key) retMap.set(key, r);
+      apiReturns.forEach((norm) => {
+        const key = norm.returnNo || norm.id;
+        if (key) {
+          const prev = retMap.get(key);
+          retMap.set(key, {
+            ...(prev || {}),
+            ...norm,
+            items: norm.items.length > 0 ? norm.items : (prev?.items || []),
+          });
+        }
       });
       const unique = Array.from(retMap.values());
       setReturns(unique);
@@ -326,29 +362,30 @@ export default function SalesReturn() {
   };
 
   const handleOpenEditForm = (item) => {
-    setEditingId(item.id);
+    const norm = normalizeReturnRecord(item);
+    setEditingId(norm.id);
     const existingItems =
-      Array.isArray(item.items) && item.items.length > 0
-        ? item.items
+      norm.items.length > 0
+        ? norm.items
         : [
             {
               id: Date.now(),
               part_number: '-',
-              description: item.description || 'Retur Barang',
+              description: norm.description || 'Retur Barang',
               qty: 1,
-              unit_price: Number(item.amount || 0),
-              reason: item.description || 'Barang Cacat / Rusak',
+              unit_price: Number(norm.amount || 0),
+              reason: norm.description || 'Barang Cacat / Rusak',
             },
           ];
 
     setFormData({
-      returnNo: item.returnNo || item.return_no || '',
-      date: item.date || new Date().toISOString().split('T')[0],
-      customerName: item.customerName || item.customer_name || '',
-      invoiceNo: item.invoiceNo || item.invoice_no || '',
-      settlementType: item.settlementType || 'Potong Piutang',
-      status: item.status || 'Selesai',
-      description: item.description || '',
+      returnNo: norm.returnNo || '',
+      date: norm.date || new Date().toISOString().split('T')[0],
+      customerName: norm.customerName === '-' ? '' : norm.customerName,
+      invoiceNo: norm.invoiceNo || '',
+      settlementType: norm.settlementType || 'Potong Piutang',
+      status: norm.status || 'Selesai',
+      description: norm.description || '',
       items: existingItems,
     });
     setViewMode('form');
@@ -358,31 +395,71 @@ export default function SalesReturn() {
     e.preventDefault();
     setSaving(true);
 
-    const totalAmount = calcTotalReturn(formData.items);
-    const payload = {
+    const sanitizedItems = formData.items.map((it) => ({
+      part_number: it.part_number || '',
+      description: it.description || 'Retur Barang',
+      qty: Math.max(1, Math.round(Number(it.qty || 1))),
+      unit_price: Number(it.unit_price || 0),
+      reason: it.reason || 'Barang Cacat / Rusak',
+    }));
+
+    const totalAmount = calcTotalReturn(sanitizedItems);
+    const matchedInvoice = invoices.find(
+      (inv) => (inv.invoice_number || inv.invoiceNo) === formData.invoiceNo
+    );
+    const validInvoiceId =
+      matchedInvoice && Number.isInteger(Number(matchedInvoice.id)) && Number(matchedInvoice.id) < 2147483647
+        ? Number(matchedInvoice.id)
+        : null;
+
+    const localRecord = {
       id: editingId || `sret-${Date.now()}`,
       ...formData,
+      items: formData.items.map((it, idx) => ({ ...it, ...sanitizedItems[idx] })),
       amount: totalAmount,
     };
 
+    const apiPayload = {
+      return_no: formData.returnNo,
+      return_number: formData.returnNo,
+      returnNo: formData.returnNo,
+      return_date: formData.date,
+      date: formData.date,
+      invoice_id: validInvoiceId,
+      invoice_no: formData.invoiceNo || null,
+      invoice_number: formData.invoiceNo || null,
+      invoiceNo: formData.invoiceNo || null,
+      customer_name: formData.customerName,
+      customerName: formData.customerName,
+      settlement_type: formData.settlementType,
+      settlementType: formData.settlementType,
+      status: formData.status || 'Selesai',
+      description: formData.description || '',
+      notes: formData.description || '',
+      total_amount: totalAmount,
+      amount: totalAmount,
+      items: sanitizedItems,
+    };
+
     try {
-      if (editingId) {
-        await api.put(`/sales-returns/${editingId}`, payload).catch(() => {});
+      const isDbId = editingId && Number.isInteger(Number(editingId)) && Number(editingId) < 2147483647;
+      if (isDbId) {
+        await api.put(`/sales-returns/${editingId}`, apiPayload).catch(() => null);
       } else {
-        const res = await api.post('/sales-returns', payload).catch(() => null);
-        if (res?.data?.data?.id) payload.id = res.data.data.id;
+        const res = await api.post('/sales-returns', apiPayload).catch(() => null);
+        if (res?.data?.data?.id) localRecord.id = res.data.data.id;
       }
 
       const existing = JSON.parse(localStorage.getItem(SALES_RETURN_STORAGE_KEY) || '[]');
       const updatedList = editingId
-        ? existing.map((x) => (x.id === editingId ? payload : x))
-        : [payload, ...existing.filter((x) => x.returnNo !== payload.returnNo)];
+        ? existing.map((x) => (x.id === editingId ? localRecord : x))
+        : [localRecord, ...existing.filter((x) => x.returnNo !== localRecord.returnNo)];
       localStorage.setItem(SALES_RETURN_STORAGE_KEY, JSON.stringify(updatedList));
-      setReturns(updatedList);
+      setReturns(updatedList.map(normalizeReturnRecord));
 
       swalSuccess(
         editingId ? 'Retur Diperbarui' : 'Sales Return Tersimpan',
-        `${payload.returnNo} sebesar ${formatRupiah(totalAmount)} berhasil dicatat.`
+        `${localRecord.returnNo} sebesar ${formatRupiah(totalAmount)} berhasil dicatat.`
       );
       loadData(true);
       setViewMode('list');
@@ -395,10 +472,9 @@ export default function SalesReturn() {
 
   const handleDelete = async (id) => {
     if (!window.confirm('Apakah Anda yakin ingin menghapus data retur penjualan ini?')) return;
-    try {
+    const isDbId = id && Number.isInteger(Number(id)) && Number(id) < 2147483647;
+    if (isDbId) {
       await api.delete(`/sales-returns/${id}`).catch(() => {});
-    } catch {
-      // abaikan jika offline
     }
     const updated = returns.filter((item) => item.id !== id);
     setReturns(updated);
@@ -415,7 +491,7 @@ export default function SalesReturn() {
       swalError('Pop-up Diblokir', 'Izinkan pop-up pada browser untuk mencetak nota retur.');
       return;
     }
-    printWindow.document.write(buildSalesReturnHtml(item, { autoPrint: true, logoUrl }));
+    printWindow.document.write(buildSalesReturnHtml(normalizeReturnRecord(item), { autoPrint: true, logoUrl }));
     printWindow.document.close();
   };
 
@@ -554,7 +630,7 @@ export default function SalesReturn() {
               <input
                 required
                 type="text"
-                value={formData.returnNo}
+                value={formData.returnNo ?? ''}
                 onChange={(e) => setFormData({ ...formData, returnNo: e.target.value })}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm font-mono font-bold text-sky-400 outline-none focus:ring-2 focus:ring-sky-500"
               />
@@ -565,7 +641,7 @@ export default function SalesReturn() {
               <input
                 required
                 type="date"
-                value={formData.date}
+                value={formData.date ?? ''}
                 onChange={(e) => setFormData({ ...formData, date: e.target.value })}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
               />
@@ -576,7 +652,7 @@ export default function SalesReturn() {
                 Tarik dari Invoice Pelanggan (Opsional)
               </label>
               <select
-                value={formData.invoiceNo}
+                value={formData.invoiceNo ?? ''}
                 onChange={(e) => handleSelectInvoice(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
               >
@@ -601,7 +677,7 @@ export default function SalesReturn() {
                 required
                 type="text"
                 placeholder="Nama Pelanggan..."
-                value={formData.customerName}
+                value={formData.customerName ?? ''}
                 onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
               />
@@ -614,7 +690,7 @@ export default function SalesReturn() {
               <input
                 type="text"
                 placeholder="Contoh: INV-2085"
-                value={formData.invoiceNo}
+                value={formData.invoiceNo ?? ''}
                 onChange={(e) => setFormData({ ...formData, invoiceNo: e.target.value })}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
               />
@@ -625,7 +701,7 @@ export default function SalesReturn() {
                 Jenis Penyelesaian
               </label>
               <select
-                value={formData.settlementType}
+                value={formData.settlementType ?? 'Potong Piutang'}
                 onChange={(e) => setFormData({ ...formData, settlementType: e.target.value })}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
               >
@@ -641,7 +717,7 @@ export default function SalesReturn() {
             <input
               type="text"
               placeholder="Catatan alasan pengembalian barang oleh pelanggan..."
-              value={formData.description}
+              value={formData.description ?? ''}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
             />
@@ -686,7 +762,7 @@ export default function SalesReturn() {
                           <input
                             type="text"
                             placeholder="Part No..."
-                            value={item.part_number}
+                            value={item.part_number ?? ''}
                             onChange={(e) => handleItemChange(item.id, 'part_number', e.target.value)}
                             className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white outline-none focus:ring-2 focus:ring-sky-500"
                           />
@@ -696,7 +772,7 @@ export default function SalesReturn() {
                             required
                             type="text"
                             placeholder="Nama / deskripsi barang..."
-                            value={item.description}
+                            value={item.description ?? ''}
                             onChange={(e) => handleItemChange(item.id, 'description', e.target.value)}
                             className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
                           />
@@ -706,7 +782,7 @@ export default function SalesReturn() {
                             required
                             type="number"
                             min="1"
-                            value={item.qty}
+                            value={item.qty ?? 1}
                             onChange={(e) => handleItemChange(item.id, 'qty', Number(e.target.value))}
                             className="w-full px-2 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-center font-bold text-white outline-none focus:ring-2 focus:ring-sky-500"
                           />
@@ -715,14 +791,14 @@ export default function SalesReturn() {
                           <input
                             type="number"
                             min="0"
-                            value={item.unit_price}
+                            value={item.unit_price ?? 0}
                             onChange={(e) => handleItemChange(item.id, 'unit_price', Number(e.target.value))}
                             className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-right text-white outline-none focus:ring-2 focus:ring-sky-500"
                           />
                         </td>
                         <td className="px-4 py-3">
                           <select
-                            value={item.reason}
+                            value={item.reason ?? 'Barang Cacat / Rusak'}
                             onChange={(e) => handleItemChange(item.id, 'reason', e.target.value)}
                             className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
                           >

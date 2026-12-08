@@ -1,7 +1,7 @@
-﻿import { useState, useEffect, useMemo } from 'react';
+﻿import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Search, Plus, ArrowLeft, Save, Trash2, CheckCircle2,
-  Package, PackageCheck, Clock,
+  Package, PackageCheck, Clock, RefreshCw,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
@@ -10,30 +10,105 @@ import { swalToast } from '../utils/swal';
 
 const PRODUCT_RESULT_STORAGE_KEY = 'aldigens_product_result';
 const WO_STORAGE_KEY = 'aldigens_wo';
+const WO_ALT_STORAGE_KEY = 'aldigens_work_orders';
+
+const readCache = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeCache = (key, data) => {
+  try {
+    if (Array.isArray(data)) {
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+  } catch {
+    // abaikan jika kuota penuh
+  }
+};
+
+const deduplicateByKey = (list, keySelector) => {
+  const seen = new Set();
+  return list.filter((item, idx) => {
+    const k = keySelector(item) ?? `idx-${idx}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+};
+
+const readMergedWorkOrders = () => {
+  const listA = readCache(WO_STORAGE_KEY);
+  const listB = readCache(WO_ALT_STORAGE_KEY);
+  return deduplicateByKey([...listA, ...listB], (w) => w.woNo || w.document_number || w.id);
+};
+
+const normalizeApiResult = (item) => ({
+  id: item.id,
+  prNo: item.pr_no || item.prNo || item.document_number,
+  refWO: item.ref_wo || item.refWO || '-',
+  date: String(item.date || item.created_at || '').slice(0, 10),
+  product_id: item.product_id || null,
+  product: item.product_name || item.product?.name || item.product || '-',
+  qtyIn: Number(item.qty_in ?? item.qtyIn ?? item.quantity ?? 1),
+  unit: item.unit || 'Unit',
+  status: item.status === 'APPROVED' ? 'Disetujui' : item.status || 'Disetujui',
+});
 
 export default function ProductResult() {
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState('list');
   const [formError, setFormError] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
-  const [productResults, setProductResults] = useState(() => {
-    const saved = localStorage.getItem(PRODUCT_RESULT_STORAGE_KEY);
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [productResults, setProductResults] = useState(() =>
+    deduplicateByKey(readCache(PRODUCT_RESULT_STORAGE_KEY), (r) => r.prNo || r.id)
+  );
 
-  const [workOrders, setWorkOrders] = useState([]);
+  const [workOrders, setWorkOrders] = useState(readMergedWorkOrders);
+
+  const fetchResults = useCallback(async () => {
+    setSyncing(true);
+    setWorkOrders(readMergedWorkOrders());
+    try {
+      const res = await api.get('/product-results');
+      const rawApi = res.data?.data || res.data || [];
+      if (Array.isArray(rawApi)) {
+        const apiList = rawApi.map(normalizeApiResult);
+        const localList = readCache(PRODUCT_RESULT_STORAGE_KEY);
+        const merged = deduplicateByKey(
+          [
+            ...localList,
+            ...apiList.filter((a) => !localList.some((l) => l.prNo === a.prNo)),
+          ],
+          (r) => r.prNo || r.id
+        );
+        setProductResults(merged);
+        writeCache(PRODUCT_RESULT_STORAGE_KEY, merged);
+      }
+    } catch {
+      // tetap gunakan cache lokal jika endpoint GET belum tersedia
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
 
   useEffect(() => {
-    const savedWO = JSON.parse(localStorage.getItem(WO_STORAGE_KEY) || '[]');
-    setWorkOrders(savedWO);
-  }, []);
+    fetchResults();
+  }, [fetchResults]);
 
   const [formData, setFormData] = useState({
     prNo: `PRST-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`,
     refWO: '',
     date: new Date().toISOString().split('T')[0],
     product_id: '',
+    part_number: '',
     product: '',
     qtyIn: 1,
     unit: 'Unit',
@@ -64,13 +139,13 @@ export default function ProductResult() {
 
   const handleOpenForm = () => {
     setFormError(null);
-    const latestWO = JSON.parse(localStorage.getItem(WO_STORAGE_KEY) || '[]');
-    setWorkOrders(latestWO);
+    setWorkOrders(readMergedWorkOrders());
     setFormData({
       prNo: `PRST-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`,
       refWO: '',
       date: new Date().toISOString().split('T')[0],
       product_id: '',
+      part_number: '',
       product: '',
       qtyIn: 1,
       unit: 'Unit',
@@ -81,24 +156,36 @@ export default function ProductResult() {
 
   const handleWoChange = (e) => {
     const selectedWoNo = e.target.value;
-    const wo = workOrders.find((w) => w.woNo === selectedWoNo);
+    const wo = workOrders.find((w) => (w.woNo || w.document_number) === selectedWoNo);
+    setFormError(null);
 
     if (wo) {
       const realName = wo.product || wo.model_bracket || wo.items?.[0]?.description || '';
+      const rawPid = wo.product_id ?? wo.items?.[0]?.product_id ?? null;
       setFormData((prev) => ({
         ...prev,
         refWO: selectedWoNo,
-        product_id: wo.product_id || '',
+        product_id: Number(rawPid) > 0 ? Number(rawPid) : '',
+        part_number: wo.part_number || wo.items?.[0]?.part_number || '',
         product: realName,
-        qtyIn: Number(wo.targetQty || wo.items?.[0]?.target_qty || 1),
+        qtyIn: Number(wo.targetQty || wo.quantity || wo.items?.[0]?.target_qty || 1),
+        unit: wo.unit || 'Unit',
       }));
     } else {
-      setFormData((prev) => ({ ...prev, refWO: '', product_id: '', product: '', qtyIn: 1 }));
+      setFormData((prev) => ({
+        ...prev,
+        refWO: '',
+        product_id: '',
+        part_number: '',
+        product: '',
+        qtyIn: 1,
+      }));
     }
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (saving) return;
     setFormError(null);
 
     if (!formData.refWO) {
@@ -106,44 +193,64 @@ export default function ProductResult() {
       return;
     }
 
+    const cleanPayload = {
+      ...formData,
+      product_id: Number(formData.product_id) > 0 ? Number(formData.product_id) : null,
+      part_number: formData.part_number || null,
+      qtyIn: Math.max(1, Number(formData.qtyIn || 1)),
+    };
+
     setSaving(true);
     try {
-      const response = await api.post('/product-results', formData);
+      const response = await api.post('/product-results', cleanPayload);
 
       // Tandai Work Order terkait menjadi Selesai saat disetujui masuk gudang
-      if (formData.status === 'Disetujui') {
+      if (cleanPayload.status === 'Disetujui') {
         const updatedWO = workOrders.map((w) =>
-          w.woNo === formData.refWO ? { ...w, status: 'Selesai', finish_date: formData.date } : w
+          (w.woNo || w.document_number) === cleanPayload.refWO
+            ? { ...w, status: 'Selesai', finish_date: cleanPayload.date }
+            : w
         );
         setWorkOrders(updatedWO);
-        localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(updatedWO));
+        writeCache(WO_STORAGE_KEY, updatedWO);
       }
 
-      const payload = { id: response.data?.data?.id || formData.prNo, ...formData };
-      const updated = [payload, ...productResults];
+      const savedRecord = {
+        id: response.data?.data?.id || `${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+        ...cleanPayload,
+      };
+      const updated = deduplicateByKey([savedRecord, ...productResults], (r) => r.prNo || r.id);
       setProductResults(updated);
-      localStorage.setItem(PRODUCT_RESULT_STORAGE_KEY, JSON.stringify(updated));
+      writeCache(PRODUCT_RESULT_STORAGE_KEY, updated);
 
       if (typeof swalToast === 'function') {
         swalToast(
-          response.data?.message || `Hasil produksi ${formData.product} berhasil masuk ke Inventory!`,
+          response.data?.message || `Hasil produksi ${cleanPayload.product} berhasil masuk ke Inventory!`,
           'success'
         );
       }
       setViewMode('list');
     } catch (error) {
-      setFormError(error.response?.data?.message || error.message || 'Gagal menyimpan hasil produksi.');
+      const firstValidation = Object.values(error.response?.data?.errors || {}).flat()[0];
+      setFormError(
+        firstValidation ||
+          error.response?.data?.message ||
+          error.message ||
+          'Gagal menyimpan hasil produksi.'
+      );
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = (id) => {
-    if (window.confirm('Hapus data hasil produksi ini?')) {
-      const updated = productResults.filter((item) => item.id !== id);
-      setProductResults(updated);
-      localStorage.setItem(PRODUCT_RESULT_STORAGE_KEY, JSON.stringify(updated));
+  const handleDelete = async (id) => {
+    if (!window.confirm('Hapus data hasil produksi ini?')) return;
+    if (Number.isInteger(Number(id))) {
+      await api.delete(`/product-results/${id}`).catch(() => {});
     }
+    const updated = productResults.filter((item) => item.id !== id);
+    setProductResults(updated);
+    writeCache(PRODUCT_RESULT_STORAGE_KEY, updated);
   };
 
   if (viewMode === 'form') {
@@ -190,11 +297,14 @@ export default function ProductResult() {
                   className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
                 >
                   <option value="">-- Pilih Referensi WO ({workOrders.length}) --</option>
-                  {workOrders.map((wo) => (
-                    <option key={wo.id || wo.woNo} value={wo.woNo}>
-                      {wo.woNo} — {wo.product || 'Produk WO'} ({wo.targetQty} Unit)
-                    </option>
-                  ))}
+                  {workOrders.map((wo, idx) => {
+                    const woCode = wo.woNo || wo.document_number;
+                    return (
+                      <option key={`${wo.id || woCode}-${idx}`} value={woCode}>
+                        {woCode} — {wo.product || 'Produk WO'} ({wo.targetQty || wo.quantity || 1} Unit)
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -307,13 +417,22 @@ export default function ProductResult() {
           </div>
         </div>
 
-        <button
-          onClick={handleOpenForm}
-          className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-600 text-slate-950 px-5 py-2.5 rounded-xl font-bold shadow-lg shadow-emerald-500/20 transition cursor-pointer"
-        >
-          <Plus className="w-5 h-5" />
-          <span>Catat Hasil Produksi</span>
-        </button>
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={fetchResults}
+            className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
+            title="Muat ulang"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            onClick={handleOpenForm}
+            className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-600 text-slate-950 px-5 py-2.5 rounded-xl font-bold shadow-lg shadow-emerald-500/20 transition cursor-pointer"
+          >
+            <Plus className="w-5 h-5" />
+            <span>Catat Hasil Produksi</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -378,8 +497,11 @@ export default function ProductResult() {
                   </td>
                 </tr>
               ) : (
-                pagination.paginatedItems.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-800/50 transition">
+                pagination.paginatedItems.map((item, idx) => (
+                  <tr
+                    key={`${item.prNo || item.id || 'prst'}-${idx}`}
+                    className="hover:bg-slate-800/50 transition"
+                  >
                     <td className="p-5 text-slate-300">{item.date}</td>
                     <td className="p-5 font-mono font-bold text-emerald-400">
                       <Package className="h-4 w-4 inline mr-2 text-slate-400" />

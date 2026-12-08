@@ -259,9 +259,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('/productions', ProductionController::class)
         ->only(['index', 'store'])->middleware('permission:inventory.products.manage');
 
-    // --- TAMBAHAN ROUTE MATERIAL RELEASE & PRODUCT RESULT ---
+    // --- MATERIAL RELEASE & PRODUCT RESULT ---
+    Route::get('/material-releases', [MaterialReleaseController::class, 'index']);
     Route::post('/material-releases', [MaterialReleaseController::class, 'store']);
+    Route::delete('/material-releases/{id}', [MaterialReleaseController::class, 'destroy']);
+
+    Route::get('/product-results', [ProductResultController::class, 'index']);
     Route::post('/product-results', [ProductResultController::class, 'store']);
+    Route::delete('/product-results/{id}', [ProductResultController::class, 'destroy']);
 
     // --- PURCHASE ORDERS & RECEIVE ITEMS ---
     Route::post('/purchase-orders', [PurchaseOrderController::class, 'store'])

@@ -9,6 +9,20 @@ import { getBoms } from '../services/api';
 import { swalToast } from '../utils/swal';
 
 const WO_STORAGE_KEY = 'aldigens_wo';
+const WO_ALT_STORAGE_KEY = 'aldigens_work_orders';
+
+const escHtml = (v) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const deduplicateByKey = (list, keySelector) => {
+  const seen = new Set();
+  return list.filter((item, idx) => {
+    const k = keySelector(item) ?? `idx-${idx}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+};
 
 export default function WorkOrder() {
   const [searchTerm, setSearchTerm] = useState('');
@@ -21,7 +35,7 @@ export default function WorkOrder() {
     try {
       const res = await getBoms();
       const apiBoms = res?.data?.data || res?.data || [];
-      setBomList(Array.isArray(apiBoms) ? apiBoms : []);
+      setBomList(Array.isArray(apiBoms) ? deduplicateByKey(apiBoms, (b) => b.id || b.document_number) : []);
     } catch (e) {
       console.error('Gagal memuat daftar BOM:', e);
     } finally {
@@ -34,40 +48,47 @@ export default function WorkOrder() {
   }, []);
 
   const [workOrders, setWorkOrders] = useState(() => {
-    const savedLocalWO = JSON.parse(localStorage.getItem('aldigens_work_orders') || '[]');
+    const savedLocalWO = JSON.parse(localStorage.getItem(WO_ALT_STORAGE_KEY) || '[]');
     const savedOldWO = JSON.parse(localStorage.getItem(WO_STORAGE_KEY) || '[]');
 
-    const mappedDoWo = savedLocalWO.map((wo) => ({
-      id: wo.id,
-      date: wo.wo_date || new Date().toISOString().split('T')[0],
-      woNo: wo.wo_number,
-      refBOM: wo.ref_do ? `Ref DO: ${wo.ref_do}` : 'Manual',
-      bom_output_qty: 1,
-      product_id: wo.items?.[0]?.product_id || null,
-      product: wo.items?.[0]?.description || wo.customer_name || 'Produk Pesanan DO',
-      targetQty: wo.items?.[0]?.target_qty || 1,
-      status: wo.status || 'Menunggu',
-      man_power: '-',
-      jobdesc: `Pesanan untuk ${wo.customer_name} (SO: ${wo.ref_so})`,
-      model_bracket: wo.items?.[0]?.description || '-',
-      start_date: wo.wo_date,
-      finish_date: '',
-      raw_materials: (wo.items || []).map((it) => ({
-        ...it,
-        product_id: it.product_id || null,
-        part_number: it.part_number || it.part_no1 || '',
-        desc: it.desc || it.description || '',
-        qty: Number(it.qty || it.target_qty || 1),
-        unit: it.unit || 'PCS',
-      })),
-      consumables_b: [],
-      consumables_c: [],
-    }));
+    const mappedDoWo = savedLocalWO.map((wo) => {
+      const existingMatch = savedOldWO.find((o) => o.woNo === wo.wo_number);
+      return {
+        id: wo.id || `do-wo-${wo.wo_number}`,
+        date: wo.wo_date || new Date().toISOString().split('T')[0],
+        woNo: wo.wo_number,
+        refBOM: wo.ref_do ? `Ref DO: ${wo.ref_do}` : 'Manual',
+        bom_output_qty: 1,
+        product_id: wo.items?.[0]?.product_id || null,
+        part_number: wo.items?.[0]?.part_number || '',
+        product: wo.items?.[0]?.description || wo.customer_name || 'Produk Pesanan DO',
+        targetQty: wo.items?.[0]?.target_qty || 1,
+        status: existingMatch?.status || wo.status || 'Menunggu',
+        man_power: existingMatch?.man_power || '-',
+        jobdesc: existingMatch?.jobdesc || `Pesanan untuk ${wo.customer_name} (SO: ${wo.ref_so})`,
+        model_bracket: existingMatch?.model_bracket || wo.items?.[0]?.description || '-',
+        start_date: existingMatch?.start_date || wo.wo_date,
+        finish_date: existingMatch?.finish_date || '',
+        raw_materials: (wo.items || []).map((it) => ({
+          ...it,
+          product_id: Number(it.product_id) > 0 ? Number(it.product_id) : null,
+          part_number: it.part_number || it.part_no1 || '',
+          desc: it.desc || it.description || '',
+          qty: Number(it.qty || it.target_qty || 1),
+          unit: it.unit || 'PCS',
+        })),
+        consumables_b: existingMatch?.consumables_b || [],
+        consumables_c: existingMatch?.consumables_c || [],
+      };
+    });
 
-    const combined = [
-      ...mappedDoWo,
-      ...savedOldWO.filter((o) => !mappedDoWo.some((m) => m.woNo === o.woNo)),
-    ];
+    const combined = deduplicateByKey(
+      [
+        ...mappedDoWo,
+        ...savedOldWO.filter((o) => !mappedDoWo.some((m) => m.woNo === o.woNo)),
+      ],
+      (w) => w.woNo || w.id
+    );
     localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(combined));
     return combined;
   });
@@ -93,6 +114,7 @@ export default function WorkOrder() {
     refBOM: '',
     bom_output_qty: 1,
     product_id: '',
+    part_number: '',
     product: '',
     man_power: '',
     jobdesc: '',
@@ -137,6 +159,7 @@ export default function WorkOrder() {
       refBOM: '',
       bom_output_qty: 1,
       product_id: '',
+      part_number: '',
       product: '',
       man_power: '',
       jobdesc: '',
@@ -199,27 +222,31 @@ export default function WorkOrder() {
     }
   };
 
-  // Mengambil product_id produk jadi & product_id setiap komponen dari BOM API
   const handleBomChange = (e) => {
     const selectedDocNo = e.target.value;
     const bom = bomList.find((b) => String(b.document_number) === String(selectedDocNo));
 
     if (bom) {
       const realProductName = bom.product?.name || bom.product_name || '';
-      const mappedRaw = (bom.items || []).map((it) => ({
-        product_id: it.product_id || it.product?.id || null,
-        part_number: it.product?.part_number || it.product?.product_code || '',
-        desc: it.product?.name || '',
-        part_no1: it.product?.part_number || '',
-        unit: it.unit || it.product?.unit || 'PCS',
-        qty: Number(it.quantity || 1),
-      }));
+      const rawPid = bom.product_id || bom.product?.id || null;
+      const mappedRaw = (bom.items || []).map((it) => {
+        const compPid = it.product_id || it.product?.id || null;
+        return {
+          product_id: Number(compPid) > 0 ? Number(compPid) : null,
+          part_number: it.product?.part_number || it.product?.product_code || '',
+          desc: it.product?.name || '',
+          part_no1: it.product?.part_number || '',
+          unit: it.unit || it.product?.unit || 'PCS',
+          qty: Number(it.quantity || 1),
+        };
+      });
 
       setNewWO((prev) => ({
         ...prev,
         refBOM: bom.document_number,
         bom_output_qty: Number(bom.output_quantity || 1),
-        product_id: bom.product_id || bom.product?.id || '',
+        product_id: Number(rawPid) > 0 ? Number(rawPid) : '',
+        part_number: bom.product?.part_number || bom.product?.product_code || '',
         product: realProductName,
         model_bracket: realProductName,
         jobdesc: bom.notes || `Perakitan ${realProductName}`,
@@ -234,6 +261,7 @@ export default function WorkOrder() {
         refBOM: '',
         bom_output_qty: 1,
         product_id: '',
+        part_number: '',
         product: '',
         model_bracket: '',
         jobdesc: '',
@@ -246,13 +274,14 @@ export default function WorkOrder() {
     e.preventDefault();
     const finalProductName = newWO.product || newWO.model_bracket || 'Produk Rakitan';
     const payload = {
-      id: Date.now(),
+      id: `${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
       ...newWO,
+      product_id: Number(newWO.product_id) > 0 ? Number(newWO.product_id) : null,
       product: finalProductName,
       model_bracket: newWO.model_bracket || finalProductName,
       targetQty: Number(newWO.targetQty || 1),
     };
-    const updatedList = [payload, ...workOrders];
+    const updatedList = deduplicateByKey([payload, ...workOrders], (w) => w.woNo || w.id);
 
     setWorkOrders(updatedList);
     localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(updatedList));
@@ -264,9 +293,6 @@ export default function WorkOrder() {
   };
 
   const handlePrintWO = (wo) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
     const renderEmptyRows = (count, defaultUnit = 'Ea') => {
       let rows = '';
       for (let i = 0; i < count; i++) {
@@ -280,12 +306,12 @@ export default function WorkOrder() {
         (item, idx) => `
       <tr class="item-row">
         <td class="center">${idx + 1}</td>
-        <td>${item.desc || item.description || ''}</td>
-        <td>${item.supplier || ''}</td>
-        <td>${item.part_no1 || item.part_number || ''}</td>
-        <td>${item.part_no2 || ''}</td>
-        <td class="center">${item.qty || ''} ${item.unit || 'PCS'}</td>
-        <td class="center">${item.unit || 'PCS'}</td>
+        <td>${escHtml(item.desc || item.description || '')}</td>
+        <td>${escHtml(item.supplier || '')}</td>
+        <td>${escHtml(item.part_no1 || item.part_number || '')}</td>
+        <td>${escHtml(item.part_no2 || '')}</td>
+        <td class="center">${escHtml(item.qty || '')} ${escHtml(item.unit || 'PCS')}</td>
+        <td class="center">${escHtml(item.unit || 'PCS')}</td>
       </tr>
     `
       )
@@ -296,12 +322,12 @@ export default function WorkOrder() {
         (item, idx) => `
       <tr class="item-row">
         <td class="center">${idx + 1}</td>
-        <td>${item.desc || ''}</td>
-        <td>${item.supplier || ''}</td>
-        <td>${item.part_no1 || ''}</td>
-        <td>${item.part_no2 || ''}</td>
-        <td class="center">${item.unit || 'Ea'}</td>
-        <td class="center">${item.unit || 'Ea'}</td>
+        <td>${escHtml(item.desc || '')}</td>
+        <td>${escHtml(item.supplier || '')}</td>
+        <td>${escHtml(item.part_no1 || '')}</td>
+        <td>${escHtml(item.part_no2 || '')}</td>
+        <td class="center">${escHtml(item.unit || 'Ea')}</td>
+        <td class="center">${escHtml(item.unit || 'Ea')}</td>
       </tr>
     `
       )
@@ -312,21 +338,22 @@ export default function WorkOrder() {
         (item, idx) => `
       <tr class="item-row">
         <td class="center">${idx + 1}</td>
-        <td>${item.desc || ''}</td>
-        <td>${item.supplier || ''}</td>
-        <td>${item.part_no1 || ''}</td>
-        <td>${item.part_no2 || ''}</td>
-        <td class="center">${item.unit || 'Ea'}</td>
-        <td class="center">${item.unit || 'Ea'}</td>
+        <td>${escHtml(item.desc || '')}</td>
+        <td>${escHtml(item.supplier || '')}</td>
+        <td>${escHtml(item.part_no1 || '')}</td>
+        <td>${escHtml(item.part_no2 || '')}</td>
+        <td class="center">${escHtml(item.unit || 'Ea')}</td>
+        <td class="center">${escHtml(item.unit || 'Ea')}</td>
       </tr>
     `
       )
       .join('');
 
-    printWindow.document.write(`
+    const html = `<!DOCTYPE html>
       <html>
         <head>
-          <title>Work Order - ${wo.woNo}</title>
+          <meta charset="utf-8" />
+          <title>Work Order - ${escHtml(wo.woNo)}</title>
           <style>
             @page { size: A4 portrait; margin: 10mm; }
             body { font-family: Arial, sans-serif; font-size: 11px; color: #000; }
@@ -350,22 +377,22 @@ export default function WorkOrder() {
         <body>
           <table class="outer-table">
             <tr>
-              <td colspan="5" class="title-row">Work Order (${wo.woNo})</td>
-              <td colspan="2" style="padding: 5px; font-weight: bold; text-align: right;">Issued : ${wo.date || ''}</td>
+              <td colspan="5" class="title-row">Work Order (${escHtml(wo.woNo)})</td>
+              <td colspan="2" style="padding: 5px; font-weight: bold; text-align: right;">Issued : ${escHtml(wo.date || '')}</td>
             </tr>
             <tr>
               <td colspan="5" class="header-col">
                 <table class="no-border-table">
-                  <tr><td class="col-label">Name Man Power</td><td>: ${wo.man_power || ''}</td></tr>
-                  <tr><td class="col-label">Jobdesc</td><td>: ${wo.jobdesc || ''}</td></tr>
-                  <tr><td class="col-label">Produk / Model</td><td>: ${wo.product || wo.model_bracket || ''}</td></tr>
+                  <tr><td class="col-label">Name Man Power</td><td>: ${escHtml(wo.man_power || '')}</td></tr>
+                  <tr><td class="col-label">Jobdesc</td><td>: ${escHtml(wo.jobdesc || '')}</td></tr>
+                  <tr><td class="col-label">Produk / Model</td><td>: ${escHtml(wo.product || wo.model_bracket || '')}</td></tr>
                 </table>
               </td>
               <td colspan="2" class="header-col">
                 <table class="no-border-table">
-                  <tr><td class="col-label" style="width: 50px;">Qty</td><td>: ${wo.targetQty || 0} Set</td></tr>
-                  <tr><td class="col-label">Start</td><td>: ${wo.start_date || ''}</td></tr>
-                  <tr><td class="col-label">Finish</td><td>: ${wo.finish_date || ''}</td></tr>
+                  <tr><td class="col-label" style="width: 50px;">Qty</td><td>: ${escHtml(wo.targetQty || 0)} Set</td></tr>
+                  <tr><td class="col-label">Start</td><td>: ${escHtml(wo.start_date || '')}</td></tr>
+                  <tr><td class="col-label">Finish</td><td>: ${escHtml(wo.finish_date || '')}</td></tr>
                 </table>
               </td>
             </tr>
@@ -384,11 +411,14 @@ export default function WorkOrder() {
             <tr class="note-row"><td colspan="7">Note :</td></tr>
           </table>
           <div class="footer-text">PT. ALDIGENS Putera Persada</div>
-          <script>window.onload = function() { window.focus(); setTimeout(() => { window.print(); }, 500); };</script>
+          <script>window.onload = function() { setTimeout(function() { window.print(); }, 300); };</script>
         </body>
-      </html>
-    `);
-    printWindow.document.close();
+      </html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
 
   if (viewMode === 'form') {
@@ -418,8 +448,8 @@ export default function WorkOrder() {
                 className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
               >
                 <option value="">-- Tarik Data dari BOM ({bomList.length} tersedia) --</option>
-                {bomList.map((b) => (
-                  <option key={b.id} value={b.document_number}>
+                {bomList.map((b, idx) => (
+                  <option key={`${b.id || b.document_number}-${idx}`} value={b.document_number}>
                     {b.document_number} — {b.product?.part_number ? `[${b.product.part_number}] ` : ''}
                     {b.product?.name || 'Produk Jadi'}
                   </option>
@@ -626,8 +656,8 @@ export default function WorkOrder() {
                   </td>
                 </tr>
               ) : (
-                pagination.paginatedItems.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-800/50 transition">
+                pagination.paginatedItems.map((item, idx) => (
+                  <tr key={`${item.woNo || item.id || 'wo'}-${idx}`} className="hover:bg-slate-800/50 transition">
                     <td className="p-5 text-slate-300">{item.date}</td>
                     <td className="p-5 font-mono font-bold text-sky-400">{item.woNo}</td>
                     <td className="p-5 font-mono text-indigo-400">{item.refBOM || '-'}</td>

@@ -1,16 +1,39 @@
-﻿import { useState, useEffect, useCallback, useMemo } from 'react';
+﻿import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Receipt, Plus, ArrowLeft, Save, Printer, CheckCircle2,
-  RefreshCw, Calendar, Wallet, Search, Eye,
+  RefreshCw, Calendar, Wallet, Search, Eye, Trash2,
+  List, History, ChevronRight, FileText,
 } from 'lucide-react';
 import api from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
-import { swalSuccess, swalError } from '../utils/swal';
+import { swalError, swalConfirm, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 
 const RECEIPT_STORAGE_KEY = 'aldigens_sales_receipts';
 const INVOICE_STORAGE_KEY = 'aldigens_invoices';
+
+const MONTHS_ID = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+];
+
+const extractCleanDate = (item) => {
+  const raw = String(item?.date || item?.payment_date || item?.created_at || '');
+  return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
+};
+
+const extractYearMonth = (value) => {
+  const m = String(value || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), key: `${m[1]}-${m[2]}` };
+};
+
+const formatMonthLabel = (ymKey) => {
+  const parsed = extractYearMonth(ymKey);
+  if (!parsed) return ymKey;
+  return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
 
 const PRINT_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
@@ -31,7 +54,7 @@ const normalizeReceiptRecord = (r = {}) => ({
   ...r,
   id: r.id ?? `sr-${Date.now()}`,
   receipt_number: r.receipt_number ?? r.form_no ?? '-',
-  date: r.date ?? r.payment_date ?? new Date().toISOString().split('T')[0],
+  date: extractCleanDate(r) || new Date().toISOString().split('T')[0],
   invoice_number: r.invoice_number ?? r.bill_to_no ?? '-',
   customer_name: r.customer_name ?? r.name ?? '-',
   amount_received: Number(r.amount_received ?? r.amount ?? 0),
@@ -50,11 +73,11 @@ const calcInvoiceGrandTotal = (inv) => {
     const disc = Number(it.discount ?? it.discount_percent ?? 0);
     return acc + qty * price * (1 - disc / 100);
   }, 0);
-  const taxPct = Number(inv.tax_percentage ?? 11);
+  const taxPct = Number(inv.tax_percentage ?? 0);
   return Math.round(sub * (1 + taxPct / 100));
 };
 
-function buildReceiptHtml(rec, { autoPrint = false, logoUrl = '' } = {}) {
+function buildReceiptHtml(rec, { logoUrl = '' } = {}) {
   const logoTag = logoUrl
     ? `<img class="logo" src="${pEsc(logoUrl)}" alt="PT. Aldigens Putera Persada" onerror="this.style.display='none'" />`
     : '';
@@ -67,7 +90,14 @@ function buildReceiptHtml(rec, { autoPrint = false, logoUrl = '' } = {}) {
   <style>
     @page { size: A4 portrait; margin: 12mm 15mm; }
     * { box-sizing: border-box; }
-    body { font-family: Arial, Helvetica, sans-serif; font-size: 11px; color: #000; margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11px;
+      color: #000;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
     .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #000; padding-bottom: 10px; }
     .logo { width: 58mm; height: auto; display: block; margin-bottom: 4px; }
     .co-name { font-weight: 700; font-size: 12px; }
@@ -81,7 +111,7 @@ function buildReceiptHtml(rec, { autoPrint = false, logoUrl = '' } = {}) {
     .lbl { width: 170px; font-weight: 700; }
     .val { flex: 1; }
     .amount-box { margin-top: 14px; border: 2px solid #000; background: #f3f4f6; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 700; }
-    .sign-wrap { display: flex; justify-content: space-between; margin-top: 28px; text-align: center; }
+    .sign-wrap { display: flex; justify-content: space-between; margin-top: 28px; text-align: center; page-break-inside: avoid; }
     .sign-col { width: 45%; }
     .space { height: 20mm; }
     .line { border-top: 1px dashed #000; width: 52mm; margin: 2px auto; }
@@ -129,12 +159,14 @@ function buildReceiptHtml(rec, { autoPrint = false, logoUrl = '' } = {}) {
       <div>${pEsc(PRINT_SIGNER.title)}</div>
     </div>
   </div>
-  ${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(function () { window.print(); }, 400); };</script>' : ''}
 </body>
 </html>`;
 }
 
 export default function SalesReceipt() {
+  const currentYear = new Date().getFullYear();
+  const currentMonth = new Date().getMonth() + 1;
+
   const [receipts, setReceipts] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || '[]');
@@ -158,6 +190,12 @@ export default function SalesReceipt() {
   const [searchTerm, setSearchTerm] = useState('');
   const [error, setError] = useState('');
 
+  // Tab & Filter Bulan
+  const [activeTab, setActiveTab] = useState('list');
+  const [monthFilter, setMonthFilter] = useState('ALL');
+  const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
+  const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
   const [formData, setFormData] = useState({
     receipt_number: `SR-${Math.floor(100000 + Math.random() * 900000)}`,
     date: new Date().toISOString().split('T')[0],
@@ -174,56 +212,35 @@ export default function SalesReceipt() {
   });
 
   const fetchAllData = useCallback(async (silent = false) => {
-    if (!silent && receipts.length === 0) setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const [recRes, invRes] = await Promise.allSettled([
-        api.get('/sales-receipts', { timeout: 4000 }),
-        api.get('/invoices', { timeout: 4000 }),
+        api.get('/sales-receipts', { timeout: 8000 }),
+        api.get('/invoices', { timeout: 8000 }),
       ]);
 
-      let apiReceipts = [];
       if (recRes.status === 'fulfilled') {
         const raw = recRes.value.data?.data || recRes.value.data || [];
-        apiReceipts = Array.isArray(raw) ? raw.map(normalizeReceiptRecord) : [];
+        const apiReceipts = Array.isArray(raw) ? raw.map(normalizeReceiptRecord) : [];
+        setReceipts(apiReceipts);
+        localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(apiReceipts));
       }
-      const localReceipts = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || '[]');
-      const recMap = new Map();
-      (Array.isArray(localReceipts) ? localReceipts : []).forEach((r) => {
-        const norm = normalizeReceiptRecord(r);
-        if (norm.receipt_number || norm.id) recMap.set(norm.receipt_number || norm.id, norm);
-      });
-      apiReceipts.forEach((norm) => {
-        if (norm.receipt_number || norm.id) recMap.set(norm.receipt_number || norm.id, norm);
-      });
-      const uniqueReceipts = Array.from(recMap.values());
-      setReceipts(uniqueReceipts);
-      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(uniqueReceipts));
 
-      let apiInvoices = [];
       if (invRes.status === 'fulfilled') {
         const rawInv = invRes.value.data?.data || invRes.value.data || [];
-        apiInvoices = Array.isArray(rawInv) ? rawInv : [];
+        const apiInvoices = Array.isArray(rawInv) ? rawInv : [];
+        setInvoices(apiInvoices);
+        localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(apiInvoices));
       }
-      const localInvoices = JSON.parse(localStorage.getItem(INVOICE_STORAGE_KEY) || '[]');
-      const invMap = new Map();
-      (Array.isArray(localInvoices) ? localInvoices : []).forEach((inv) => {
-        if (inv?.invoice_number || inv?.id) invMap.set(inv.invoice_number || inv.id, inv);
-      });
-      apiInvoices.forEach((inv) => {
-        if (inv?.invoice_number || inv?.id) invMap.set(inv.invoice_number || inv.id, inv);
-      });
-      const uniqueInvoices = Array.from(invMap.values());
-      setInvoices(uniqueInvoices);
-      localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(uniqueInvoices));
     } catch {
-      // pakai cache lokal
+      // Gunakan cache lokal jika offline
     } finally {
       setLoading(false);
     }
-  }, [receipts.length]);
+  }, []);
 
   useEffect(() => {
-    fetchAllData();
+    fetchAllData(true);
   }, [fetchAllData]);
 
   // Hitung total terbayar per nomor invoice dari riwayat Sales Receipt
@@ -231,13 +248,13 @@ export default function SalesReceipt() {
     const map = {};
     receipts.forEach((r) => {
       const key = String(r.invoice_number || '').trim();
-      if (!key) return;
+      if (!key || key === '-') return;
       map[key] = (map[key] || 0) + Number(r.amount_received || r.amount || 0);
     });
     return map;
   }, [receipts]);
 
-  // Hanya tampilkan Invoice yang statusnya belum Paid dan sisa tagihannya > 0
+  // Hanya tampilkan Invoice yang statusnya belum Paid/Cancelled dan sisa tagihannya > 0
   const unpaidInvoices = useMemo(() => {
     return invoices
       .map((inv) => {
@@ -246,21 +263,79 @@ export default function SalesReceipt() {
         const remaining = Math.max(0, total - paid);
         return { ...inv, _total: total, _paid: paid, _remaining: remaining };
       })
-      .filter((inv) => inv.status !== 'Paid' && inv._remaining > 0);
+      .filter((inv) => !['Paid', 'Cancelled'].includes(inv.status) && inv._remaining > 0);
   }, [invoices, paidByInvoiceMap]);
+
+  const availableMonthOptions = useMemo(() => {
+    const set = new Set();
+    receipts.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) set.add(ym.key);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [receipts]);
 
   const filteredReceipts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return receipts;
-    return receipts.filter(
-      (r) =>
+    return receipts.filter((r) => {
+      if (monthFilter !== 'ALL') {
+        const ym = extractYearMonth(extractCleanDate(r));
+        if (ym?.key !== monthFilter) return false;
+      }
+      if (!q) return true;
+      return (
         String(r.receipt_number || '').toLowerCase().includes(q) ||
         String(r.invoice_number || '').toLowerCase().includes(q) ||
         String(r.customer_name || '').toLowerCase().includes(q)
-    );
-  }, [receipts, searchTerm]);
+      );
+    });
+  }, [receipts, searchTerm, monthFilter]);
 
   const pagination = usePagination(filteredReceipts, 10);
+
+  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
+  const availableYears = useMemo(() => {
+    const years = new Set([currentYear]);
+    receipts.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) years.add(ym.year);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [receipts, currentYear]);
+
+  const monthlyHistoryRecords = useMemo(() => {
+    const maxMonth = selectedHistoryYear === currentYear ? currentMonth : 12;
+    const grouped = new Map();
+
+    receipts.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (!ym || ym.year !== selectedHistoryYear) return;
+      if (!grouped.has(ym.key)) grouped.set(ym.key, []);
+      grouped.get(ym.key).push(item);
+    });
+
+    const records = [];
+    for (let m = maxMonth; m >= 1; m -= 1) {
+      const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
+      const list = grouped.get(key) || [];
+      const totalAmount = list.reduce(
+        (sum, r) => sum + Number(r.amount_received ?? r.amount ?? 0),
+        0
+      );
+
+      records.push({
+        key,
+        month: m,
+        year: selectedHistoryYear,
+        label: `${MONTHS_ID[m - 1]} ${selectedHistoryYear}`,
+        isPastMonth: selectedHistoryYear < currentYear || m < currentMonth,
+        items: list,
+        totalReceipts: list.length,
+        totalAmount,
+      });
+    }
+    return records;
+  }, [receipts, selectedHistoryYear, currentYear, currentMonth]);
 
   const resetForm = () => {
     setFormData({
@@ -306,7 +381,7 @@ export default function SalesReceipt() {
     e.preventDefault();
     const received = Number(formData.amount_received || 0);
 
-    if (!formData.invoice_number && !formData.customer_name) {
+    if (!formData.invoice_number && !formData.customer_name.trim()) {
       setError('Pilih nomor Invoice atau isi nama customer terlebih dahulu.');
       return;
     }
@@ -322,18 +397,16 @@ export default function SalesReceipt() {
     setSaving(true);
     setError('');
 
-    const newReceipt = {
-      id: `sr-${Date.now()}`,
-      receipt_number: formData.receipt_number,
-      form_no: formData.receipt_number,
+    const apiPayload = {
+      receipt_number: formData.receipt_number.trim(),
+      form_no: formData.receipt_number.trim(),
       date: formData.date,
       payment_date: formData.date,
       invoice_id: isValidDbId(formData.invoice_id) ? Number(formData.invoice_id) : null,
-      invoice_number: formData.invoice_number || '-',
+      invoice_number: formData.invoice_number || null,
       bill_to_no: formData.invoice_number || null,
-      customer_name: formData.customer_name,
-      name: formData.customer_name,
-      invoice_total: Number(formData.invoice_total || received),
+      customer_name: formData.customer_name.trim(),
+      name: formData.customer_name.trim(),
       amount_received: received,
       amount: received,
       payment_method: formData.payment_method,
@@ -343,20 +416,19 @@ export default function SalesReceipt() {
     };
 
     try {
-      // 1. Simpan Sales Receipt ke backend (dengan timeout cepat 4 detik)
-      const res = await api.post('/sales-receipts', newReceipt, { timeout: 4000 }).catch(() => null);
-      if (res?.data?.data?.id) {
-        newReceipt.id = res.data.data.id;
-      }
+      const res = await api.post('/sales-receipts', apiPayload, { timeout: 10000 });
+      const savedRecord = normalizeReceiptRecord({
+        ...apiPayload,
+        ...(res.data?.data || {}),
+      });
 
-      const existingLocal = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || '[]').filter(
-        (r) => (r.receipt_number || r.form_no) !== newReceipt.receipt_number
-      );
-      const updatedReceipts = [normalizeReceiptRecord(newReceipt), ...existingLocal.map(normalizeReceiptRecord)];
-      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updatedReceipts));
+      const updatedReceipts = [
+        savedRecord,
+        ...receipts.filter((r) => r.receipt_number !== savedRecord.receipt_number),
+      ];
       setReceipts(updatedReceipts);
+      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updatedReceipts));
 
-      // 2. Perbarui status Invoice menjadi Paid atau Partial
       if (formData.invoice_number) {
         const newTotalPaid = Number(formData.already_paid || 0) + received;
         const nextStatus = newTotalPaid >= Number(formData.invoice_total || 0) ? 'Paid' : 'Partial';
@@ -368,24 +440,47 @@ export default function SalesReceipt() {
         );
         setInvoices(updatedInvoices);
         localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(updatedInvoices));
-
-        if (isValidDbId(formData.invoice_id)) {
-          api.put(
-            `/invoices/${formData.invoice_id}`,
-            { status: nextStatus, paid_amount: newTotalPaid },
-            { timeout: 4000 }
-          ).catch(() => {});
-        }
       }
 
-      swalSuccess('Pembayaran Tercatat', `${formData.receipt_number} berhasil disimpan & saldo piutang diperbarui.`);
+      swalToast(
+        res.data?.message || `${formData.receipt_number} berhasil disimpan & saldo piutang diperbarui.`,
+        'success'
+      );
       setIsCreating(false);
       resetForm();
       fetchAllData(true);
     } catch (err) {
-      swalError('Gagal Menyimpan', err.response?.data?.message || 'Terjadi kesalahan saat menyimpan Sales Receipt.');
+      const serverMsg =
+        err.response?.data?.message ||
+        (err.response?.data?.errors ? Object.values(err.response.data.errors).flat().join(', ') : null) ||
+        err.message;
+      setError('Gagal menyimpan: ' + serverMsg);
+      swalError('Gagal Menyimpan Sales Receipt', serverMsg);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDelete = async (rec) => {
+    if (!rec) return;
+    const ok = await swalConfirm(
+      'Hapus Sales Receipt?',
+      `Kwitansi ${rec.receipt_number} senilai ${formatRupiah(rec.amount_received || rec.amount)} akan dihapus dan saldo piutang Invoice akan disesuaikan kembali.`
+    );
+    if (!ok) return;
+
+    try {
+      if (isValidDbId(rec.id)) {
+        await api.delete(`/sales-receipts/${rec.id}`, { timeout: 8000 });
+      }
+      const updated = receipts.filter((x) => x.id !== rec.id && x.receipt_number !== rec.receipt_number);
+      setReceipts(updated);
+      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updated));
+      if (selectedReceipt?.receipt_number === rec.receipt_number) setSelectedReceipt(null);
+      swalToast('Sales Receipt berhasil dihapus.', 'success');
+      fetchAllData(true);
+    } catch (err) {
+      swalError('Gagal Menghapus', err.response?.data?.message || err.message);
     }
   };
 
@@ -394,14 +489,50 @@ export default function SalesReceipt() {
 
   const printReceipt = (rec) => {
     if (!rec) return;
-    const logoUrl = new URL(logoPerusahaan, window.location.href).href;
-    const win = window.open('', '_blank');
-    if (!win) {
-      swalError('Pop-up diblokir browser. Izinkan pop-up untuk mencetak bukti pembayaran.');
-      return;
+    const logoUrl = new URL(logoPerusahaan, window.location.origin).href;
+    const htmlContent = buildReceiptHtml(normalizeReceiptRecord(rec), { logoUrl });
+
+    const oldFrame = document.getElementById('print-sales-receipt-frame');
+    if (oldFrame) oldFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'print-sales-receipt-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameDoc = iframe.contentWindow || iframe.contentDocument;
+    const doc = frameDoc.document || frameDoc;
+
+    doc.open();
+    doc.write(htmlContent);
+    doc.close();
+
+    let printed = false;
+    const triggerPrint = () => {
+      if (printed) return;
+      printed = true;
+      try {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+      } catch {
+        swalError('Gagal Cetak', 'Browser tidak mendukung cetak otomatis di perangkat ini.');
+      }
+    };
+
+    const img = doc.querySelector('img.logo');
+    if (img && !img.complete) {
+      img.onload = triggerPrint;
+      img.onerror = triggerPrint;
+      setTimeout(triggerPrint, 800);
+    } else {
+      setTimeout(triggerPrint, 250);
     }
-    win.document.write(buildReceiptHtml(normalizeReceiptRecord(rec), { autoPrint: true, logoUrl }));
-    win.document.close();
   };
 
   const totalReceivedAll = receipts.reduce((sum, r) => sum + Number(r.amount_received || r.amount || 0), 0);
@@ -427,6 +558,7 @@ export default function SalesReceipt() {
 
             <div className="flex items-center gap-2.5">
               <button
+                type="button"
                 onClick={() => fetchAllData(false)}
                 className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
                 title="Muat ulang"
@@ -434,6 +566,7 @@ export default function SalesReceipt() {
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               </button>
               <button
+                type="button"
                 onClick={() => { resetForm(); setIsCreating(true); }}
                 className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-semibold shadow-lg shadow-emerald-600/20 transition cursor-pointer"
               >
@@ -475,11 +608,72 @@ export default function SalesReceipt() {
                   type="text"
                   placeholder="No. Receipt, No. Invoice, atau Customer..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    pagination.setCurrentPage(1);
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
+          </div>
+
+          {/* Switcher Tab Daftar & History Per Bulan */}
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-900 p-4 rounded-2xl border border-slate-800 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('list')}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'list'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                <List className="h-4 w-4" />
+                <span>Daftar Sales Receipt</span>
+                <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/25' : 'bg-slate-950'}`}>
+                  {receipts.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('history');
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                <History className="h-4 w-4" />
+                <span>History Per Bulan</span>
+              </button>
+            </div>
+
+            {activeTab === 'list' && (
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-slate-400" />
+                <select
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    pagination.setCurrentPage(1);
+                  }}
+                  className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  {availableMonthOptions.map((ymKey) => (
+                    <option key={ymKey} value={ymKey}>
+                      {formatMonthLabel(ymKey)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -644,6 +838,7 @@ export default function SalesReceipt() {
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
             <div className="flex items-center gap-4">
               <button
+                type="button"
                 onClick={() => setSelectedReceipt(null)}
                 className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
               >
@@ -664,10 +859,18 @@ export default function SalesReceipt() {
                 <CheckCircle2 className="w-4 h-4" /> Diterima
               </span>
               <button
+                type="button"
                 onClick={() => printReceipt(selectedReceipt)}
                 className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer"
               >
                 <Printer className="w-4 h-4" /> Cetak Kwitansi
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDelete(selectedReceipt)}
+                className="flex items-center gap-1.5 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 px-4 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" /> Hapus
               </button>
             </div>
           </div>
@@ -704,7 +907,8 @@ export default function SalesReceipt() {
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'list' ? (
+        /* ---------- TAB 1: TABEL DAFTAR UTAMA ---------- */
         <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -746,17 +950,27 @@ export default function SalesReceipt() {
                       <td className="p-5 text-center">
                         <div className="inline-flex items-center gap-2">
                           <button
+                            type="button"
                             onClick={() => setSelectedReceipt(rec)}
                             className="inline-flex items-center gap-1 text-indigo-300 hover:text-white text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-600 px-3 py-1.5 rounded-lg transition cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" /> Detail
                           </button>
                           <button
+                            type="button"
                             onClick={() => printReceipt(rec)}
                             title="Cetak Kwitansi"
                             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
                           >
                             <Printer className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(rec)}
+                            title="Hapus Kwitansi"
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-rose-400 hover:text-white transition cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
                       </td>
@@ -774,6 +988,193 @@ export default function SalesReceipt() {
             onPageChange={pagination.setCurrentPage}
             onPageSizeChange={pagination.setPageSize}
           />
+        </div>
+      ) : (
+        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
+        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                Catatan History Sales Receipt Per Bulan
+              </h2>
+              <p className="text-xs text-slate-400">
+                Rekap penerimaan pembayaran otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk membuka rinciannya.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+              <select
+                value={selectedHistoryYear}
+                onChange={(e) => {
+                  setSelectedHistoryYear(Number(e.target.value));
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm font-semibold cursor-pointer"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>{yr}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-800 rounded-xl">
+            <table className="min-w-full divide-y divide-slate-800">
+              <thead className="bg-slate-950">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Jumlah Kwitansi</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total Pembayaran Diterima</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                </tr>
+              </thead>
+              <tbody className="bg-slate-900 divide-y divide-slate-800">
+                {monthlyHistoryRecords.map((rec) => {
+                  const isSelected = expandedHistoryMonthKey === rec.key;
+                  return (
+                    <React.Fragment key={rec.key}>
+                      <tr
+                        onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
+                        className={`transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-emerald-500/10'
+                            : 'hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-emerald-400" />
+                            <span>{rec.label}</span>
+                            {rec.isPastMonth ? (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 border border-slate-700">
+                                Arsip Bulan Lalu
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                Bulan Berjalan
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-200 font-semibold">
+                          {rec.totalReceipts} Kwitansi
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-emerald-400">
+                          {formatRupiah(rec.totalAmount)}
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isSelected && (
+                        <tr>
+                          <td colSpan={4} className="p-4 bg-slate-950 border-t border-emerald-500/30">
+                            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                                <div>
+                                  <h3 className="text-sm font-bold text-white">
+                                    Rincian Sales Receipt — {rec.label}
+                                  </h3>
+                                  <p className="text-xs text-slate-400">
+                                    Total {rec.totalReceipts} transaksi kwitansi • Total Diterima: {formatRupiah(rec.totalAmount)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedHistoryMonthKey(null)}
+                                  className="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                >
+                                  Tutup
+                                </button>
+                              </div>
+
+                              {rec.items.length === 0 ? (
+                                <p className="text-sm text-slate-500 py-4 text-center">
+                                  Tidak ada catatan Sales Receipt pada bulan {rec.label}.
+                                </p>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                    <thead>
+                                      <tr className="text-left text-xs uppercase text-slate-400">
+                                        <th className="py-2 px-3">Tanggal</th>
+                                        <th className="py-2 px-3">No. Receipt</th>
+                                        <th className="py-2 px-3">Customer</th>
+                                        <th className="py-2 px-3">Ref. Invoice</th>
+                                        <th className="py-2 px-3">Metode &amp; Akun</th>
+                                        <th className="py-2 px-3 text-right">Nominal Diterima</th>
+                                        <th className="py-2 px-3 text-center">Aksi</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                      {rec.items.map((item, i) => (
+                                        <tr key={item.id || item.receipt_number || i} className="hover:bg-slate-800/40">
+                                          <td className="py-2 px-3 text-slate-300 whitespace-nowrap">{extractCleanDate(item)}</td>
+                                          <td className="py-2 px-3 font-mono font-bold text-emerald-400 whitespace-nowrap">
+                                            {item.receipt_number}
+                                          </td>
+                                          <td className="py-2 px-3 text-white font-medium">{item.customer_name}</td>
+                                          <td className="py-2 px-3 font-mono text-indigo-400 text-xs">{item.invoice_number}</td>
+                                          <td className="py-2 px-3 text-slate-300 text-xs">
+                                            {item.payment_method} &bull; {item.bank_account}
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-bold text-emerald-400 whitespace-nowrap">
+                                            {formatRupiah(item.amount_received || item.amount)}
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap">
+                                            <div className="inline-flex items-center gap-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => setSelectedReceipt(item)}
+                                                className="text-indigo-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Eye className="h-3.5 w-3.5" /> Detail
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => printReceipt(item)}
+                                                className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Printer className="h-3.5 w-3.5" /> Cetak
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDelete(item)}
+                                                className="text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Trash2 className="h-3.5 w-3.5" /> Hapus
+                                              </button>
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

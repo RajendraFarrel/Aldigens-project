@@ -65,19 +65,7 @@ class MaterialReleaseController extends Controller
                     ]);
 
                     if ($request->status === 'Dikeluarkan') {
-                        $component = $this->resolveProduct($mat);
-                        if (!$component) {
-                            throw ValidationException::withMessages([
-                                'materials' => "Komponen '{$mat['desc']}' tidak ditemukan di master Inventory (Products).",
-                            ]);
-                        }
-                        if (strtoupper($component->item_type ?? '') === 'PRODUK JADI') {
-                            throw ValidationException::withMessages([
-                                'materials' => "{$component->name} bertipe PRODUK JADI, bukan komponen bahan baku.",
-                            ]);
-                        }
-
-                        $stockService->adjust($component, $qty, 'PRODUKSI KELUAR', $context);
+                        $this->deductComponentStock($mat, $qty, $stockService, $context);
                     }
                 }
 
@@ -102,6 +90,109 @@ class MaterialReleaseController extends Controller
         }
     }
 
+    public function update(Request $request, $id, InventoryStockService $stockService)
+    {
+        $request->validate([
+            'status' => 'required|in:Draft,Dikeluarkan',
+        ]);
+
+        try {
+            $mr = MaterialRelease::with('details')->findOrFail($id);
+
+            if ($mr->status === 'Dikeluarkan') {
+                return response()->json([
+                    'message' => 'Dokumen Material Release ini sudah berstatus Dikeluarkan.',
+                ], 422);
+            }
+
+            $updated = DB::transaction(function () use ($request, $mr, $stockService) {
+                $mr->update([
+                    'status' => $request->status,
+                    'pic'    => $request->pic ?? $mr->pic,
+                    'date'   => $request->date ?? $mr->date,
+                ]);
+
+                if ($request->status === 'Dikeluarkan') {
+                    $context = [
+                        'user_id' => $request->user()?->id,
+                        'user_name' => $request->user()?->name,
+                        'reference_type' => 'MATERIAL_RELEASE',
+                        'reference_id' => $mr->id,
+                        'reference_number' => $mr->mr_no,
+                        'group_key' => (string) Str::uuid(),
+                        'notes' => "Pengeluaran bahan baku WO {$mr->ref_wo} (PIC: {$mr->pic})",
+                    ];
+
+                    $incomingMaterials = is_array($request->materials) ? $request->materials : [];
+
+                    foreach ($mr->details as $idx => $detail) {
+                        $matInput = $incomingMaterials[$idx] ?? [];
+                        $matPayload = [
+                            'product_id'  => $matInput['product_id'] ?? null,
+                            'part_number' => $matInput['part_number'] ?? null,
+                            'desc'        => $detail->item_desc,
+                        ];
+                        $qty = (int) ceil((float) $detail->qty);
+                        $this->deductComponentStock($matPayload, $qty, $stockService, $context);
+                    }
+                }
+
+                return $mr->fresh('details');
+            });
+
+            return response()->json([
+                'data' => $updated,
+                'message' => 'Material Release berhasil dikeluarkan & stok komponen terpotong.',
+            ]);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'message' => collect($e->errors())->flatten()->first(),
+                'errors' => $e->errors(),
+            ], 422);
+        } catch (\Exception $e) {
+            return response()->json([
+                'message' => 'Gagal memperbarui Material Release: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function destroy($id)
+    {
+        $mr = MaterialRelease::findOrFail($id);
+
+        if ($mr->status === 'Dikeluarkan') {
+            return response()->json([
+                'message' => "Dokumen Material Release berstatus 'Dikeluarkan' tidak dapat dihapus karena stok komponen sudah dipotong.",
+            ], 422);
+        }
+
+        DB::transaction(function () use ($mr) {
+            $mr->details()->delete();
+            $mr->delete();
+        });
+
+        return response()->json([
+            'message' => 'Draft Material Release berhasil dihapus.',
+        ]);
+    }
+
+    private function deductComponentStock(array $mat, int $qty, InventoryStockService $stockService, array $context): void
+    {
+        $component = $this->resolveProduct($mat);
+        if (!$component) {
+            throw ValidationException::withMessages([
+                'materials' => "Komponen '{$mat['desc']}' tidak ditemukan di master Inventory (Products).",
+            ]);
+        }
+        if (strtoupper($component->item_type ?? '') === 'PRODUK JADI') {
+            throw ValidationException::withMessages([
+                'materials' => "{$component->name} bertipe PRODUK JADI, bukan komponen bahan baku.",
+            ]);
+        }
+
+        $stockService->adjust($component, $qty, 'PRODUKSI KELUAR', $context);
+    }
+
     private function resolveProduct(array $mat): ?Product
     {
         if (!empty($mat['product_id'])) {
@@ -110,7 +201,14 @@ class MaterialReleaseController extends Controller
         }
 
         if (!empty($mat['part_number'])) {
-            $byPart = Product::query()->lockForUpdate()->where('part_number', trim($mat['part_number']))->first();
+            $part = trim($mat['part_number']);
+            $byPart = Product::query()
+                ->lockForUpdate()
+                ->where(function ($q) use ($part) {
+                    $q->where('part_number', $part)
+                      ->orWhere('product_code', $part);
+                })
+                ->first();
             if ($byPart) return $byPart;
         }
 
@@ -121,6 +219,7 @@ class MaterialReleaseController extends Controller
             ->lockForUpdate()
             ->where(function ($q) use ($desc) {
                 $q->where('part_number', $desc)
+                  ->orWhere('product_code', $desc)
                   ->orWhere('name', $desc)
                   ->orWhere('name', 'LIKE', '%' . $desc . '%');
             })

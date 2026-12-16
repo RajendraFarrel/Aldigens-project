@@ -1,7 +1,8 @@
-﻿import { useState, useEffect, useMemo, useCallback } from 'react';
+﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Receipt, Plus, ArrowLeft, Save, Edit3, Trash2, Printer,
   RefreshCw, Search, Eye, Wallet, Calendar, CheckCircle2,
+  List, History, ChevronRight, FileText,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
@@ -13,10 +14,45 @@ import {
   deletePurchasePayment,
 } from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
-import { swalSuccess, swalError } from '../utils/swal';
+import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
 
 const PP_STORAGE_KEY = 'aldigens_purchase_payments';
 const PI_STORAGE_KEY = 'aldigens_purchase_invoices';
+
+const MONTHS_ID = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+];
+
+const isValidDbId = (id) => {
+  const num = Number(id);
+  return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const extractCleanDate = (item) => {
+  const raw = String(item?.date || item?.payment_date || item?.created_at || '');
+  return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
+};
+
+const sortPaymentsLatest = (list = []) =>
+  [...list].sort((a, b) => {
+    const dateA = extractCleanDate(a);
+    const dateB = extractCleanDate(b);
+    if (dateA !== dateB) return dateB.localeCompare(dateA);
+    return Number(b?.id || 0) - Number(a?.id || 0);
+  });
+
+const extractYearMonth = (value) => {
+  const m = String(value || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), key: `${m[1]}-${m[2]}` };
+};
+
+const formatMonthLabel = (ymKey) => {
+  const parsed = extractYearMonth(ymKey);
+  if (!parsed) return ymKey;
+  return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
 
 const PRINT_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
@@ -81,7 +117,7 @@ function buildPaymentVoucherHtml(item, { autoPrint = false, logoUrl = '' } = {})
   </div>
 
   <div class="box">
-    <div class="row"><div class="lbl">Tanggal Pembayaran</div><div class="val">: ${pEsc(item.date)}</div></div>
+    <div class="row"><div class="lbl">Tanggal Pembayaran</div><div class="val">: ${pEsc(extractCleanDate(item))}</div></div>
     <div class="row"><div class="lbl">Dibayarkan Kepada (Supplier)</div><div class="val">: <strong>${pEsc(vName)}</strong></div></div>
     <div class="row"><div class="lbl">Referensi Purchase Invoice</div><div class="val">: ${pEsc(invRef)}</div></div>
     <div class="row"><div class="lbl">Akun Kas / Bank Keluar</div><div class="val">: ${pEsc(pMethod)}</div></div>
@@ -114,8 +150,16 @@ function buildPaymentVoucherHtml(item, { autoPrint = false, logoUrl = '' } = {})
 }
 
 export default function PurchasePayment() {
+  const currentYear = new Date().getFullYear();
+  const currentMonth = new Date().getMonth() + 1;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState('list');
+  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
+  const [monthFilter, setMonthFilter] = useState('ALL');
+  const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
+  const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
   const [editingId, setEditingId] = useState(null);
   const [selectedPayment, setSelectedPayment] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -124,7 +168,7 @@ export default function PurchasePayment() {
   const [payments, setPayments] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
+      return Array.isArray(saved) ? sortPaymentsLatest(saved) : [];
     } catch {
       return [];
     }
@@ -167,8 +211,14 @@ export default function PurchasePayment() {
         const rawInv = invRes.value?.data?.data ?? invRes.value?.data ?? invRes.value ?? [];
         const apiInvList = Array.isArray(rawInv) ? rawInv : [];
         const mergedInvMap = new Map();
-        localInv.forEach((inv) => mergedInvMap.set(inv.invoice_number || inv.supplier_invoice_number || inv.id, inv));
-        apiInvList.forEach((inv) => mergedInvMap.set(inv.invoice_number || inv.supplier_invoice_number || inv.id, inv));
+        (Array.isArray(localInv) ? localInv : []).forEach((inv) => {
+          const key = inv.invoice_number || inv.supplier_invoice_number || inv.id;
+          if (key) mergedInvMap.set(key, inv);
+        });
+        apiInvList.forEach((inv) => {
+          const key = inv.invoice_number || inv.supplier_invoice_number || inv.id;
+          if (key) mergedInvMap.set(key, inv);
+        });
         const mergedInv = Array.from(mergedInvMap.values());
         setAllInvoices(mergedInv);
         localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(mergedInv));
@@ -181,13 +231,19 @@ export default function PurchasePayment() {
         const rawPay = payRes.value?.data?.data ?? payRes.value?.data ?? payRes.value ?? [];
         const apiPayList = Array.isArray(rawPay) ? rawPay : [];
         const mergedPayMap = new Map();
-        localPay.forEach((p) => mergedPayMap.set(p.paymentNo || p.payment_no || p.id, p));
-        apiPayList.forEach((p) => mergedPayMap.set(p.paymentNo || p.payment_no || p.id, p));
-        const mergedPay = Array.from(mergedPayMap.values());
+        (Array.isArray(localPay) ? localPay : []).forEach((p) => {
+          const key = String(p.paymentNo || p.payment_no || p.id || '').trim().toLowerCase();
+          if (key) mergedPayMap.set(key, p);
+        });
+        apiPayList.forEach((p) => {
+          const key = String(p.paymentNo || p.payment_no || p.id || '').trim().toLowerCase();
+          if (key) mergedPayMap.set(key, p);
+        });
+        const mergedPay = sortPaymentsLatest(Array.from(mergedPayMap.values()));
         setPayments(mergedPay);
         localStorage.setItem(PP_STORAGE_KEY, JSON.stringify(mergedPay));
       } else {
-        setPayments(Array.isArray(localPay) ? localPay : []);
+        setPayments(Array.isArray(localPay) ? sortPaymentsLatest(localPay) : []);
       }
     } catch {
       setError('Gagal memuat data dari server.');
@@ -215,8 +271,10 @@ export default function PurchasePayment() {
     return allInvoices
       .map((inv) => {
         const invNo = inv.invoice_number || inv.supplier_invoice_number || '';
+        const altNo = inv.supplier_invoice_number || inv.invoice_number || '';
         const total = Number(inv.grand_total ?? inv.total_amount ?? inv.amount ?? 0);
-        const paid = paidByInvoiceMap[invNo] ?? Number(inv.paid_amount || 0);
+        const mappedPaid = (paidByInvoiceMap[invNo] || 0) + (altNo !== invNo ? (paidByInvoiceMap[altNo] || 0) : 0);
+        const paid = mappedPaid > 0 ? mappedPaid : Number(inv.paid_amount || 0);
         const remaining = Math.max(0, total - paid);
         const supplierName = inv.supplier?.supplier_name || inv.supplier_name || 'Supplier';
         return {
@@ -228,7 +286,10 @@ export default function PurchasePayment() {
           _supplierName: supplierName,
         };
       })
-      .filter((inv) => inv.status !== 'Paid' && inv.status !== 'Lunas' && inv.status !== 'PAID' && inv._remaining > 0);
+      .filter((inv) => {
+        const st = String(inv.status || '').toUpperCase();
+        return st !== 'PAID' && st !== 'LUNAS' && inv._remaining > 0;
+      });
   }, [allInvoices, paidByInvoiceMap]);
 
   const handleSelectInvoice = (invoiceNo) => {
@@ -264,18 +325,79 @@ export default function PurchasePayment() {
     }
   };
 
+  const availableMonthOptions = useMemo(() => {
+    const set = new Set();
+    payments.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) set.add(ym.key);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [payments]);
+
   const filteredPayments = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return payments;
-    return payments.filter(
-      (item) =>
+    return payments.filter((item) => {
+      if (monthFilter !== 'ALL') {
+        const ym = extractYearMonth(extractCleanDate(item));
+        if (ym?.key !== monthFilter) return false;
+      }
+      if (!q) return true;
+      return (
         String(item.paymentNo || item.payment_no || '').toLowerCase().includes(q) ||
         String(item.vendorName || item.vendor_name || '').toLowerCase().includes(q) ||
         String(item.invoice_reference || '').toLowerCase().includes(q)
-    );
-  }, [payments, searchTerm]);
+      );
+    });
+  }, [payments, searchTerm, monthFilter]);
 
   const pagination = usePagination(filteredPayments, 10);
+
+  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
+  const availableYears = useMemo(() => {
+    const years = new Set([currentYear]);
+    payments.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) years.add(ym.year);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [payments, currentYear]);
+
+  const monthlyHistoryRecords = useMemo(() => {
+    const maxMonth = selectedHistoryYear === currentYear ? currentMonth : 12;
+    const grouped = new Map();
+
+    payments.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (!ym || ym.year !== selectedHistoryYear) return;
+      if (!grouped.has(ym.key)) grouped.set(ym.key, []);
+      grouped.get(ym.key).push(item);
+    });
+
+    const records = [];
+    for (let m = maxMonth; m >= 1; m -= 1) {
+      const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
+      const list = grouped.get(key) || [];
+      const totalAmount = list.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      const uniqueVendors = new Set(
+        list
+          .map((p) => String(p.vendorName || p.vendor_name || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+
+      records.push({
+        key,
+        month: m,
+        year: selectedHistoryYear,
+        label: `${MONTHS_ID[m - 1]} ${selectedHistoryYear}`,
+        isPastMonth: selectedHistoryYear < currentYear || m < currentMonth,
+        items: list,
+        totalTx: list.length,
+        vendorCount: uniqueVendors.size,
+        totalAmount,
+      });
+    }
+    return records;
+  }, [payments, selectedHistoryYear, currentYear, currentMonth]);
 
   const handleInputChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
 
@@ -301,13 +423,17 @@ export default function PurchasePayment() {
   const handleOpenEditForm = (item) => {
     setEditingId(item.id);
     setError('');
-    const matchedInv = allInvoices.find((inv) => (inv.invoice_number || inv.supplier_invoice_number) === item.invoice_reference);
+    const matchedInv = allInvoices.find(
+      (inv) =>
+        (inv.invoice_number && inv.invoice_number === item.invoice_reference) ||
+        (inv.supplier_invoice_number && inv.supplier_invoice_number === item.invoice_reference)
+    );
     const total = Number(matchedInv?.grand_total ?? matchedInv?.amount ?? item.amount ?? 0);
     const alreadyPaid = paidByInvoiceMap[item.invoice_reference] || 0;
 
     setFormData({
       paymentNo: item.paymentNo || item.payment_no || '',
-      date: item.date || new Date().toISOString().split('T')[0],
+      date: extractCleanDate(item) || new Date().toISOString().split('T')[0],
       invoice_id: matchedInv?.id || '',
       invoice_reference: item.invoice_reference || '',
       vendorName: item.vendorName || item.vendor_name || '',
@@ -350,32 +476,46 @@ export default function PurchasePayment() {
       notes: formData.notes,
     };
 
-    const localRecord = {
+    let savedRecord = {
       ...payload,
       id: editingId || Date.now(),
     };
 
     try {
       if (editingId) {
-        await updatePurchasePayment(editingId, payload);
+        if (isValidDbId(editingId)) {
+          const res = await updatePurchasePayment(editingId, payload);
+          const updatedApi = res?.data?.data ?? res?.data;
+          if (updatedApi && typeof updatedApi === 'object') {
+            savedRecord = { ...savedRecord, ...updatedApi };
+          }
+        }
       } else {
-        await createPurchasePayment(payload);
+        const res = await createPurchasePayment(payload);
+        const createdApi = res?.data?.data ?? res?.data;
+        if (createdApi && typeof createdApi === 'object') {
+          savedRecord = { ...savedRecord, ...createdApi };
+        }
       }
 
       const existingPay = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
-      const updatedPay = editingId
-        ? existingPay.map((p) => (p.id === editingId ? localRecord : p))
-        : [localRecord, ...existingPay];
+      const updatedPay = sortPaymentsLatest(
+        editingId
+          ? (Array.isArray(existingPay) ? existingPay : []).map((p) => (p.id === editingId ? savedRecord : p))
+          : [savedRecord, ...(Array.isArray(existingPay) ? existingPay : [])]
+      );
       localStorage.setItem(PP_STORAGE_KEY, JSON.stringify(updatedPay));
       setPayments(updatedPay);
 
       if (formData.invoice_id || formData.invoice_reference) {
         const totalPaidAfter = Number(formData.alreadyPaid || 0) + payAmount;
-        const nextStatus = totalPaidAfter >= Number(formData.invoiceTotal || 0) ? 'Lunas' : 'Partial';
+        const nextStatus = totalPaidAfter >= Number(formData.invoiceTotal || 0) ? 'PAID' : 'PARTIAL';
 
         const existingInv = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-        const updatedInv = existingInv.map((inv) =>
-          (inv.id === formData.invoice_id || inv.invoice_number === formData.invoice_reference || inv.supplier_invoice_number === formData.invoice_reference)
+        const updatedInv = (Array.isArray(existingInv) ? existingInv : []).map((inv) =>
+          (inv.id === formData.invoice_id ||
+            inv.invoice_number === formData.invoice_reference ||
+            inv.supplier_invoice_number === formData.invoice_reference)
             ? { ...inv, status: nextStatus, paid_amount: totalPaidAfter }
             : inv
         );
@@ -400,16 +540,49 @@ export default function PurchasePayment() {
   };
 
   const handleDelete = async (id) => {
-    if (!window.confirm('Hapus Bukti Pembayaran ini?')) return;
+    const target = payments.find((p) => p.id === id);
+    const ok = await swalConfirm({
+      title: 'Hapus Bukti Pembayaran?',
+      text: `Bukti pembayaran ${target?.paymentNo || target?.payment_no || ''} akan dihapus.`,
+      confirmText: 'Ya, Hapus',
+      cancelText: 'Batal',
+      icon: 'warning',
+    });
+    if (!ok) return;
+
     try {
-      await deletePurchasePayment(id);
+      if (isValidDbId(id)) {
+        await deletePurchasePayment(id);
+      }
     } catch {
       // lanjut hapus lokal
     }
+
     const existingPay = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
-    const updatedPay = existingPay.filter((p) => p.id !== id);
+    const updatedPay = (Array.isArray(existingPay) ? existingPay : []).filter((p) => p.id !== id);
     localStorage.setItem(PP_STORAGE_KEY, JSON.stringify(updatedPay));
     setPayments(updatedPay);
+
+    if (target?.invoice_reference) {
+      const remainingPaidForInv = updatedPay
+        .filter((p) => p.invoice_reference === target.invoice_reference)
+        .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+      const existingInv = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
+      const updatedInv = (Array.isArray(existingInv) ? existingInv : []).map((inv) => {
+        if (
+          inv.invoice_number === target.invoice_reference ||
+          inv.supplier_invoice_number === target.invoice_reference
+        ) {
+          const grand = Number(inv.grand_total ?? inv.total_amount ?? inv.amount ?? 0);
+          const nextStatus = remainingPaidForInv <= 0 ? 'UNPAID' : remainingPaidForInv >= grand ? 'PAID' : 'PARTIAL';
+          return { ...inv, status: nextStatus, paid_amount: remainingPaidForInv };
+        }
+        return inv;
+      });
+      localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedInv));
+      setAllInvoices(updatedInv);
+    }
 
     swalSuccess('Terhapus', 'Data pembayaran pembelian berhasil dihapus.');
     if (selectedPayment?.id === id) setSelectedPayment(null);
@@ -511,6 +684,62 @@ export default function PurchasePayment() {
                 />
               </div>
             </div>
+          </div>
+
+          {/* Switcher Tab Daftar & History Per Bulan */}
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-900 p-4 rounded-2xl border border-slate-800">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('list')}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'list'
+                    ? 'bg-rose-500 text-white shadow'
+                    : 'bg-slate-950 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <List className="h-4 w-4" />
+                <span>Daftar Purchase Payment</span>
+                <span className="px-2 py-0.5 text-xs rounded-full bg-black/20">{payments.length}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('history');
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'bg-slate-950 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <History className="h-4 w-4" />
+                <span>History Per Bulan</span>
+              </button>
+            </div>
+
+            {activeTab === 'list' && (
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-slate-400" />
+                <select
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    pagination.setCurrentPage(1);
+                  }}
+                  className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-rose-500"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  {availableMonthOptions.map((ymKey) => (
+                    <option key={ymKey} value={ymKey}>
+                      {formatMonthLabel(ymKey)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -696,7 +925,7 @@ export default function PurchasePayment() {
                   Payment: {selectedPayment.paymentNo || selectedPayment.payment_no}
                 </h2>
                 <p className="text-sm text-slate-400 flex items-center gap-1.5 mt-1">
-                  <Calendar className="w-4 h-4" /> {selectedPayment.date}
+                  <Calendar className="w-4 h-4" /> {extractCleanDate(selectedPayment)}
                 </p>
               </div>
             </div>
@@ -760,7 +989,7 @@ export default function PurchasePayment() {
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'list' ? (
         <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
@@ -797,7 +1026,7 @@ export default function PurchasePayment() {
                       <td className="p-5 font-mono font-bold text-rose-400">
                         {item.paymentNo || item.payment_no}
                       </td>
-                      <td className="p-5 text-slate-300">{item.date}</td>
+                      <td className="p-5 text-slate-300">{extractCleanDate(item)}</td>
                       <td className="p-5 font-semibold text-white">
                         {item.vendorName || item.vendor_name}
                       </td>
@@ -855,6 +1084,192 @@ export default function PurchasePayment() {
             onPageChange={pagination.setCurrentPage}
             onPageSizeChange={pagination.setPageSize}
           />
+        </div>
+      ) : (
+        /* TAB 2: HISTORY PER BULAN (INLINE ACCORDION LANGSUNG DI BAWAH BARIS BULAN) */
+        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                Catatan History Purchase Payment Per Bulan
+              </h2>
+              <p className="text-xs text-slate-400">
+                Rekap pembayaran ke supplier otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+              <select
+                value={selectedHistoryYear}
+                onChange={(e) => {
+                  setSelectedHistoryYear(Number(e.target.value));
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-white rounded-xl text-sm font-semibold"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>{yr}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-800 rounded-xl">
+            <table className="min-w-full divide-y divide-slate-800">
+              <thead className="bg-slate-950">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Total Transaksi</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Supplier Dibayar</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total Pengeluaran</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                </tr>
+              </thead>
+              <tbody className="bg-slate-900 divide-y divide-slate-800">
+                {monthlyHistoryRecords.map((rec) => {
+                  const isSelected = expandedHistoryMonthKey === rec.key;
+                  return (
+                    <React.Fragment key={rec.key}>
+                      <tr
+                        onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
+                        className={`transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-950/50'
+                            : 'hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-rose-400" />
+                            <span>{rec.label}</span>
+                            {rec.isPastMonth ? (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300">
+                                Arsip Bulan Lalu
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                                Bulan Berjalan
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-200">
+                          {rec.totalTx} Bukti Bayar
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-sky-400 font-semibold">
+                          {rec.vendorCount} Supplier
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-rose-400">
+                          {formatRupiah(rec.totalAmount)}
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isSelected && (
+                        <tr>
+                          <td colSpan={5} className="p-4 bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                                <div>
+                                  <h3 className="text-sm font-bold text-white">
+                                    Rincian Pembayaran Pembelian — {rec.label}
+                                  </h3>
+                                  <p className="text-xs text-slate-400">
+                                    Total {rec.totalTx} transaksi • Total Kas/Bank Keluar: {formatRupiah(rec.totalAmount)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedHistoryMonthKey(null)}
+                                  className="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                >
+                                  Tutup
+                                </button>
+                              </div>
+
+                              {rec.items.length === 0 ? (
+                                <p className="text-sm text-slate-400 py-4 text-center">
+                                  Tidak ada catatan pembayaran supplier pada bulan {rec.label}.
+                                </p>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                    <thead>
+                                      <tr className="text-left text-xs uppercase text-slate-400">
+                                        <th className="py-2 px-3">Tanggal</th>
+                                        <th className="py-2 px-3">No. Payment</th>
+                                        <th className="py-2 px-3">Supplier</th>
+                                        <th className="py-2 px-3">Ref. Invoice</th>
+                                        <th className="py-2 px-3">Akun Keluar</th>
+                                        <th className="py-2 px-3 text-right">Nominal Dibayar</th>
+                                        <th className="py-2 px-3 text-center">Aksi</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                      {rec.items.map((pay, i) => (
+                                        <tr key={pay.id || i} className="hover:bg-slate-800/40">
+                                          <td className="py-2 px-3 text-slate-400 whitespace-nowrap">{extractCleanDate(pay)}</td>
+                                          <td className="py-2 px-3 font-mono font-bold text-rose-400 whitespace-nowrap">
+                                            {pay.paymentNo || pay.payment_no}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-200">
+                                            {pay.vendorName || pay.vendor_name}
+                                          </td>
+                                          <td className="py-2 px-3 font-mono text-indigo-400 text-xs">
+                                            {pay.invoice_reference || '-'}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-400 text-xs">
+                                            {pay.paymentMethod || pay.payment_method}
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-semibold text-rose-400 whitespace-nowrap">
+                                            {formatRupiah(pay.amount)}
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => setSelectedPayment(pay)}
+                                              className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              <Eye className="h-3.5 w-3.5" /> Detail
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handlePrint(pay)}
+                                              className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              <Printer className="h-3.5 w-3.5" /> Cetak
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

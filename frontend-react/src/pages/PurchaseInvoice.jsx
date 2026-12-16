@@ -1,13 +1,118 @@
-﻿import { useEffect, useState } from 'react';
+﻿import React, { useEffect, useMemo, useState } from 'react';
 import api from '../services/api';
 import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
-import { PlusCircle, X, Trash2, Plus, Printer } from 'lucide-react';
+import {
+    PlusCircle, X, Trash2, Plus, Printer,
+    List, History, Calendar, ChevronRight, FileText
+} from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
 
 const PI_STORAGE_KEY = 'aldigens_purchase_invoices';
 const SUPPLIER_STORAGE_KEY = 'aldigens_suppliers';
+
+const MONTHS_ID = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+const isValidDbId = (id) => {
+    const num = Number(id);
+    return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const extractCleanDate = (inv) => {
+    const raw = String(inv?.invoice_date || inv?.date || inv?.created_at || '');
+    return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
+};
+
+const extractYearMonth = (value) => {
+    const m = String(value || '').match(/^(\d{4})-(\d{2})/);
+    if (!m) return null;
+    return { year: Number(m[1]), month: Number(m[2]), key: `${m[1]}-${m[2]}` };
+};
+
+const formatMonthLabel = (ymKey) => {
+    const parsed = extractYearMonth(ymKey);
+    if (!parsed) return ymKey;
+    return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
+
+const isInvoicePaid = (inv) => {
+    const st = String(inv?.status || '').toUpperCase();
+    return st === 'LUNAS' || st === 'PAID';
+};
+
+const extractPoKey = (inv) => {
+    const raw = String(inv?.po_reference || inv?.notes || '')
+        .replace(/^\s*Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*/i, '')
+        .trim()
+        .toLowerCase();
+    return raw && raw !== '-' ? raw : '';
+};
+
+const buildInvoiceDedupeKey = (inv) => {
+    const invNo = String(inv?.supplier_invoice_number || inv?.invoice_number || '').trim().toLowerCase();
+    if (invNo && !/^f-\d+\/inv$/i.test(invNo)) {
+        return `no:${invNo}`;
+    }
+    const poKey = extractPoKey(inv);
+    const dateKey = extractCleanDate(inv);
+    const totalKey = Number(inv?.grand_total || 0);
+    if (poKey && totalKey > 0) {
+        return `po:${poKey}|date:${dateKey}|total:${totalKey}`;
+    }
+    return `id:${inv?.id ?? ''}|no:${invNo}`;
+};
+
+const mergeAndSortInvoices = (apiList = [], localList = []) => {
+    const map = new Map();
+    const localPaidMap = new Map();
+
+    localList.forEach((inv) => {
+        if (isInvoicePaid(inv)) {
+            localPaidMap.set(buildInvoiceDedupeKey(inv), inv.status);
+        }
+    });
+
+    // Prioritaskan data dari API lebih dulu agar nomor/status resmi dari backend dipakai
+    apiList.forEach((inv) => {
+        const key = buildInvoiceDedupeKey(inv);
+        if (!map.has(key)) {
+            const preservedPaidStatus = !isInvoicePaid(inv) && localPaidMap.has(key) ? localPaidMap.get(key) : inv.status;
+            map.set(key, { ...inv, status: preservedPaidStatus });
+        }
+    });
+
+    localList.forEach((inv) => {
+        const key = buildInvoiceDedupeKey(inv);
+        const poKey = extractPoKey(inv);
+        const dateKey = extractCleanDate(inv);
+        const totalKey = Number(inv?.grand_total || 0);
+
+        const alreadyExistsByContent =
+            poKey &&
+            totalKey > 0 &&
+            Array.from(map.values()).some(
+                (existing) =>
+                    extractPoKey(existing) === poKey &&
+                    extractCleanDate(existing) === dateKey &&
+                    Number(existing?.grand_total || 0) === totalKey
+            );
+
+        if (!map.has(key) && !alreadyExistsByContent) {
+            map.set(key, inv);
+        }
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+        const dateA = new Date(extractCleanDate(a) || 0).getTime();
+        const dateB = new Date(extractCleanDate(b) || 0).getTime();
+        if (dateB !== dateA) return dateB - dateA;
+        return Number(b?.id || 0) - Number(a?.id || 0);
+    });
+};
 
 const normName = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const findSupplierByName = (list, name) => {
@@ -122,14 +227,23 @@ const normalizeInvoiceForPrint = (inv = {}) => {
     const items = rawItems.map((it) => {
         const qty = Number(it.qty ?? it.quantity ?? 0);
         const price = Number(it.unit_price ?? it.price ?? 0);
-        const disc = Number(it.discount ?? it.discount_percent ?? it.disc_percent ?? 0);
+        const gross = qty * price;
+        const storedAmount = it.amount != null ? Number(it.amount) : null;
+        let disc = Number(it.discount ?? it.discount_percent ?? it.disc_percent ?? 0);
+
+        if (disc === 0 && storedAmount != null && gross > 0 && storedAmount < gross) {
+            disc = Math.round((1 - storedAmount / gross) * 10000) / 100;
+        }
+
+        const total = storedAmount != null ? storedAmount : Number(gross * (1 - disc / 100));
+
         return {
             code: it.part_number || it.code || '',
             name: it.description || it.name || '',
             qty,
             price,
             disc,
-            total: Number(qty * price * (1 - disc / 100)),
+            total,
         };
     });
 
@@ -161,50 +275,77 @@ const normalizeInvoiceForPrint = (inv = {}) => {
 };
 
 const PRINT_INVOICE_STYLE = `
-    @page { size: A4 portrait; margin: 0; }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; }
-    body { font-family: Arial, Helvetica, sans-serif; font-size: 10px; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .page { padding: 10mm 14mm; }
-    .script { font-family: 'Comic Sans MS', 'Comic Sans', 'Comic Neue', cursive; }
+    @media screen {
+        #aldigens-print-root { display: none !important; }
+    }
+    @media print {
+        @page { size: A4 portrait; margin: 0; }
+        body > *:not(#aldigens-print-root) { display: none !important; }
+        html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #fff !important;
+            visibility: visible !important;
+            height: auto !important;
+            overflow: visible !important;
+        }
+        #aldigens-print-root,
+        #aldigens-print-root * {
+            visibility: visible !important;
+            opacity: 1 !important;
+        }
+        #aldigens-print-root {
+            display: block !important;
+            position: static !important;
+            width: 100% !important;
+            font-family: Arial, Helvetica, sans-serif;
+            font-size: 10px;
+            color: #000;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+        #aldigens-print-root * { box-sizing: border-box; }
+        #aldigens-print-root .page { padding: 10mm 14mm; }
+        #aldigens-print-root .script { font-family: 'Comic Sans MS', 'Comic Sans', 'Comic Neue', cursive; }
 
-    .head { display: flex; justify-content: space-between; align-items: flex-start; }
-    .logo { width: 62mm; height: auto; display: block; margin-bottom: 2mm; filter: brightness(1.06); }
-    .co-name { font-weight: 700; }
-    .co-addr { line-height: 1.35; }
-    .head-right { text-align: right; padding-top: 9mm; }
-    .doc-title { font-size: 17px; font-weight: 700; text-decoration: underline; letter-spacing: .4px; }
-    .doc-no { font-size: 12px; font-weight: 700; margin-top: 2px; }
+        #aldigens-print-root .head { display: flex; justify-content: space-between; align-items: flex-start; }
+        #aldigens-print-root .logo { width: 62mm; height: auto; display: block; margin-bottom: 2mm; filter: brightness(1.06); }
+        #aldigens-print-root .co-name { font-weight: 700; }
+        #aldigens-print-root .co-addr { line-height: 1.35; }
+        #aldigens-print-root .head-right { text-align: right; padding-top: 9mm; }
+        #aldigens-print-root .doc-title { font-size: 17px; font-weight: 700; text-decoration: underline; letter-spacing: .4px; }
+        #aldigens-print-root .doc-no { font-size: 12px; font-weight: 700; margin-top: 2px; }
 
-    .party { display: flex; justify-content: space-between; margin-top: 10mm; }
-    .party-left { flex: 0 0 56%; line-height: 1.4; }
-    .party-left .name { font-weight: 700; margin: 3px 0 7px; }
-    .meta { text-align: right; line-height: 2; }
+        #aldigens-print-root .party { display: flex; justify-content: space-between; margin-top: 10mm; }
+        #aldigens-print-root .party-left { flex: 0 0 56%; line-height: 1.4; }
+        #aldigens-print-root .party-left .name { font-weight: 700; margin: 3px 0 7px; }
+        #aldigens-print-root .meta { text-align: right; line-height: 2; }
 
-    .items { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 2mm; }
-    .items th { border: 1px solid #000; padding: 4px; font-weight: 700; text-align: center; background: #ececec; }
-    .items td { border-left: 1px solid #000; border-right: 1px solid #000; padding: 1px 5px; vertical-align: top; word-wrap: break-word; }
-    .items tr.fill td { border-bottom: 1px solid #000; }
-    .items .r { text-align: right; }
-    .items .c { text-align: center; }
+        #aldigens-print-root .items { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 2mm; }
+        #aldigens-print-root .items th { border: 1px solid #000; padding: 4px; font-weight: 700; text-align: center; background: #ececec; }
+        #aldigens-print-root .items td { border-left: 1px solid #000; border-right: 1px solid #000; padding: 1px 5px; vertical-align: top; word-wrap: break-word; }
+        #aldigens-print-root .items tr.fill td { border-bottom: 1px solid #000; }
+        #aldigens-print-root .items .r { text-align: right; }
+        #aldigens-print-root .items .c { text-align: center; }
 
-    .totals { width: 100%; border-collapse: collapse; table-layout: fixed; }
-    .totals td { border: 1px solid #000; padding: 3px 8px; height: 6.2mm; }
-    .totals tr.last td { height: 9mm; }
-    .totals .l { width: 20.5%; text-align: right; }
-    .totals .v { width: 21%; text-align: right; }
-    .totals .words { width: 58.5%; vertical-align: middle; }
-    .totals .strong { font-weight: 700; }
+        #aldigens-print-root .totals { width: 100%; border-collapse: collapse; table-layout: fixed; }
+        #aldigens-print-root .totals td { border: 1px solid #000; padding: 3px 8px; height: 6.2mm; }
+        #aldigens-print-root .totals tr.last td { height: 9mm; }
+        #aldigens-print-root .totals .l { width: 20.5%; text-align: right; }
+        #aldigens-print-root .totals .v { width: 21%; text-align: right; }
+        #aldigens-print-root .totals .words { width: 58.5%; vertical-align: middle; }
+        #aldigens-print-root .totals .strong { font-weight: 700; }
 
-    .pay { margin-top: 3mm; line-height: 1.7; page-break-inside: avoid; }
-    .pay table { border-collapse: collapse; }
-    .pay td { padding: 2px 6px 2px 0; }
-    .sign { margin-top: 10mm; page-break-inside: avoid; }
-    .sign .space { height: 22mm; }
-    .sign .line { border-top: 1px dashed #000; width: 52mm; margin: 2px 0; }
+        #aldigens-print-root .pay { margin-top: 3mm; line-height: 1.7; page-break-inside: avoid; }
+        #aldigens-print-root .pay table { border-collapse: collapse; }
+        #aldigens-print-root .pay td { padding: 2px 6px 2px 0; }
+        #aldigens-print-root .sign { margin-top: 10mm; page-break-inside: avoid; }
+        #aldigens-print-root .sign .space { height: 22mm; }
+        #aldigens-print-root .sign .line { border-top: 1px dashed #000; width: 52mm; margin: 2px 0; }
+    }
 `;
 
-function buildInvoiceHtml(rawInvoice, { autoPrint = false, logoUrl = '' } = {}) {
+function buildInvoiceHtml(rawInvoice, { logoUrl = '' } = {}) {
     const d = normalizeInvoiceForPrint(rawInvoice);
 
     const rows = d.items
@@ -239,16 +380,8 @@ function buildInvoiceHtml(rawInvoice, { autoPrint = false, logoUrl = '' } = {}) 
             </div>`
         : '';
 
-    return `<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8" />
-    <title>${pEsc(PRINT_DOC_TITLE)} ${pEsc(d.number)}</title>
-    <style>${PRINT_INVOICE_STYLE}</style>
-</head>
-<body>
+    return `
 <div class="page">
-
     <div class="head">
         <div class="head-left">
             ${logoTag}
@@ -304,35 +437,99 @@ function buildInvoiceHtml(rawInvoice, { autoPrint = false, logoUrl = '' } = {}) 
         <div class="line"></div>
         <div>${pEsc(PRINT_SIGNER.title)}</div>
     </div>
+</div>`;
+}
 
-</div>
-${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(function () { window.print(); }, 500); };</script>' : ''}
-</body>
-</html>`;
+function cleanupBlockingOverlays() {
+    document.querySelectorAll('.swal2-container').forEach((el) => el.remove());
+    document.body.classList.remove('swal2-shown', 'swal2-height-auto', 'swal2-no-backdrop');
+    document.body.style.overflow = '';
+    document.body.style.paddingRight = '';
 }
 
 function printInvoiceDocument(invoice, logoUrl) {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-        alert('Pop-up diblokir browser. Izinkan pop-up untuk mencetak invoice.');
-        return;
+    cleanupBlockingOverlays();
+
+    let printRoot = document.getElementById('aldigens-print-root');
+    if (!printRoot) {
+        printRoot = document.createElement('div');
+        printRoot.id = 'aldigens-print-root';
+        printRoot.setAttribute('data-gramm', 'false');
+        printRoot.setAttribute('data-gramm_editor', 'false');
+        document.body.appendChild(printRoot);
     }
-    printWindow.document.write(buildInvoiceHtml(invoice, { autoPrint: true, logoUrl }));
-    printWindow.document.close();
+
+    printRoot.innerHTML = buildInvoiceHtml(invoice, { logoUrl });
+
+    const disabledRules = [];
+    const disablePrintRules = (rules) => {
+        for (const rule of Array.from(rules || [])) {
+            if (rule.type === CSSRule.MEDIA_RULE && rule.conditionText?.includes('print')) {
+                disabledRules.push({ rule, media: rule.media.mediaText });
+                rule.media.mediaText = 'not all';
+            } else if (rule.cssRules) {
+                disablePrintRules(rule.cssRules);
+            }
+        }
+    };
+
+    for (const sheet of Array.from(document.styleSheets)) {
+        if (sheet.ownerNode?.id === 'aldigens-print-style') continue;
+        try {
+            disablePrintRules(sheet.cssRules);
+        } catch {
+            // abaikan stylesheet cross-origin
+        }
+    }
+
+    let styleEl = document.getElementById('aldigens-print-style');
+    if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = 'aldigens-print-style';
+        document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = PRINT_INVOICE_STYLE;
+
+    const restore = () => {
+        disabledRules.forEach(({ rule, media }) => {
+            rule.media.mediaText = media;
+        });
+        window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+
+    let printed = false;
+    const triggerPrint = () => {
+        if (printed) return;
+        printed = true;
+        window.print();
+    };
+
+    const img = printRoot.querySelector('img.logo');
+    if (img && !img.complete) {
+        img.onload = triggerPrint;
+        img.onerror = triggerPrint;
+        setTimeout(triggerPrint, 300);
+    } else {
+        requestAnimationFrame(triggerPrint);
+    }
 }
 
 export default function PurchaseInvoice() {
+    const currentYear = new Date().getFullYear();
+    const currentMonth = new Date().getMonth() + 1;
+
     const [invoices, setInvoices] = useState(() => {
         try {
             const saved = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            return Array.isArray(saved) ? saved : [];
+            return Array.isArray(saved) ? mergeAndSortInvoices([], saved) : [];
         } catch {
             return [];
         }
     });
     const [purchaseOrders, setPurchaseOrders] = useState(() => {
         try {
-            const saved = JSON.parse(localStorage.getItem('aldigens_purchase_orders') || '[]');
+            const saved = JSON.parse(localStorage.getItem('aldigens_purchase_orders_v2') || localStorage.getItem('aldigens_purchase_orders') || '[]');
             return Array.isArray(saved) ? saved : [];
         } catch {
             return [];
@@ -348,12 +545,80 @@ export default function PurchaseInvoice() {
     });
     const [loading, setLoading] = useState(false);
 
-    const pagination = usePagination(invoices, 10);
+    // Tab aktif & filter bulan
+    const [activeTab, setActiveTab] = useState('list');
+    const [monthFilter, setMonthFilter] = useState('ALL');
+    const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
+    const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
+    const availableMonthOptions = useMemo(() => {
+        const set = new Set();
+        invoices.forEach((inv) => {
+            const ym = extractYearMonth(extractCleanDate(inv));
+            if (ym) set.add(ym.key);
+        });
+        return Array.from(set).sort((a, b) => b.localeCompare(a));
+    }, [invoices]);
+
+    const filteredInvoices = useMemo(() => {
+        if (monthFilter === 'ALL') return invoices;
+        return invoices.filter((inv) => {
+            const ym = extractYearMonth(extractCleanDate(inv));
+            return ym?.key === monthFilter;
+        });
+    }, [invoices, monthFilter]);
+
+    const pagination = usePagination(filteredInvoices, 10);
+
+    // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
+    const availableYears = useMemo(() => {
+        const years = new Set([currentYear]);
+        invoices.forEach((inv) => {
+            const ym = extractYearMonth(extractCleanDate(inv));
+            if (ym) years.add(ym.year);
+        });
+        return Array.from(years).sort((a, b) => b - a);
+    }, [invoices, currentYear]);
+
+    const monthlyHistoryRecords = useMemo(() => {
+        const maxMonth = selectedHistoryYear === currentYear ? currentMonth : 12;
+        const grouped = new Map();
+
+        invoices.forEach((inv) => {
+            const ym = extractYearMonth(extractCleanDate(inv));
+            if (!ym || ym.year !== selectedHistoryYear) return;
+            if (!grouped.has(ym.key)) grouped.set(ym.key, []);
+            grouped.get(ym.key).push(inv);
+        });
+
+        const records = [];
+        for (let m = maxMonth; m >= 1; m -= 1) {
+            const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
+            const list = grouped.get(key) || [];
+            const paidCount = list.filter((inv) => isInvoicePaid(inv)).length;
+            const totalAmount = list.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
+
+            records.push({
+                key,
+                month: m,
+                year: selectedHistoryYear,
+                label: `${MONTHS_ID[m - 1]} ${selectedHistoryYear}`,
+                isPastMonth: selectedHistoryYear < currentYear || m < currentMonth,
+                items: list,
+                totalInv: list.length,
+                paidCount,
+                unpaidCount: list.length - paidCount,
+                totalAmount,
+            });
+        }
+        return records;
+    }, [invoices, selectedHistoryYear, currentYear, currentMonth]);
 
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [formData, setFormData] = useState(emptyForm);
 
     useEffect(() => {
+        cleanupBlockingOverlays();
         fetchInvoices();
         fetchPurchaseOrders();
         fetchSuppliers();
@@ -365,20 +630,18 @@ export default function PurchaseInvoice() {
             const response = await api.get('/purchase-invoices').catch(() => null);
             const apiData = response?.data?.data || response?.data;
             const localData = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
+            const safeLocal = Array.isArray(localData) ? localData : [];
 
-            if (Array.isArray(apiData) && apiData.length > 0) {
-                const mergedMap = new Map();
-                localData.forEach((inv) => mergedMap.set(inv.invoice_number || inv.supplier_invoice_number || inv.id, inv));
-                apiData.forEach((inv) => mergedMap.set(inv.invoice_number || inv.supplier_invoice_number || inv.id, inv));
-                const merged = Array.from(mergedMap.values());
+            if (Array.isArray(apiData)) {
+                const merged = mergeAndSortInvoices(apiData, safeLocal);
                 setInvoices(merged);
                 localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(merged));
             } else {
-                setInvoices(Array.isArray(localData) ? localData : []);
+                setInvoices(mergeAndSortInvoices([], safeLocal));
             }
         } catch {
             const localData = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            setInvoices(Array.isArray(localData) ? localData : []);
+            setInvoices(mergeAndSortInvoices([], Array.isArray(localData) ? localData : []));
         } finally {
             setLoading(false);
         }
@@ -394,7 +657,7 @@ export default function PurchaseInvoice() {
             }
         } catch { /* abaikan */ }
 
-        const possibleKeys = ['aldigens_purchase_orders', 'purchase_orders', 'po_list'];
+        const possibleKeys = ['aldigens_purchase_orders_v2', 'aldigens_purchase_orders', 'purchase_orders', 'po_list'];
         possibleKeys.forEach(key => {
             const stored = localStorage.getItem(key);
             if (stored) {
@@ -567,7 +830,7 @@ export default function PurchaseInvoice() {
                 }))
             };
 
-            const localInvoiceRecord = {
+            const fallbackRecord = {
                 ...payload,
                 id: Date.now(),
                 invoice_number: formData.invoice_number,
@@ -580,24 +843,57 @@ export default function PurchaseInvoice() {
                 status: 'UNPAID',
             };
 
-            const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            const updatedLocal = [localInvoiceRecord, ...existingLocal];
-            localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedLocal));
-            setInvoices(updatedLocal);
+            let recordToSave = fallbackRecord;
+            let savedToApi = false;
 
             try {
-                await api.post('/purchase-invoices', payload);
-                swalSuccess('Berhasil', 'Purchase Invoice berhasil disimpan!');
-            } catch {
-                swalSuccess('Berhasil', 'Purchase Invoice berhasil disimpan ke penyimpanan lokal!');
+                const apiRes = await api.post('/purchase-invoices', payload);
+                const createdApi = apiRes?.data?.data || apiRes?.data;
+                if (createdApi && typeof createdApi === 'object' && !Array.isArray(createdApi)) {
+                    recordToSave = {
+                        ...fallbackRecord,
+                        ...createdApi,
+                        supplier: createdApi.supplier || fallbackRecord.supplier,
+                        supplier_name: createdApi.supplier?.supplier_name || createdApi.supplier_name || fallbackRecord.supplier_name,
+                        grand_total: createdApi.grand_total ?? fallbackRecord.grand_total,
+                    };
+                }
+                savedToApi = true;
+            } catch (apiErr) {
+                // Jika server merespons dengan error validasi/bisnis (4xx/5xx), lempar ke catch utama agar user tahu
+                if (apiErr?.response) {
+                    throw apiErr;
+                }
+                savedToApi = false;
             }
+
+            const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
+            const updatedList = mergeAndSortInvoices(
+                [recordToSave],
+                Array.isArray(existingLocal) ? existingLocal : []
+            );
+
+            localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedList));
+            setInvoices(updatedList);
+            pagination.setCurrentPage(1);
 
             setIsModalOpen(false);
             resetForm();
-            fetchInvoices();
+
+            if (savedToApi) {
+                swalSuccess('Berhasil', 'Purchase Invoice berhasil disimpan!');
+            } else {
+                swalSuccess('Berhasil', 'Purchase Invoice berhasil disimpan ke penyimpanan lokal!');
+            }
+
+            await fetchInvoices();
         } catch (error) {
             console.error(error);
-            swalError('Gagal Menyimpan', error.response?.data?.message || 'Periksa kembali inputan Anda.');
+            const validationErrors = error?.response?.data?.errors;
+            const detailMsg = validationErrors
+                ? Object.values(validationErrors).flat().join(', ')
+                : (error?.response?.data?.message || 'Periksa kembali inputan Anda.');
+            swalError('Gagal Menyimpan', detailMsg);
         }
     };
 
@@ -609,108 +905,432 @@ export default function PurchaseInvoice() {
             cancelText: 'Batal',
             icon: 'question',
         });
+        cleanupBlockingOverlays();
         if (!ok) return;
 
-        const updated = invoices.map(inv => inv.id === id ? { ...inv, status: 'Lunas' } : inv);
+        let newStatus = 'Lunas';
+
+        if (isValidDbId(id)) {
+            try {
+                const res = await api.put(`/purchase-invoices/${id}`, { status: 'PAID' });
+                if (res?.data?.data?.status) {
+                    newStatus = res.data.data.status;
+                }
+            } catch {
+                // Tetap simpan status Lunas di penyimpanan lokal jika offline
+            }
+        }
+
+        const updated = invoices.map(inv => inv.id === id ? { ...inv, status: newStatus } : inv);
         setInvoices(updated);
         localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updated));
         swalSuccess('Berhasil', 'Status invoice diperbarui menjadi Lunas.');
     };
 
-    const handlePrintInvoice = async (inv) => {
-        let detail = inv;
+    const handleDeleteInvoice = async (inv) => {
+        const ok = await swalConfirm({
+            title: 'Hapus Invoice?',
+            text: `Tagihan ${inv.invoice_number || inv.supplier_invoice_number} akan dihapus.`,
+            confirmText: 'Ya, Hapus',
+            cancelText: 'Batal',
+            icon: 'warning',
+        });
+        cleanupBlockingOverlays();
+        if (!ok) return;
+
         try {
-            const res = await api.get(`/purchase-invoices/${inv.id}`).catch(() => null);
-            const data = res?.data?.data ?? res?.data;
-            if (data && typeof data === 'object' && !Array.isArray(data)) {
-                detail = { ...inv, ...data };
+            if (isValidDbId(inv.id)) {
+                await api.delete(`/purchase-invoices/${inv.id}`);
             }
-        } catch {
-            // pakai data lokal
+
+            const updated = invoices.filter((item) => item.id !== inv.id);
+            setInvoices(updated);
+            localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updated));
+            swalSuccess('Terhapus', 'Purchase Invoice berhasil dihapus.');
+        } catch (error) {
+            swalError('Gagal Menghapus', error?.response?.data?.message || 'Invoice tidak dapat dihapus.');
         }
+    };
+
+    const handlePrintInvoice = (inv) => {
         const logoUrl = new URL(logoAldigens, window.location.href).href;
-        printInvoiceDocument(detail, logoUrl);
+        printInvoiceDocument(inv, logoUrl);
     };
 
     if (loading) return <div className="p-6 text-slate-600 dark:text-slate-300">Memuat data Purchase Invoice...</div>;
 
     return (
-        <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-4">
-                <h2 className="text-xl font-bold text-slate-900 dark:text-white">Purchase Invoice</h2>
-                <button
-                    onClick={() => setIsModalOpen(true)}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
-                >
-                    <PlusCircle className="h-4 w-4"/>
-                    <span>Buat Invoice Baru</span>
-                </button>
+        <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
+            {/* Header & Switcher Tab */}
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setActiveTab('list')}
+                        className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                            activeTab === 'list'
+                                ? 'bg-blue-600 text-white shadow'
+                                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                    >
+                        <List className="h-4 w-4" />
+                        <span>Daftar Purchase Invoice</span>
+                        <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+                            {invoices.length}
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setActiveTab('history');
+                            setExpandedHistoryMonthKey(null);
+                        }}
+                        className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                            activeTab === 'history'
+                                ? 'bg-indigo-600 text-white shadow'
+                                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                    >
+                        <History className="h-4 w-4" />
+                        <span>History Per Bulan</span>
+                    </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+                    {activeTab === 'list' && (
+                        <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-slate-400" />
+                            <select
+                                value={monthFilter}
+                                onChange={(e) => {
+                                    setMonthFilter(e.target.value);
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm"
+                            >
+                                <option value="ALL">Semua Bulan</option>
+                                {availableMonthOptions.map((ymKey) => (
+                                    <option key={ymKey} value={ymKey}>
+                                        {formatMonthLabel(ymKey)}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={() => setIsModalOpen(true)}
+                        className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+                    >
+                        <PlusCircle className="h-4 w-4"/>
+                        <span>Buat Invoice Baru</span>
+                    </button>
+                </div>
             </div>
 
-            <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
-                    <thead className="bg-gray-50 dark:bg-slate-900">
-                        <tr>
-                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">No. Invoice / Supplier</th>
-                            <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ref. PO</th>
-                            <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Total Tagihan</th>
-                            <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                            <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
-                        </tr>
-                    </thead>
-                    <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
-                        {pagination.paginatedItems.length > 0 ? (
-                            pagination.paginatedItems.map((inv, idx) => (
-                                <tr key={inv.id || idx}>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900 dark:text-slate-100">
-                                        {inv.invoice_number || inv.supplier_invoice_number} <br/><span className="text-xs text-slate-500">{inv.supplier?.supplier_name || inv.supplier_name || '-'}</span>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{inv.notes || '-'}</td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold text-slate-900 dark:text-white">
-                                        IDR {Number(inv.grand_total || 0).toLocaleString('id-ID')}
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
-                                        <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
-                                            inv.status === 'Lunas' || inv.status === 'PAID'
-                                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' 
-                                                : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                                        }`}>
-                                            {inv.status || 'UNPAID'}
-                                        </span>
-                                    </td>
-                                    <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium space-x-2">
-                                        <button
-                                            onClick={() => handlePrintInvoice(inv)}
-                                            className="text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-1 rounded transition cursor-pointer inline-flex items-center gap-1"
-                                            title="Cetak Invoice"
-                                        >
-                                            <Printer className="h-3.5 w-3.5"/> Cetak
-                                        </button>
-                                        {inv.status !== 'Lunas' && inv.status !== 'PAID' && (
-                                            <button
-                                                onClick={() => handleMarkAsPaid(inv.id)}
-                                                className="text-emerald-600 bg-emerald-50 hover:bg-emerald-100 px-3 py-1 rounded transition cursor-pointer"
-                                            >
-                                                Tandai Lunas
-                                            </button>
-                                        )}
-                                    </td>
-                                </tr>
-                            ))
-                        ) : (
-                            <tr><td colSpan="5" className="px-6 py-4 text-center text-sm text-slate-500">Belum ada data Purchase Invoice.</td></tr>
+            {/* TAB 1: DAFTAR PURCHASE INVOICE */}
+            {activeTab === 'list' ? (
+                <div>
+                    <div className="flex justify-between items-center mb-3">
+                        <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                            {monthFilter === 'ALL'
+                                ? 'Semua Purchase Invoice'
+                                : `Purchase Invoice Bulan ${formatMonthLabel(monthFilter)}`}
+                        </h2>
+                        {monthFilter !== 'ALL' && (
+                            <button
+                                type="button"
+                                onClick={() => setMonthFilter('ALL')}
+                                className="text-xs text-blue-400 hover:underline cursor-pointer"
+                            >
+                                Reset Filter Bulan
+                            </button>
                         )}
-                    </tbody>
-                </table>
-                <Pagination currentPage={pagination.currentPage} onPageChange={pagination.setCurrentPage} onPageSizeChange={pagination.setPageSize} pageSize={pagination.pageSize} totalItems={pagination.totalItems}/>
-            </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                        <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+                            <thead className="bg-gray-50 dark:bg-slate-900">
+                                <tr>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">No. Invoice / Supplier</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tanggal</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ref. PO</th>
+                                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Total Tagihan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
+                                </tr>
+                            </thead>
+                            <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
+                                {pagination.paginatedItems.length > 0 ? (
+                                    pagination.paginatedItems.map((inv, idx) => (
+                                        <tr key={inv.id || idx}>
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900 dark:text-slate-100">
+                                                {inv.invoice_number || inv.supplier_invoice_number} <br/><span className="text-xs text-slate-500">{inv.supplier?.supplier_name || inv.supplier_name || '-'}</span>
+                                            </td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{extractCleanDate(inv) || '-'}</td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{inv.notes || '-'}</td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold text-slate-900 dark:text-white">
+                                                IDR {Number(inv.grand_total || 0).toLocaleString('id-ID')}
+                                            </td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
+                                                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                                                    isInvoicePaid(inv)
+                                                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                                        : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                                }`}>
+                                                    {inv.status || 'UNPAID'}
+                                                </span>
+                                            </td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium space-x-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handlePrintInvoice(inv)}
+                                                    className="text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-1 rounded transition cursor-pointer inline-flex items-center gap-1"
+                                                    title="Cetak Invoice"
+                                                >
+                                                    <Printer className="h-3.5 w-3.5"/> Cetak
+                                                </button>
+                                                {!isInvoicePaid(inv) && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleMarkAsPaid(inv.id)}
+                                                        className="text-emerald-600 bg-emerald-50 hover:bg-emerald-100 px-3 py-1 rounded transition cursor-pointer"
+                                                    >
+                                                        Tandai Lunas
+                                                    </button>
+                                                )}
+                                                {!isInvoicePaid(inv) && inv.journal_status !== 'POSTED' && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDeleteInvoice(inv)}
+                                                        className="text-rose-600 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded transition cursor-pointer inline-flex items-center gap-1"
+                                                        title="Hapus Invoice"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5"/>
+                                                    </button>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))
+                                ) : (
+                                    <tr><td colSpan="6" className="px-6 py-4 text-center text-sm text-slate-500">Belum ada data Purchase Invoice.</td></tr>
+                                )}
+                            </tbody>
+                        </table>
+                        <Pagination currentPage={pagination.currentPage} onPageChange={pagination.setCurrentPage} onPageSizeChange={pagination.setPageSize} pageSize={pagination.pageSize} totalItems={pagination.totalItems}/>
+                    </div>
+                </div>
+            ) : (
+                /* TAB 2: HISTORY PER BULAN (INLINE ACCORDION LANGSUNG DI BAWAH BARIS BULAN) */
+                <div className="space-y-4">
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                        <div>
+                            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                                Catatan History Purchase Invoice Per Bulan
+                            </h2>
+                            <p className="text-xs text-slate-400">
+                                Rekap faktur pembelian otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung melihat rinciannya.
+                            </p>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+                            <select
+                                value={selectedHistoryYear}
+                                onChange={(e) => {
+                                    setSelectedHistoryYear(Number(e.target.value));
+                                    setExpandedHistoryMonthKey(null);
+                                }}
+                                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
+                            >
+                                {availableYears.map((yr) => (
+                                    <option key={yr} value={yr}>{yr}</option>
+                                ))}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+                        <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+                            <thead className="bg-gray-50 dark:bg-slate-900">
+                                <tr>
+                                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Periode Bulan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Total Invoice</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Lunas</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Belum Lunas</th>
+                                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 uppercase">Total Tagihan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Catatan / Detail</th>
+                                </tr>
+                            </thead>
+                            <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
+                                {monthlyHistoryRecords.map((rec) => {
+                                    const isSelected = expandedHistoryMonthKey === rec.key;
+                                    return (
+                                        <React.Fragment key={rec.key}>
+                                            <tr
+                                                onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
+                                                className={`transition cursor-pointer ${
+                                                    isSelected
+                                                        ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                                                        : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
+                                                }`}
+                                            >
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
+                                                    <div className="flex items-center gap-2">
+                                                        <Calendar className="h-4 w-4 text-indigo-400" />
+                                                        <span>{rec.label}</span>
+                                                        {rec.isPastMonth ? (
+                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                                                Arsip Bulan Lalu
+                                                            </span>
+                                                        ) : (
+                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                                                                Bulan Berjalan
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
+                                                    {rec.totalInv} Invoice
+                                                </td>
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                                                    {rec.paidCount}
+                                                </td>
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-400 font-semibold">
+                                                    {rec.unpaidCount}
+                                                </td>
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-slate-900 dark:text-white">
+                                                    Rp {rec.totalAmount.toLocaleString('id-ID')}
+                                                </td>
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                                                        }}
+                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                                                    >
+                                                        <FileText className="h-3.5 w-3.5" />
+                                                        <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                                                        <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                                                    </button>
+                                                </td>
+                                            </tr>
+
+                                            {isSelected && (
+                                                <tr>
+                                                    <td colSpan={6} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                                                        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                                                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+                                                                <div>
+                                                                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                                                                        Rincian Purchase Invoice — {rec.label}
+                                                                    </h3>
+                                                                    <p className="text-xs text-slate-400">
+                                                                        Total {rec.totalInv} faktur • Nilai Tagihan: Rp {rec.totalAmount.toLocaleString('id-ID')}
+                                                                    </p>
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setExpandedHistoryMonthKey(null)}
+                                                                    className="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                                                >
+                                                                    Tutup
+                                                                </button>
+                                                            </div>
+
+                                                            {rec.items.length === 0 ? (
+                                                                <p className="text-sm text-slate-400 py-4 text-center">
+                                                                    Tidak ada catatan Purchase Invoice pada bulan {rec.label}.
+                                                                </p>
+                                                            ) : (
+                                                                <div className="overflow-x-auto">
+                                                                    <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                                                                        <thead>
+                                                                            <tr className="text-left text-xs uppercase text-slate-400">
+                                                                                <th className="py-2 px-3">Tanggal</th>
+                                                                                <th className="py-2 px-3">No. Invoice</th>
+                                                                                <th className="py-2 px-3">Supplier</th>
+                                                                                <th className="py-2 px-3">Ref. PO</th>
+                                                                                <th className="py-2 px-3 text-right">Total Tagihan</th>
+                                                                                <th className="py-2 px-3 text-center">Status</th>
+                                                                                <th className="py-2 px-3 text-center">Aksi</th>
+                                                                            </tr>
+                                                                        </thead>
+                                                                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                                                                            {rec.items.map((inv, i) => {
+                                                                                const paid = isInvoicePaid(inv);
+                                                                                return (
+                                                                                    <tr key={inv.id || i} className="hover:bg-slate-800/40">
+                                                                                        <td className="py-2 px-3 text-slate-400 whitespace-nowrap">{extractCleanDate(inv)}</td>
+                                                                                        <td className="py-2 px-3 font-mono font-bold text-blue-400 whitespace-nowrap">
+                                                                                            {inv.invoice_number || inv.supplier_invoice_number}
+                                                                                        </td>
+                                                                                        <td className="py-2 px-3 text-slate-200">
+                                                                                            {inv.supplier?.supplier_name || inv.supplier_name || '-'}
+                                                                                        </td>
+                                                                                        <td className="py-2 px-3 text-slate-400 text-xs">{inv.notes || '-'}</td>
+                                                                                        <td className="py-2 px-3 text-right font-semibold text-white whitespace-nowrap">
+                                                                                            Rp {Number(inv.grand_total || 0).toLocaleString('id-ID')}
+                                                                                        </td>
+                                                                                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                                                                                            <span
+                                                                                                className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                                                                                    paid
+                                                                                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                                                                                        : 'bg-amber-500/20 text-amber-300'
+                                                                                                }`}
+                                                                                            >
+                                                                                                {inv.status || 'UNPAID'}
+                                                                                            </span>
+                                                                                        </td>
+                                                                                        <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                onClick={() => handlePrintInvoice(inv)}
+                                                                                                className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                            >
+                                                                                                <Printer className="h-3.5 w-3.5" /> Cetak
+                                                                                            </button>
+                                                                                            {!paid && (
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    onClick={() => handleMarkAsPaid(inv.id)}
+                                                                                                    className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                >
+                                                                                                    Tandai Lunas
+                                                                                                </button>
+                                                                                            )}
+                                                                                        </td>
+                                                                                    </tr>
+                                                                                );
+                                                                            })}
+                                                                        </tbody>
+                                                                    </table>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            )}
+                                        </React.Fragment>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
 
             {isModalOpen && (
                 <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
                     <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl overflow-hidden border border-slate-200">
                         <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 bg-slate-50">
                             <h3 className="font-bold text-slate-800 text-lg">Buat Purchase Invoice (Faktur Pembelian)</h3>
-                            <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition cursor-pointer"><X className="h-5 w-5"/></button>
+                            <button type="button" onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition cursor-pointer"><X className="h-5 w-5"/></button>
                         </div>
                         <form onSubmit={handleSubmitInvoice} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
                             <div>
@@ -761,11 +1381,31 @@ export default function PurchaseInvoice() {
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
                                     <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Tanggal Invoice</label>
-                                    <input type="date" required value={formData.date} onChange={(e) => setFormData({ ...formData, date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+                                    <input
+                                        type="date"
+                                        required
+                                        value={formData.date}
+                                        onChange={(e) => {
+                                            const nextDate = e.target.value;
+                                            setFormData({
+                                                ...formData,
+                                                date: nextDate,
+                                                due_date: formData.due_date && formData.due_date < nextDate ? nextDate : formData.due_date,
+                                            });
+                                        }}
+                                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                                    />
                                 </div>
                                 <div>
                                     <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Jatuh Tempo (Due Date)</label>
-                                    <input type="date" required value={formData.due_date} onChange={(e) => setFormData({ ...formData, due_date: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+                                    <input
+                                        type="date"
+                                        required
+                                        min={formData.date}
+                                        value={formData.due_date}
+                                        onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}
+                                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                                    />
                                 </div>
                             </div>
 

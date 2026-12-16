@@ -8,30 +8,37 @@ return new class extends Migration
 {
     public function up()
     {
-        Schema::create('purchase_order_items', function (Blueprint $table) {
+        Schema::create('purchase_orders', function (Blueprint $table) {
             $table->id();
-            $table->foreignId('purchase_order_id')->constrained()->cascadeOnDelete();
-            $table->foreignId('product_id')->nullable()->constrained()->nullOnDelete();
+            // Dibuat nullable karena sekarang kita bisa buat PO langsung tanpa Quotation
+            $table->foreignId('quotation_id')->nullable()->constrained()->cascadeOnDelete(); 
+            
+            $table->string('po_number')->unique(); // Nomor PO yang di-generate sistem
+            $table->string('customer_po_number')->nullable(); // Nomor dokumen dari klien (opsional)
+            $table->date('po_date');
+            $table->date('expected_date')->nullable(); // <-- Tambahkan baris ini
             
             // Kolom tambahan untuk menyesuaikan dengan Form React
-            $table->string('part_number')->nullable();
-            $table->string('description');
-            $table->integer('quantity');
-            $table->string('unit')->default('PCS');
+            $table->string('customer_name')->nullable();
+            $table->text('customer_address')->nullable();
+            $table->string('subject')->nullable();
+            $table->string('terms')->nullable();
+            $table->string('ship_via')->nullable();
             
-            $table->decimal('unit_price', 15, 2);
-            $table->decimal('total_price', 15, 2); // Subtotal per item
-            $table->decimal('amount', 15, 2)->nullable(); // Alternatif penamaan dari Controller
+            // Kolom untuk perhitungan Total dan Pajak
+            $table->decimal('sub_total', 15, 2)->default(0);
+            $table->decimal('tax_percentage', 5, 2)->default(0);
+            $table->decimal('tax_amount', 15, 2)->default(0);
+            $table->decimal('grand_total', 15, 2)->default(0);
             
-            // INI FITUR PAJAKNYA:
-            $table->string('tax_code', 5)->nullable(); // Untuk menyimpan huruf "T"
-            
+            $table->enum('status', ['pending', 'confirmed', 'processed_to_so'])->default('pending');
+            $table->text('notes')->nullable();
             $table->timestamps();
         });
     }
 
     public function down(): void
     {
-        Schema::dropIfExists('purchase_order_items');
+        Schema::dropIfExists('purchase_orders');
     }
 };

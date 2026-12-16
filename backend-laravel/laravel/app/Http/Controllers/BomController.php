@@ -42,7 +42,7 @@ class BomController extends Controller
             $bom->update([
                 ...collect($data)->except('items', 'status', 'action')->toArray(),
                 'status' => $data['status'] ?? $bom->status,
-                'created_by' => $request->user()?->id ?? $bom->created_by,
+                'created_by' => $bom->created_by ?? $request->user()?->id,
             ]);
             $bom->items()->delete();
             $bom->items()->createMany($data['items']);
@@ -73,11 +73,15 @@ class BomController extends Controller
 
     public function destroy(Bom $bom)
     {
-        if ($bom->productions()->exists()) {
+        if (method_exists($bom, 'productions') && $bom->productions()->exists()) {
             return response()->json(['message' => 'BOM yang sudah memiliki riwayat produksi tidak dapat dihapus.'], 422);
         }
 
-        $bom->delete();
+        DB::transaction(function () use ($bom) {
+            $bom->items()->delete();
+            $bom->delete();
+        });
+
         return response()->json(['message' => 'BOM berhasil dihapus.']);
     }
 

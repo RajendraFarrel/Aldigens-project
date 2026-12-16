@@ -15,11 +15,13 @@ use Illuminate\Support\Facades\DB;
 
 class DeliveryOrderController extends Controller
 {
-    // 1. Menampilkan daftar semua Delivery Order beserta item dan relasinya
+    // 1. Menampilkan daftar semua Delivery Order beserta item dan relasinya (terbaru paling atas)
     public function index()
     {
         $deliveryOrders = DeliveryOrder::with(['items', 'salesOrder'])
-            ->latest()
+            ->orderByDesc('do_date')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
             ->get();
 
         return response()->json([

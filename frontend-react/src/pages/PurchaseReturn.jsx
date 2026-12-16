@@ -1,16 +1,72 @@
-﻿import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+﻿import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   Search, Plus, ArrowLeft, Save, Trash2, Printer,
   CheckCircle2, RotateCcw, RefreshCw, Eye, PackageX, Calendar,
+  List, History, ChevronRight, FileText,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import api, { getPurchaseInvoices } from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
-import { swalSuccess, swalError } from '../utils/swal';
+import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
 
 const RETURN_STORAGE_KEY = 'aldigens_purchase_returns';
 const PI_STORAGE_KEY = 'aldigens_purchase_invoices';
+
+const MONTHS_ID = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+];
+
+const isValidDbId = (id) => {
+  const num = Number(id);
+  return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const calcTotalReturn = (items = []) =>
+  (Array.isArray(items) ? items : []).reduce(
+    (sum, it) => sum + Number(it.qty || 0) * Number(it.unit_price || 0),
+    0
+  );
+
+const normalizeReturnRecord = (item = {}) => {
+  const items = Array.isArray(item.items) ? item.items : [];
+  const totalAmount = Number(item.total_amount ?? item.amount ?? calcTotalReturn(items));
+  return {
+    ...item,
+    return_number: item.return_number || item.return_no || '',
+    supplier_name: item.supplier_name || item.vendor_name || '',
+    ref_document: item.ref_document || item.invoice_ref || '',
+    total_amount: totalAmount,
+    notes: item.notes ?? item.description ?? '',
+    items,
+  };
+};
+
+const extractCleanDate = (item) => {
+  const raw = String(item?.date || item?.return_date || item?.created_at || '');
+  return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
+};
+
+const sortReturnsLatest = (list = []) =>
+  [...list].sort((a, b) => {
+    const dateA = extractCleanDate(a);
+    const dateB = extractCleanDate(b);
+    if (dateA !== dateB) return dateB.localeCompare(dateA);
+    return Number(b?.id || 0) - Number(a?.id || 0);
+  });
+
+const extractYearMonth = (value) => {
+  const m = String(value || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), key: `${m[1]}-${m[2]}` };
+};
+
+const formatMonthLabel = (ymKey) => {
+  const parsed = extractYearMonth(ymKey);
+  if (!parsed) return ymKey;
+  return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
 
 const PRINT_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
@@ -31,7 +87,8 @@ const emptyItem = (seq = 0) => ({
   reason: 'Rusak / Cacat',
 });
 
-function buildReturnHtml(item, { autoPrint = false, logoUrl = '' } = {}) {
+function buildReturnHtml(rawItem, { autoPrint = false, logoUrl = '' } = {}) {
+  const item = normalizeReturnRecord(rawItem);
   const rows = Array.isArray(item.items) ? item.items : [];
   const totalValue = rows.reduce((sum, r) => sum + Number(r.qty || 0) * Number(r.unit_price || 0), 0);
 
@@ -84,7 +141,7 @@ function buildReturnHtml(item, { autoPrint = false, logoUrl = '' } = {}) {
 
   <div class="meta">
     <div><strong>Supplier:</strong> ${pEsc(item.supplier_name)}</div>
-    <div><strong>Tanggal Retur:</strong> ${pEsc(item.date)}</div>
+    <div><strong>Tanggal Retur:</strong> ${pEsc(extractCleanDate(item))}</div>
     <div><strong>Ref. Dokumen (PO/Invoice):</strong> ${pEsc(item.ref_document || '-')}</div>
     <div><strong>Jenis Penyelesaian:</strong> ${pEsc(item.settlement_type || 'Potong Tagihan')}</div>
     <div style="grid-column: 1 / -1;"><strong>Catatan:</strong> ${pEsc(item.notes || '-')}</div>
@@ -145,11 +202,14 @@ function buildReturnHtml(item, { autoPrint = false, logoUrl = '' } = {}) {
 }
 
 export default function PurchaseReturn() {
+  const currentYear = new Date().getFullYear();
+  const currentMonth = new Date().getMonth() + 1;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [returns, setReturns] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
+      return Array.isArray(saved) ? sortReturnsLatest(saved.map(normalizeReturnRecord)) : [];
     } catch {
       return [];
     }
@@ -166,6 +226,11 @@ export default function PurchaseReturn() {
   const [saving, setSaving] = useState(false);
 
   const [viewMode, setViewMode] = useState('list');
+  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
+  const [monthFilter, setMonthFilter] = useState('ALL');
+  const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
+  const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
   const [selectedReturn, setSelectedReturn] = useState(null);
   const rowSeq = useRef(1);
 
@@ -191,17 +256,24 @@ export default function PurchaseReturn() {
       let apiReturns = [];
       if (retRes.status === 'fulfilled') {
         const raw = retRes.value?.data?.data || retRes.value?.data || [];
-        apiReturns = Array.isArray(raw) ? raw : [];
+        apiReturns = Array.isArray(raw) ? raw.map(normalizeReturnRecord) : [];
       }
-      const localReturns = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
+      const localRaw = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
+      const localReturns = Array.isArray(localRaw) ? localRaw.map(normalizeReturnRecord) : [];
+
       const mergedMap = new Map();
-      (Array.isArray(localReturns) ? localReturns : []).forEach((r) => {
-        if (r?.return_number || r?.id) mergedMap.set(r.return_number || r.id, r);
+      localReturns.forEach((r) => {
+        const key = String(r.return_number || r.id || '').trim().toLowerCase();
+        if (key) mergedMap.set(key, r);
       });
       apiReturns.forEach((r) => {
-        if (r?.return_number || r?.id) mergedMap.set(r.return_number || r.id, r);
+        const key = String(r.return_number || r.id || '').trim().toLowerCase();
+        if (key) {
+          const existingLocal = mergedMap.get(key) || {};
+          mergedMap.set(key, { ...existingLocal, ...r });
+        }
       });
-      const uniqueReturns = Array.from(mergedMap.values());
+      const uniqueReturns = sortReturnsLatest(Array.from(mergedMap.values()));
       setReturns(uniqueReturns);
       localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(uniqueReturns));
 
@@ -226,7 +298,7 @@ export default function PurchaseReturn() {
       }
     } catch {
       const localReturns = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-      setReturns(Array.isArray(localReturns) ? localReturns : []);
+      setReturns(Array.isArray(localReturns) ? sortReturnsLatest(localReturns.map(normalizeReturnRecord)) : []);
     } finally {
       setLoading(false);
     }
@@ -236,21 +308,79 @@ export default function PurchaseReturn() {
     fetchAllData(true);
   }, [fetchAllData]);
 
-  const calcTotalReturn = (items = []) =>
-    items.reduce((sum, it) => sum + Number(it.qty || 0) * Number(it.unit_price || 0), 0);
+  const availableMonthOptions = useMemo(() => {
+    const set = new Set();
+    returns.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) set.add(ym.key);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [returns]);
 
   const filteredReturns = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return returns;
-    return returns.filter(
-      (item) =>
+    return returns.filter((item) => {
+      if (monthFilter !== 'ALL') {
+        const ym = extractYearMonth(extractCleanDate(item));
+        if (ym?.key !== monthFilter) return false;
+      }
+      if (!q) return true;
+      return (
         String(item.return_number || '').toLowerCase().includes(q) ||
         String(item.supplier_name || '').toLowerCase().includes(q) ||
         String(item.ref_document || '').toLowerCase().includes(q)
-    );
-  }, [returns, searchTerm]);
+      );
+    });
+  }, [returns, searchTerm, monthFilter]);
 
   const pagination = usePagination(filteredReturns, 10);
+
+  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
+  const availableYears = useMemo(() => {
+    const years = new Set([currentYear]);
+    returns.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) years.add(ym.year);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [returns, currentYear]);
+
+  const monthlyHistoryRecords = useMemo(() => {
+    const maxMonth = selectedHistoryYear === currentYear ? currentMonth : 12;
+    const grouped = new Map();
+
+    returns.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (!ym || ym.year !== selectedHistoryYear) return;
+      if (!grouped.has(ym.key)) grouped.set(ym.key, []);
+      grouped.get(ym.key).push(item);
+    });
+
+    const records = [];
+    for (let m = maxMonth; m >= 1; m -= 1) {
+      const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
+      const list = grouped.get(key) || [];
+      const doneCount = list.filter((r) => r.status === 'Selesai').length;
+      const totalAmount = list.reduce(
+        (sum, r) => sum + Number(r.total_amount ?? calcTotalReturn(r.items)),
+        0
+      );
+
+      records.push({
+        key,
+        month: m,
+        year: selectedHistoryYear,
+        label: `${MONTHS_ID[m - 1]} ${selectedHistoryYear}`,
+        isPastMonth: selectedHistoryYear < currentYear || m < currentMonth,
+        items: list,
+        totalRetur: list.length,
+        doneCount,
+        processingCount: list.length - doneCount,
+        totalAmount,
+      });
+    }
+    return records;
+  }, [returns, selectedHistoryYear, currentYear, currentMonth]);
 
   const handleOpenAddForm = () => {
     setFormData({
@@ -283,14 +413,19 @@ export default function PurchaseReturn() {
 
     const mappedItems =
       invItems.length > 0
-        ? invItems.map((it) => ({
-            id: Date.now() + rowSeq.current++,
-            part_number: it.part_number || it.product?.part_number || it.code || '',
-            description: it.description || it.product_name || it.product?.name || it.name || '',
-            qty: Number(it.qty ?? it.quantity ?? 1),
-            unit_price: Number(it.unit_price ?? it.price ?? 0),
-            reason: 'Rusak / Cacat',
-          }))
+        ? invItems.map((it) => {
+            const rawPrice = Number(it.unit_price ?? it.price ?? 0);
+            const discPct = Number(it.discount ?? it.discount_percent ?? 0);
+            const effectivePrice = discPct > 0 ? Math.round(rawPrice * (1 - discPct / 100)) : rawPrice;
+            return {
+              id: Date.now() + rowSeq.current++,
+              part_number: it.part_number || it.product?.part_number || it.code || '',
+              description: it.description || it.product_name || it.product?.name || it.name || '',
+              qty: Number(it.qty ?? it.quantity ?? 1),
+              unit_price: effectivePrice,
+              reason: 'Rusak / Cacat',
+            };
+          })
         : [emptyItem(rowSeq.current++)];
 
     setFormData((prev) => ({
@@ -336,23 +471,40 @@ export default function PurchaseReturn() {
     };
 
     try {
+      let savedRecord = normalizeReturnRecord(payload);
+
       try {
         const res = await api.post('/purchase-returns', payload);
-        if (res.data?.data?.id) payload.id = res.data.data.id;
-      } catch {
-        // Fallback ke localStorage bila endpoint belum aktif
+        if (res?.data?.data) {
+          savedRecord = normalizeReturnRecord({ ...payload, ...res.data.data });
+        }
+      } catch (apiErr) {
+        // Jika server merespons error validasi/bisnis (4xx/5xx), tampilkan pesan error ke user
+        if (apiErr?.response) {
+          throw apiErr;
+        }
+        // Jika offline / jaringan tidak terjangkau, lanjutkan simpan lokal
       }
 
       const existing = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-      const updatedList = [payload, ...existing.filter((x) => x.return_number !== payload.return_number)];
+      const updatedList = sortReturnsLatest([
+        savedRecord,
+        ...(Array.isArray(existing) ? existing : [])
+          .map(normalizeReturnRecord)
+          .filter((x) => x.return_number !== savedRecord.return_number),
+      ]);
       localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updatedList));
       setReturns(updatedList);
 
-      swalSuccess('Retur Tersimpan', `${payload.return_number} berhasil dicatat.`);
+      swalSuccess('Retur Tersimpan', `${savedRecord.return_number} berhasil dicatat.`);
       fetchAllData(true);
       setViewMode('list');
-    } catch {
-      swalError('Gagal Menyimpan', 'Terjadi kesalahan saat menyimpan data retur.');
+    } catch (err) {
+      const validationErrors = err?.response?.data?.errors;
+      const msg = validationErrors
+        ? Object.values(validationErrors).flat().join(', ')
+        : (err?.response?.data?.message || 'Terjadi kesalahan saat menyimpan data retur.');
+      swalError('Gagal Menyimpan', msg);
     } finally {
       setSaving(false);
     }
@@ -361,30 +513,43 @@ export default function PurchaseReturn() {
   const handleToggleStatus = async (item) => {
     const nextStatus = item.status === 'Selesai' ? 'Diproses' : 'Selesai';
     try {
-      await api.put(`/purchase-returns/${item.id}`, { status: nextStatus }).catch(() => {});
-    } catch {
-      // abaikan jika offline
-    }
-    const updated = returns.map((r) => (r.id === item.id ? { ...r, status: nextStatus } : r));
-    setReturns(updated);
-    localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updated));
-    if (selectedReturn?.id === item.id) {
-      setSelectedReturn({ ...item, status: nextStatus });
+      if (isValidDbId(item.id)) {
+        await api.put(`/purchase-returns/${item.id}`, { status: nextStatus });
+      }
+      const updated = returns.map((r) => (r.id === item.id ? { ...r, status: nextStatus } : r));
+      setReturns(updated);
+      localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updated));
+      if (selectedReturn?.id === item.id) {
+        setSelectedReturn({ ...item, status: nextStatus });
+      }
+      swalSuccess('Status Diperbarui', `Status retur diubah menjadi ${nextStatus}.`);
+    } catch (err) {
+      swalError('Gagal Memperbarui', err?.response?.data?.message || 'Gagal memperbarui status retur.');
     }
   };
 
   const handleDelete = async (id) => {
-    if (!window.confirm('Yakin ingin menghapus dokumen retur pembelian ini?')) return;
+    const ok = await swalConfirm({
+      title: 'Hapus Dokumen Retur?',
+      text: 'Dokumen retur pembelian ini akan dihapus secara permanen.',
+      confirmText: 'Ya, Hapus',
+      cancelText: 'Batal',
+      icon: 'warning',
+    });
+    if (!ok) return;
+
     try {
-      await api.delete(`/purchase-returns/${id}`).catch(() => {});
-    } catch {
-      // abaikan jika offline
+      if (isValidDbId(id)) {
+        await api.delete(`/purchase-returns/${id}`);
+      }
+      const updated = returns.filter((item) => item.id !== id);
+      setReturns(updated);
+      localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updated));
+      if (selectedReturn?.id === id) setSelectedReturn(null);
+      swalSuccess('Terhapus', 'Dokumen retur pembelian berhasil dihapus.');
+    } catch (err) {
+      swalError('Gagal Menghapus', err?.response?.data?.message || 'Dokumen retur gagal dihapus.');
     }
-    const updated = returns.filter((item) => item.id !== id);
-    setReturns(updated);
-    localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updated));
-    if (selectedReturn?.id === id) setSelectedReturn(null);
-    swalSuccess('Terhapus', 'Dokumen retur pembelian berhasil dihapus.');
   };
 
   const handlePrint = (item) => {
@@ -494,6 +659,62 @@ export default function PurchaseReturn() {
                 />
               </div>
             </div>
+          </div>
+
+          {/* Switcher Tab Daftar & History Per Bulan */}
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-900 p-4 rounded-2xl border border-slate-800">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('list')}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'list'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'bg-slate-950 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <List className="h-4 w-4" />
+                <span>Daftar Purchase Return</span>
+                <span className="px-2 py-0.5 text-xs rounded-full bg-black/20">{returns.length}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('history');
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'bg-slate-950 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <History className="h-4 w-4" />
+                <span>History Per Bulan</span>
+              </button>
+            </div>
+
+            {activeTab === 'list' && (
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-slate-400" />
+                <select
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    pagination.setCurrentPage(1);
+                  }}
+                  className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  {availableMonthOptions.map((ymKey) => (
+                    <option key={ymKey} value={ymKey}>
+                      {formatMonthLabel(ymKey)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -759,7 +980,7 @@ export default function PurchaseReturn() {
                   Retur: {selectedReturn.return_number}
                 </h2>
                 <p className="text-sm text-slate-400 flex items-center gap-1.5 mt-1">
-                  <Calendar className="w-4 h-4" /> {selectedReturn.date}
+                  <Calendar className="w-4 h-4" /> {extractCleanDate(selectedReturn)}
                 </p>
               </div>
             </div>
@@ -839,7 +1060,7 @@ export default function PurchaseReturn() {
             </table>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'list' ? (
         /* Tabel Daftar Utama */
         <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
           <div className="overflow-x-auto">
@@ -874,7 +1095,7 @@ export default function PurchaseReturn() {
                     return (
                       <tr key={item.id} className="hover:bg-slate-800/50 transition">
                         <td className="p-5 font-mono font-bold text-amber-400">{item.return_number}</td>
-                        <td className="p-5 text-slate-300">{item.date}</td>
+                        <td className="p-5 text-slate-300">{extractCleanDate(item)}</td>
                         <td className="p-5 font-semibold text-white">{item.supplier_name}</td>
                         <td className="p-5 font-mono text-indigo-400">{item.ref_document || '-'}</td>
                         <td className="p-5">
@@ -924,6 +1145,203 @@ export default function PurchaseReturn() {
             onPageChange={pagination.setCurrentPage}
             onPageSizeChange={pagination.setPageSize}
           />
+        </div>
+      ) : (
+        /* TAB 2: HISTORY PER BULAN (INLINE ACCORDION LANGSUNG DI BAWAH BARIS BULAN) */
+        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                Catatan History Purchase Return Per Bulan
+              </h2>
+              <p className="text-xs text-slate-400">
+                Rekap retur pembelian otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+              <select
+                value={selectedHistoryYear}
+                onChange={(e) => {
+                  setSelectedHistoryYear(Number(e.target.value));
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-white rounded-xl text-sm font-semibold"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>{yr}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-800 rounded-xl">
+            <table className="min-w-full divide-y divide-slate-800">
+              <thead className="bg-slate-950">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Total Retur</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Selesai</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Diproses</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total Nilai Retur</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                </tr>
+              </thead>
+              <tbody className="bg-slate-900 divide-y divide-slate-800">
+                {monthlyHistoryRecords.map((rec) => {
+                  const isSelected = expandedHistoryMonthKey === rec.key;
+                  return (
+                    <React.Fragment key={rec.key}>
+                      <tr
+                        onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
+                        className={`transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-950/50'
+                            : 'hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-amber-400" />
+                            <span>{rec.label}</span>
+                            {rec.isPastMonth ? (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300">
+                                Arsip Bulan Lalu
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                                Bulan Berjalan
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-200">
+                          {rec.totalRetur} Nota
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                          {rec.doneCount}
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-400 font-semibold">
+                          {rec.processingCount}
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-amber-400">
+                          {formatRupiah(rec.totalAmount)}
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isSelected && (
+                        <tr>
+                          <td colSpan={6} className="p-4 bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                                <div>
+                                  <h3 className="text-sm font-bold text-white">
+                                    Rincian Retur Pembelian — {rec.label}
+                                  </h3>
+                                  <p className="text-xs text-slate-400">
+                                    Total {rec.totalRetur} nota retur • Nilai Keseluruhan: {formatRupiah(rec.totalAmount)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedHistoryMonthKey(null)}
+                                  className="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                >
+                                  Tutup
+                                </button>
+                              </div>
+
+                              {rec.items.length === 0 ? (
+                                <p className="text-sm text-slate-400 py-4 text-center">
+                                  Tidak ada catatan retur pembelian pada bulan {rec.label}.
+                                </p>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                    <thead>
+                                      <tr className="text-left text-xs uppercase text-slate-400">
+                                        <th className="py-2 px-3">Tanggal</th>
+                                        <th className="py-2 px-3">No. Retur</th>
+                                        <th className="py-2 px-3">Supplier</th>
+                                        <th className="py-2 px-3">Ref. Dokumen</th>
+                                        <th className="py-2 px-3 text-right">Nilai Retur</th>
+                                        <th className="py-2 px-3 text-center">Status</th>
+                                        <th className="py-2 px-3 text-center">Aksi</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                      {rec.items.map((ret, i) => {
+                                        const val = Number(ret.total_amount ?? calcTotalReturn(ret.items));
+                                        return (
+                                          <tr key={ret.id || i} className="hover:bg-slate-800/40">
+                                            <td className="py-2 px-3 text-slate-400 whitespace-nowrap">{extractCleanDate(ret)}</td>
+                                            <td className="py-2 px-3 font-mono font-bold text-amber-400 whitespace-nowrap">
+                                              {ret.return_number}
+                                            </td>
+                                            <td className="py-2 px-3 text-slate-200">{ret.supplier_name}</td>
+                                            <td className="py-2 px-3 font-mono text-indigo-400 text-xs">{ret.ref_document || '-'}</td>
+                                            <td className="py-2 px-3 text-right font-semibold text-amber-400 whitespace-nowrap">
+                                              {formatRupiah(val)}
+                                            </td>
+                                            <td className="py-2 px-3 text-center whitespace-nowrap">
+                                              <span
+                                                className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                                  ret.status === 'Selesai'
+                                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                                    : 'bg-amber-500/20 text-amber-300'
+                                                }`}
+                                              >
+                                                {ret.status || 'Diproses'}
+                                              </span>
+                                            </td>
+                                            <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => setSelectedReturn(ret)}
+                                                className="text-indigo-400 hover:text-indigo-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Eye className="h-3.5 w-3.5" /> Detail
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePrint(ret)}
+                                                className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Printer className="h-3.5 w-3.5" /> Cetak
+                                              </button>
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

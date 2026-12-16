@@ -51,16 +51,11 @@ import NeracaSaldo from './pages/accounting/NeracaSaldo';
 import JurnalPenyesuaian from './pages/accounting/JurnalPenyesuaian';
 import LaporanKeuangan from './pages/accounting/LaporanKeuangan';
 import { Menu, Moon, Sun } from 'lucide-react';
-import axios from 'axios';
 import { useTheme } from './context/ThemeContext';
 import { getAllowedMenus } from './config/menus';
 import PermissionGuard from './context/PermissionGuard';
 import { usePermissions } from './context/PermissionContext';
 
-/**
- * Permission minimum per halaman. Ini HANYA untuk tampilan/guard UI.
- * Otorisasi sebenarnya tetap dilakukan backend (403 bila tidak berhak).
- */
 const PAGE_PERMISSIONS = {
   // Inventory
   'inventory-products': 'inventory.products.view',
@@ -157,7 +152,7 @@ const PAGE_TITLES = {
   'activity-log':           'Activity Log',
   'spk':                        'Surat Perintah Kerja (SPK)',
   'scheduling':                 'Penjadwalan',
-  'commissioning':              'Komisioning & BAST',
+  'commissioning':              'Commissioning',
 };
 
 export default function App() {
@@ -171,21 +166,24 @@ export default function App() {
   const currentUser = permissionUser;
 
   const allowedMenus = getAllowedMenus(currentUser);
+  const allowedMenusKey = allowedMenus.join('|');
 
   useEffect(() => {
     if (isAuthenticated && !allowedMenus.includes(activeTab) && activeTab !== 'accounting-voucher-detail') {
       setActiveTab('dashboard');
     }
-  }, [isAuthenticated, currentUser, allowedMenus.join('|'), activeTab]);
+  }, [isAuthenticated, allowedMenusKey, activeTab]);
 
   useEffect(() => {
+    document.querySelectorAll('.swal2-container').forEach((el) => el.remove());
+    document.body.classList.remove('swal2-shown', 'swal2-height-auto', 'swal2-no-backdrop');
+    document.body.style.overflow = '';
+    document.body.style.paddingRight = '';
+
     if (isAuthenticated) localStorage.setItem('aldigens_active_tab', activeTab);
-  }, [activeTab, isAuthenticated]);
-
-  useEffect(() => {
     const page = PAGE_TITLES[activeTab];
     document.title = page ? `${page} | PT. Aldigens Putera Persada` : 'PT. Aldigens Putera Persada';
-  }, [activeTab]);
+  }, [activeTab, isAuthenticated]);
 
   useEffect(() => {
     const handleGoto = (e) => {
@@ -196,11 +194,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const apiUrl = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
-    axios.get(`${apiUrl}/ping`)
-      .then(response => console.log(response.data))
-      .catch(error => console.error(error));
-
     const handleLogout = () => {
       setIsAuthenticated(false);
     };

@@ -146,7 +146,7 @@ export default function Login({ onLogin }) {
                 <input
                   type="text"
                   required
-                  placeholder="nama@aldigens.co.id"
+                  placeholder="Masukkan email atau username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className={fieldClass}
@@ -163,7 +163,7 @@ export default function Login({ onLogin }) {
                 <input
                   type={showPass ? 'text' : 'password'}
                   required
-                  placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
+                  placeholder="Masukkan kata sandi"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className={`${fieldClass} pr-11`}

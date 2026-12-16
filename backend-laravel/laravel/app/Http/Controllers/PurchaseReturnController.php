@@ -9,9 +9,25 @@ use Illuminate\Support\Facades\DB;
 
 class PurchaseReturnController extends Controller
 {
+    private function formatPurchaseReturn(PurchaseReturn $ret): PurchaseReturn
+    {
+        $ret->return_number = $ret->return_no;
+        $ret->supplier_name = $ret->vendor_name;
+        $ret->ref_document = $ret->invoice_ref;
+        $ret->total_amount = (float) $ret->amount;
+        $ret->notes = $ret->description;
+
+        return $ret;
+    }
+
     public function index()
     {
         $returns = PurchaseReturn::with('items')->latest()->get();
+
+        $returns->transform(function ($ret) {
+            return $this->formatPurchaseReturn($ret);
+        });
+
         return response()->json(['data' => $returns]);
     }
 
@@ -36,7 +52,7 @@ class PurchaseReturnController extends Controller
             DB::beginTransaction();
 
             $calculatedTotal = collect($request->items)->sum(function ($item) {
-                return ($item['qty'] ?? 0) * ($item['unit_price'] ?? 0);
+                return (float) ($item['qty'] ?? 0) * (float) ($item['unit_price'] ?? 0);
             });
 
             $purchaseReturn = PurchaseReturn::create([
@@ -63,14 +79,16 @@ class PurchaseReturnController extends Controller
 
             DB::commit();
 
+            $purchaseReturn->load('items');
+
             return response()->json([
                 'message' => 'Retur pembelian berhasil disimpan.',
-                'data'    => $purchaseReturn->load('items'),
+                'data'    => $this->formatPurchaseReturn($purchaseReturn),
             ], 201);
         } catch (\Exception $e) {
             DB::rollBack();
             return response()->json([
-                'message' => 'Gagal menyimpan retur pembelian.',
+                'message' => 'Gagal menyimpan retur pembelian: ' . $e->getMessage(),
                 'error'   => $e->getMessage(),
             ], 500);
         }
@@ -83,21 +101,29 @@ class PurchaseReturnController extends Controller
         $data = [];
         if ($request->has('status')) $data['status'] = $request->status;
         if ($request->has('settlement_type')) $data['settlement_type'] = $request->settlement_type;
-        if ($request->has('notes')) $data['description'] = $request->notes;
-        if ($request->has('ref_document')) $data['invoice_ref'] = $request->ref_document;
+        if ($request->has('notes') || $request->has('description')) {
+            $data['description'] = $request->input('notes') ?? $request->input('description');
+        }
+        if ($request->has('ref_document') || $request->has('invoice_ref')) {
+            $data['invoice_ref'] = $request->input('ref_document') ?? $request->input('invoice_ref');
+        }
 
         $purchaseReturn->update($data);
+        $purchaseReturn->load('items');
 
         return response()->json([
             'message' => 'Status retur pembelian diperbarui.',
-            'data'    => $purchaseReturn->load('items'),
+            'data'    => $this->formatPurchaseReturn($purchaseReturn),
         ]);
     }
 
     public function destroy($id)
     {
-        $purchaseReturn = PurchaseReturn::findOrFail($id);
-        $purchaseReturn->delete();
+        DB::transaction(function () use ($id) {
+            $purchaseReturn = PurchaseReturn::findOrFail($id);
+            $purchaseReturn->items()->delete();
+            $purchaseReturn->delete();
+        });
 
         return response()->json(['message' => 'Dokumen retur pembelian dihapus.']);
     }

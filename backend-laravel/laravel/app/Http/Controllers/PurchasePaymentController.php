@@ -64,6 +64,11 @@ class PurchasePaymentController extends Controller
 
     public function update(Request $request, $id)
     {
+        $request->validate([
+            'amount' => 'sometimes|required|numeric|min:0.01',
+            'date'   => 'sometimes|required|date',
+        ]);
+
         try {
             $payment = PurchasePayment::findOrFail($id);
             $oldInvoiceRef = $payment->invoice_reference;
@@ -91,6 +96,8 @@ class PurchasePaymentController extends Controller
                 'message' => 'Pembayaran berhasil diperbarui',
                 'data'    => $payment->fresh(),
             ]);
+        } catch (ValidationException|HttpResponseException $e) {
+            throw $e;
         } catch (\Exception $e) {
             return response()->json([
                 'status'  => 'error',
@@ -121,20 +128,29 @@ class PurchasePaymentController extends Controller
             return;
         }
 
-        $invoice = PurchaseInvoice::where('invoice_number', $invoiceNumber)->first();
+        $invoice = PurchaseInvoice::where('invoice_number', $invoiceNumber)
+            ->orWhere('supplier_invoice_number', $invoiceNumber)
+            ->first();
+
         if (!$invoice) {
             return;
         }
 
-        $totalPaid  = (float) PurchasePayment::where('invoice_reference', $invoiceNumber)->sum('amount');
+        $refs = array_values(array_filter(array_unique([
+            $invoice->invoice_number,
+            $invoice->supplier_invoice_number,
+            $invoiceNumber,
+        ])));
+
+        $totalPaid  = (float) PurchasePayment::whereIn('invoice_reference', $refs)->sum('amount');
         $grandTotal = (float) ($invoice->grand_total ?? $invoice->total_amount ?? $invoice->amount ?? 0);
 
         if ($totalPaid <= 0) {
-            $status = 'Unpaid';
+            $status = 'UNPAID';
         } elseif ($grandTotal > 0 && $totalPaid >= $grandTotal) {
-            $status = 'Paid';
+            $status = 'PAID';
         } else {
-            $status = 'Partial';
+            $status = 'PARTIAL';
         }
 
         $updateData = ['status' => $status];

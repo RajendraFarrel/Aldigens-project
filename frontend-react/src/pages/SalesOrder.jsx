@@ -1,10 +1,119 @@
-﻿import { useState, useEffect, useMemo } from 'react';
-import { Search, Plus, MoreVertical, ArrowLeft, Save, Edit3, Trash2, Printer, ShoppingCart, CheckCircle2, Truck, AlertCircle } from 'lucide-react';
-import { getProducts, getCustomers, getCustomerPartNumbers, createDeliveryOrder } from '../services/api';
+﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  Search, Plus, MoreVertical, ArrowLeft, Save, Edit3, Trash2, Printer,
+  ShoppingCart, CheckCircle2, Truck, AlertCircle, List, History, Calendar,
+  ChevronRight, FileText, RefreshCw
+} from 'lucide-react';
+import api, { getProducts, getCustomers, getCustomerPartNumbers, createDeliveryOrder } from '../services/api';
 import { swalError, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
+
+const SO_STORAGE_KEY = 'aldigens_sales_orders';
+
+const MONTHS_ID = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+const isValidDbId = (id) => {
+  const num = Number(id);
+  return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const extractCleanDate = (item) => {
+  const raw = String(item?.date || item?.so_date || item?.created_at || '');
+  return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
+};
+
+const extractYearMonth = (value) => {
+  const m = String(value || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), key: `${m[1]}-${m[2]}` };
+};
+
+const formatMonthLabel = (ymKey) => {
+  const parsed = extractYearMonth(ymKey);
+  if (!parsed) return ymKey;
+  return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
+
+const calcSoGrandTotal = (so) => {
+  if (so.grand_total != null && Number(so.grand_total) > 0) return Number(so.grand_total);
+  let subTotal = 0;
+  let taxAmount = 0;
+  (so.items || []).forEach((it) => {
+    const qty = Number(it.qty ?? it.qty_sent ?? it.quantity ?? 1);
+    const price = Number(it.price ?? it.unit_price ?? 0);
+    const disc = Number(it.disc ?? it.discount ?? 0);
+    const totalItem = qty * price * (1 - disc / 100);
+    subTotal += totalItem;
+    if ((it.tax_code || '').toUpperCase() === 'T') {
+      taxAmount += totalItem * ((so.tax_percentage ?? 11) / 100);
+    }
+  });
+  return subTotal + (so.tax_amount != null ? Number(so.tax_amount) : taxAmount);
+};
+
+const normalizeSalesOrderRecord = (so = {}) => {
+  const rawItems = Array.isArray(so.items) ? so.items : [];
+  const normalizedItems = rawItems.map((i, idx) => ({
+    id: i.id ?? Date.now() + idx,
+    product_id: i.product_id ?? i.product?.id ?? null,
+    code: i.code ?? i.part_number ?? i.product?.part_number ?? '',
+    part_number: i.part_number ?? i.code ?? i.product?.part_number ?? '',
+    name: i.name ?? i.description ?? i.product?.name ?? '',
+    description: i.description ?? i.name ?? i.product?.name ?? '',
+    qty: Number(i.qty ?? i.quantity ?? 1),
+    qty_sent: Number(i.qty_sent ?? 0),
+    unit: i.unit ?? 'PCS',
+    price: Number(i.price ?? i.unit_price ?? 0),
+    unit_price: Number(i.unit_price ?? i.price ?? 0),
+    disc: Number(i.disc ?? i.discount ?? 0),
+    tax_code: (i.tax_code ?? '').toUpperCase(),
+    current_stock: Number(i.current_stock ?? i.product?.stock ?? 0),
+  }));
+
+  const cleanDate = extractCleanDate(so) || new Date().toISOString().split('T')[0];
+  const soNumber = so.soNo ?? so.so_number ?? '-';
+  const custName = so.customer ?? so.customer_name ?? '-';
+  const shipAddress = so.shipTo ?? so.customer_address ?? '';
+  const poNumber = so.client_po_number ?? so.refPo ?? so.ref_po ?? so.reff_po ?? so.customer_po ?? '';
+  const estDeliv = so.estDate ?? so.est_delivery_date ?? cleanDate;
+  const courier = so.sentBy ?? so.delivery_by ?? 'Kurir Perusahaan';
+  const salesName = so.salesman ?? so.admin_sales ?? 'Diah Ayu Komala';
+  const memoText = so.keterangan ?? so.subject ?? '';
+
+  return {
+    ...so,
+    id: so.id ?? `so-${Date.now()}`,
+    soNo: soNumber,
+    so_number: soNumber,
+    date: cleanDate,
+    so_date: cleanDate,
+    customer: custName,
+    customer_name: custName,
+    shipTo: shipAddress,
+    customer_address: shipAddress,
+    refPo: poNumber === '-' ? '' : poNumber,
+    client_po_number: poNumber || '-',
+    terms: (so.terms ?? 'CASH').toUpperCase(),
+    estDate: estDeliv,
+    est_delivery_date: estDeliv,
+    sentBy: courier,
+    delivery_by: courier,
+    salesman: salesName,
+    status: so.status ?? 'Disetujui',
+    keterangan: memoText,
+    subject: memoText,
+    tax_percentage: Number(so.tax_percentage ?? 11),
+    sub_total: Number(so.sub_total ?? 0),
+    tax_amount: Number(so.tax_amount ?? 0),
+    grand_total: calcSoGrandTotal({ ...so, items: normalizedItems }),
+    items: normalizedItems,
+  };
+};
 
 const PRINT_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
@@ -29,7 +138,7 @@ const pDate = (value) => {
 
 const normalizeSalesOrderForPrint = (so = {}) => {
   const items = (so.items || []).map((i) => {
-    const qty = Number(i.qty ?? i.qty_sent ?? i.quantity ?? 1);
+    const qty = Number(i.qty ?? i.quantity ?? 1);
     const price = Number(i.price ?? i.unit_price ?? 0);
     const disc = Number(i.disc ?? i.discount ?? 0);
     const gross = qty * price;
@@ -57,11 +166,11 @@ const normalizeSalesOrderForPrint = (so = {}) => {
   return {
     number: so.soNo || so.so_number || '-',
     date: pDate(so.date || so.so_date),
-    refPo: so.refPo || so.reff_po || so.customer_po || so.ref_po || '-',
-    terms: so.terms || 'Net 30',
+    refPo: so.client_po_number || so.refPo || so.reff_po || so.customer_po || so.ref_po || '-',
+    terms: so.terms || 'CASH',
     estDate: pDate(so.estDate || so.est_delivery_date),
-    sentBy: so.sentBy || '-',
-    salesman: so.salesman || so.admin_sales || '-',
+    sentBy: so.sentBy || so.delivery_by || '-',
+    salesman: so.salesman || '-',
     customer,
     customerAddress: so.customer_address || shipTo,
     shipTo,
@@ -78,7 +187,7 @@ const normalizeSalesOrderForPrint = (so = {}) => {
 const PRINT_SO_STYLE = `
   @page { size: A4 portrait; margin: 0; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; }
+  html, body { margin: 0; padding: 0; background: #fff; }
   body { font-family: Arial, Helvetica, sans-serif; font-size: 10px; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .page { padding: 10mm 14mm; }
   .head { display: flex; justify-content: space-between; align-items: flex-start; }
@@ -235,46 +344,124 @@ ${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(
 }
 
 function printSalesOrderDocument(so, logoUrl) {
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) {
-    alert('Pop-up diblokir browser. Izinkan pop-up untuk mencetak Sales Order.');
-    return;
+  if (!so) return;
+
+  const htmlContent = buildSalesOrderHtml(so, { autoPrint: false, logoUrl });
+
+  const oldFrame = document.getElementById('print-so-frame');
+  if (oldFrame) oldFrame.remove();
+
+  const iframe = document.createElement('iframe');
+  iframe.id = 'print-so-frame';
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.style.visibility = 'hidden';
+  document.body.appendChild(iframe);
+
+  const frameDoc = iframe.contentWindow || iframe.contentDocument;
+  const doc = frameDoc.document || frameDoc;
+
+  doc.open();
+  doc.write(htmlContent);
+  doc.close();
+
+  let printed = false;
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
+    try {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    } catch {
+      swalError('Gagal Cetak', 'Browser tidak mendukung cetak otomatis di perangkat ini.');
+    }
+  };
+
+  const img = doc.querySelector('img.logo');
+  if (img && !img.complete) {
+    img.onload = triggerPrint;
+    img.onerror = triggerPrint;
+    setTimeout(triggerPrint, 800);
+  } else {
+    setTimeout(triggerPrint, 250);
   }
-  printWindow.document.write(buildSalesOrderHtml(so, { autoPrint: true, logoUrl }));
-  printWindow.document.close();
 }
 
 export default function SalesOrder() {
+  const currentYear = new Date().getFullYear();
+  const currentMonth = new Date().getMonth() + 1;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState('list');
+  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
+  const [monthFilter, setMonthFilter] = useState('ALL');
+  const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
+  const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
   const [activeMenuId, setActiveMenuId] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  const [loadingSO, setLoadingSO] = useState(false);
+  const [savingSO, setSavingSO] = useState(false);
 
   const [masterProducts, setMasterProducts] = useState([]);
   const [masterCustomers, setMasterCustomers] = useState([]);
   const [customerParts, setCustomerParts] = useState([]);
-  const [loadingProducts, setLoadingProducts] = useState(false);
 
   const [salesOrders, setSalesOrders] = useState(() => {
-    const saved = localStorage.getItem('aldigens_sales_orders') || localStorage.getItem('sales_orders');
+    const saved = localStorage.getItem(SO_STORAGE_KEY) || localStorage.getItem('sales_orders');
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { console.error("Gagal parse localStorage SO", e); }
+      try {
+        const parsed = JSON.parse(saved);
+        return Array.isArray(parsed) ? parsed.map(normalizeSalesOrderRecord) : [];
+      } catch {
+        return [];
+      }
     }
     return [];
   });
 
-  useEffect(() => {
-    fetchMasterProducts();
-    fetchMasterCustomers();
-    fetchCustomerParts();
+  const fetchSalesOrders = useCallback(async (silent = false) => {
+    if (!silent) setLoadingSO(true);
+    try {
+      const res = await api.get('/sales-orders', { timeout: 8000 });
+      const rawData = res.data?.data?.data || res.data?.data || res.data || [];
+      const apiList = Array.isArray(rawData) ? rawData.map(normalizeSalesOrderRecord) : [];
+
+      setSalesOrders((prevLocal) => {
+        const map = new Map();
+        apiList.forEach((so) => {
+          const key = so.soNo || so.id;
+          if (key) map.set(key, so);
+        });
+        prevLocal.forEach((localSo) => {
+          const key = localSo.soNo || localSo.id;
+          if (key && !map.has(key) && !isValidDbId(localSo.id)) {
+            map.set(key, localSo);
+          }
+        });
+        const merged = Array.from(map.values());
+        localStorage.setItem(SO_STORAGE_KEY, JSON.stringify(merged));
+        return merged;
+      });
+    } catch (err) {
+      console.error('Gagal memuat Sales Order dari server:', err.response?.data || err.message);
+    } finally {
+      setLoadingSO(false);
+    }
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('aldigens_sales_orders', JSON.stringify(salesOrders));
-  }, [salesOrders]);
+    fetchSalesOrders();
+    fetchMasterProducts();
+    fetchMasterCustomers();
+    fetchCustomerParts();
+  }, [fetchSalesOrders]);
 
   const fetchMasterProducts = async () => {
-    setLoadingProducts(true);
     try {
       const res = await getProducts('');
       let prods = res.data?.data || res.data || [];
@@ -283,8 +470,6 @@ export default function SalesOrder() {
     } catch {
       const fallback = JSON.parse(localStorage.getItem('aldigens_products') || '[]');
       setMasterProducts(fallback);
-    } finally {
-      setLoadingProducts(false);
     }
   };
 
@@ -312,15 +497,78 @@ export default function SalesOrder() {
     }
   };
 
+  const availableMonthOptions = useMemo(() => {
+    const set = new Set();
+    salesOrders.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) set.add(ym.key);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [salesOrders]);
+
   const filteredSalesOrders = useMemo(() => {
-    return salesOrders.filter(item =>
-      (item.soNo || item.so_number || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.customer || item.customer_name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (item.refPo || '').toLowerCase().includes(searchTerm.toLowerCase())
-    );
-  }, [salesOrders, searchTerm]);
+    return salesOrders.filter((item) => {
+      if (monthFilter !== 'ALL') {
+        const ym = extractYearMonth(extractCleanDate(item));
+        if (ym?.key !== monthFilter) return false;
+      }
+
+      const keyword = searchTerm.toLowerCase();
+      return (
+        (item.soNo || item.so_number || '').toLowerCase().includes(keyword) ||
+        (item.customer || item.customer_name || '').toLowerCase().includes(keyword) ||
+        (item.client_po_number || item.refPo || item.reff_po || item.customer_po || '').toLowerCase().includes(keyword)
+      );
+    });
+  }, [salesOrders, searchTerm, monthFilter]);
 
   const pagination = usePagination(filteredSalesOrders, 10);
+
+  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
+  const availableYears = useMemo(() => {
+    const years = new Set([currentYear]);
+    salesOrders.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) years.add(ym.year);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [salesOrders, currentYear]);
+
+  const monthlyHistoryRecords = useMemo(() => {
+    const maxMonth = selectedHistoryYear === currentYear ? currentMonth : 12;
+    const grouped = new Map();
+
+    salesOrders.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (!ym || ym.year !== selectedHistoryYear) return;
+      if (!grouped.has(ym.key)) grouped.set(ym.key, []);
+      grouped.get(ym.key).push(item);
+    });
+
+    const records = [];
+    for (let m = maxMonth; m >= 1; m -= 1) {
+      const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
+      const list = grouped.get(key) || [];
+      const totalItems = list.reduce(
+        (sum, so) => sum + (so.items || []).reduce((s, it) => s + Number(it.qty ?? it.qty_sent ?? 0), 0),
+        0
+      );
+      const totalAmount = list.reduce((sum, so) => sum + calcSoGrandTotal(so), 0);
+
+      records.push({
+        key,
+        month: m,
+        year: selectedHistoryYear,
+        label: `${MONTHS_ID[m - 1]} ${selectedHistoryYear}`,
+        isPastMonth: selectedHistoryYear < currentYear || m < currentMonth,
+        items: list,
+        totalSO: list.length,
+        totalItems,
+        totalAmount,
+      });
+    }
+    return records;
+  }, [salesOrders, selectedHistoryYear, currentYear, currentMonth]);
 
   const generateNewSoNumber = (targetDate = null) => {
     const d = targetDate ? new Date(targetDate) : new Date();
@@ -348,7 +596,7 @@ export default function SalesOrder() {
     customer: '',
     shipTo: '',
     refPo: '',
-    terms: 'Net 30',
+    terms: 'CASH',
     estDate: new Date().toISOString().split('T')[0],
     sentBy: 'Kurir Perusahaan',
     salesman: 'Diah Ayu Komala',
@@ -389,7 +637,7 @@ export default function SalesOrder() {
       customer: '',
       shipTo: '',
       refPo: '',
-      terms: 'Net 30',
+      terms: 'CASH',
       estDate: todayStr,
       sentBy: 'Kurir Perusahaan',
       salesman: 'Diah Ayu Komala',
@@ -402,21 +650,26 @@ export default function SalesOrder() {
   };
 
   const handleOpenEditForm = (item) => {
-    setEditingId(item.id);
+    const norm = normalizeSalesOrderRecord(item);
+    setEditingId(norm.id);
     setFormData({
-      ...item,
-      soNo: item.soNo || item.so_number || generateNewSoNumber(item.date),
-      customer: item.customer || item.customer_name || '',
-      shipTo: item.shipTo || item.customer_address || '',
-      refPo: item.refPo || item.reff_po || item.customer_po || '',
-      salesman: item.salesman || item.admin_sales || 'Diah Ayu Komala',
-      keterangan: item.keterangan || item.subject || '',
-      tax_percentage: item.tax_percentage ?? 11,
-      items: (item.items || []).map(i => ({
+      ...norm,
+      soNo: norm.soNo || generateNewSoNumber(norm.date),
+      customer: norm.customer === '-' ? '' : norm.customer,
+      shipTo: norm.shipTo || '',
+      refPo: norm.refPo || (norm.client_po_number === '-' ? '' : norm.client_po_number) || '',
+      terms: (norm.terms || 'CASH').toUpperCase(),
+      estDate: norm.estDate || norm.date || new Date().toISOString().split('T')[0],
+      sentBy: norm.sentBy || 'Kurir Perusahaan',
+      salesman: norm.salesman || 'Diah Ayu Komala',
+      keterangan: norm.keterangan || '',
+      tax_percentage: norm.tax_percentage ?? 11,
+      items: (norm.items || []).map(i => ({
         id: i.id || Date.now() + Math.random(),
+        product_id: i.product_id || null,
         code: i.code || i.part_number || '',
         name: i.name || i.description || '',
-        qty: i.qty || i.qty_sent || 1,
+        qty: i.qty || 1,
         unit: i.unit || 'PCS',
         price: i.price || i.unit_price || 0,
         disc: i.disc || 0,
@@ -486,6 +739,7 @@ export default function SalesOrder() {
 
       return {
         ...p,
+        _product_id: matchedInv?.id || p.product_id || null,
         _part_number: partNum,
         _description: p.item_description || p.description || p.name || matchedInv?.name || '',
         _price: p.selling_price || p.price || p.unit_price || 0,
@@ -502,7 +756,7 @@ export default function SalesOrder() {
     }
     setFormData({
       ...formData,
-      items: [...formData.items, { id: Date.now(), code: '', name: '', qty: 1, unit: 'PCS', price: 0, disc: 0, tax_code: '', current_stock: 0 }]
+      items: [...formData.items, { id: Date.now(), product_id: null, code: '', name: '', qty: 1, unit: 'PCS', price: 0, disc: 0, tax_code: '', current_stock: 0 }]
     });
   };
 
@@ -526,6 +780,7 @@ export default function SalesOrder() {
             );
 
             if (matched) {
+              updated.product_id = matched._product_id || null;
               updated.code = matched._part_number || value;
               updated.name = matched._description || '';
               updated.unit = matched._unit || 'PCS';
@@ -540,7 +795,7 @@ export default function SalesOrder() {
     });
   };
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
     if (!formData.customer.trim()) {
       swalError('Perhatian', 'Nama Pelanggan wajib diisi!');
@@ -551,48 +806,105 @@ export default function SalesOrder() {
       return;
     }
 
+    setSavingSO(true);
     const currentSoNo = formData.soNo || generateNewSoNumber(formData.date);
     const { subTotal, taxAmount, grandTotal } = calculatedTotals;
     const effectiveTaxPct = taxAmount > 0 ? Number(formData.tax_percentage || 11) : 0;
 
-    const payload = {
-      ...formData,
-      soNo: currentSoNo,
+    const normalizedItemsPayload = formData.items.map((it) => {
+      const qtyNum = Number(it.qty || 1);
+      const priceNum = Number(it.price || 0);
+      const discNum = Number(it.disc || 0);
+      const amountNum = qtyNum * priceNum * (1 - discNum / 100);
+      return {
+        product_id: it.product_id || null,
+        part_number: it.code || it.part_number || '-',
+        code: it.code || it.part_number || '-',
+        description: it.name || it.description || '-',
+        name: it.name || it.description || '-',
+        qty: qtyNum,
+        unit: it.unit || 'PCS',
+        unit_price: priceNum,
+        price: priceNum,
+        disc: discNum,
+        tax_code: (it.tax_code || '').toUpperCase(),
+        amount: amountNum,
+      };
+    });
+
+    const apiPayload = {
       so_number: currentSoNo,
+      client_po_number: formData.refPo || '-',
+      so_date: formData.date,
+      est_delivery_date: formData.estDate,
       customer_name: formData.customer,
       customer_address: formData.shipTo,
-      customer_po: formData.refPo,
-      ref_po: formData.refPo,
+      terms: formData.terms,
+      delivery_by: formData.sentBy,
+      salesman: formData.salesman,
       subject: formData.keterangan,
-      tax_percentage: effectiveTaxPct,
+      status: formData.status || 'Disetujui',
       sub_total: subTotal,
+      tax_percentage: effectiveTaxPct,
       tax_amount: taxAmount,
       grand_total: grandTotal,
-      items: formData.items.map(it => ({
-        ...it,
-        part_number: it.code || it.part_number,
-        description: it.name || it.description,
-        qty_sent: it.qty || 1,
-        unit_price: it.price || 0,
-        tax_code: (it.tax_code || '').toUpperCase()
-      }))
+      items: normalizedItemsPayload,
     };
 
-    if (editingId) {
-      setSalesOrders(salesOrders.map(item => item.id === editingId ? { ...item, ...payload } : item));
-      swalToast('Sales Order berhasil diperbarui', 'success');
-    } else {
-      setSalesOrders([{ id: Date.now(), ...payload }, ...salesOrders]);
-      swalToast('Sales Order berhasil disimpan', 'success');
+    try {
+      let savedRecord = null;
+      if (isValidDbId(editingId)) {
+        const res = await api.put(`/sales-orders/${editingId}`, apiPayload, { timeout: 10000 });
+        savedRecord = res.data?.data || res.data || { id: editingId, ...apiPayload };
+      } else {
+        const res = await api.post('/sales-orders', apiPayload, { timeout: 10000 });
+        savedRecord = res.data?.data || res.data || { id: Date.now(), ...apiPayload };
+      }
+
+      const normSaved = normalizeSalesOrderRecord({
+        ...apiPayload,
+        ...savedRecord,
+        items: Array.isArray(savedRecord?.items) && savedRecord.items.length > 0
+          ? savedRecord.items
+          : formData.items,
+      });
+
+      const updatedList = editingId
+        ? salesOrders.map((item) => (item.id === editingId ? normSaved : item))
+        : [normSaved, ...salesOrders.filter((item) => item.soNo !== normSaved.soNo)];
+
+      setSalesOrders(updatedList);
+      localStorage.setItem(SO_STORAGE_KEY, JSON.stringify(updatedList));
+      swalToast(editingId ? 'Sales Order berhasil diperbarui' : 'Sales Order berhasil disimpan', 'success');
+      fetchSalesOrders(true);
+      setViewMode('list');
+    } catch (error) {
+      console.error('GAGAL SIMPAN SALES ORDER:', error.response?.data || error.message);
+      const serverMsg =
+        error.response?.data?.message ||
+        (error.response?.data?.errors ? Object.values(error.response.data.errors).flat().join(', ') : null) ||
+        error.message;
+      swalError('Gagal Menyimpan ke Server', `Server menolak data SO: ${serverMsg}`);
+    } finally {
+      setSavingSO(false);
     }
-    setViewMode('list');
   };
 
-  const handleDelete = (id) => {
-    if (window.confirm('Apakah Anda yakin ingin menghapus Sales Order ini?')) {
-      setSalesOrders(salesOrders.filter(item => item.id !== id));
-      setActiveMenuId(null);
+  const handleDelete = async (id) => {
+    if (!window.confirm('Apakah Anda yakin ingin menghapus Sales Order ini?')) return;
+    setActiveMenuId(null);
+
+    try {
+      if (isValidDbId(id)) {
+        await api.delete(`/sales-orders/${id}`, { timeout: 8000 });
+      }
+      const updated = salesOrders.filter((item) => item.id !== id);
+      setSalesOrders(updated);
+      localStorage.setItem(SO_STORAGE_KEY, JSON.stringify(updated));
       swalToast('Sales Order dihapus', 'success');
+    } catch (error) {
+      const serverMsg = error.response?.data?.message || error.message;
+      swalError('Gagal Menghapus', `Server gagal menghapus SO: ${serverMsg}`);
     }
   };
 
@@ -600,7 +912,7 @@ export default function SalesOrder() {
     setActiveMenuId(null);
 
     const soNumber = item.soNo || item.so_number || item.id || 'SO-UNKNOWN';
-    const customerPo = item.refPo || item.reff_po || item.customer_po || item.ref_po || '-';
+    const customerPo = item.client_po_number || item.refPo || item.reff_po || item.customer_po || item.ref_po || '-';
 
     if (!window.confirm(`Proses Sales Order ${soNumber} menjadi Delivery Order (Surat Jalan)?`)) {
       return;
@@ -610,7 +922,7 @@ export default function SalesOrder() {
     const hasTax = Number(item.tax_amount || 0) > 0;
 
     const payload = {
-      sales_order_id: null,
+      sales_order_id: isValidDbId(item.id) ? Number(item.id) : null,
       do_number: uniqueDoNumber,
       so_number: soNumber,
       ref_po: customerPo,
@@ -618,15 +930,16 @@ export default function SalesOrder() {
       do_date: new Date().toISOString().split('T')[0],
       customer_name: item.customer || item.customer_name || 'Pelanggan',
       delivery_address: item.shipTo || item.customer_address || 'Jakarta',
-      vehicle_number: item.sentBy || 'B 1234 SZT',
-      driver_name: 'Kurir Perusahaan',
+      vehicle_number: item.sentBy || 'Kurir Perusahaan',
+      driver_name: item.sentBy || 'Kurir Perusahaan',
       notes: 'Barang dikirim berdasarkan SO: ' + soNumber,
       tax_percentage: hasTax ? Number(item.tax_percentage || 11) : 0,
       status: 'Draft',
       items: (item.items || []).map(i => ({
+        sales_order_item_id: isValidDbId(i.id) ? Number(i.id) : null,
         part_number: i.code || i.part_number || '-',
         description: i.name || i.description || '-',
-        qty_sent: i.qty || i.qty_sent || 1,
+        qty_sent: i.qty || 1,
         unit: i.unit || 'PCS',
         unit_price: i.price || i.unit_price || 0,
         tax_code: i.tax_code || ''
@@ -645,7 +958,7 @@ export default function SalesOrder() {
 
   const handlePrint = (item) => {
     setActiveMenuId(null);
-    const logoUrl = new URL(logoAldigens, window.location.href).href;
+    const logoUrl = new URL(logoAldigens, window.location.origin).href;
     printSalesOrderDocument(item, logoUrl);
   };
 
@@ -699,6 +1012,16 @@ export default function SalesOrder() {
                 />
               </div>
               <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Est. Tgl Kirim</label>
+                <input
+                  type="date"
+                  value={formData.estDate}
+                  onChange={(e) => setFormData({ ...formData, estDate: e.target.value })}
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Nama Pelanggan <span className="text-red-500">*</span></label>
                 <select
                   required
@@ -713,25 +1036,49 @@ export default function SalesOrder() {
                   })}
                 </select>
               </div>
-
               <div className="md:col-span-2">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Alamat Kirim (Ship To)</label>
                 <input type="text" placeholder="Alamat pengiriman otomatis..." value={formData.shipTo} onChange={(e) => setFormData({...formData, shipTo: e.target.value})} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white" />
               </div>
+
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400 mb-2">No. PO Pelanggan (Customer PO)</label>
                 <input type="text" placeholder="Masukkan Nomor PO Pelanggan..." value={formData.refPo} onChange={(e) => setFormData({...formData, refPo: e.target.value})} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white" />
               </div>
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Term Pembayaran</label>
-                <input type="text" value={formData.terms} onChange={(e) => setFormData({...formData, terms: e.target.value})} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white" />
+                <select
+                  value={formData.terms}
+                  onChange={(e) => setFormData({ ...formData, terms: e.target.value })}
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white cursor-pointer"
+                >
+                  <option value="CASH">CASH</option>
+                  <option value="NET 7">NET 7</option>
+                  <option value="NET 14">NET 14</option>
+                  <option value="NET 21">NET 21</option>
+                  <option value="NET 30">NET 30</option>
+                  <option value="NET 45">NET 45</option>
+                  <option value="NET 60">NET 60</option>
+                  <option value="FOB">FOB</option>
+                </select>
               </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Dikirim Oleh</label>
+                <input
+                  type="text"
+                  placeholder="Contoh: Kurir Perusahaan, Ekspedisi"
+                  value={formData.sentBy}
+                  onChange={(e) => setFormData({ ...formData, sentBy: e.target.value })}
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Salesman</label>
                 <input type="text" value={formData.salesman} onChange={(e) => setFormData({...formData, salesman: e.target.value})} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white" />
               </div>
 
-              <div className="md:col-span-3 mt-2">
+              <div className="md:col-span-2">
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Keterangan / Memo</label>
                 <textarea
                   rows="2"
@@ -810,7 +1157,7 @@ export default function SalesOrder() {
                             <input required type="text" placeholder="Nama barang..." value={item.name || item.description || ''} onChange={(e) => handleItemChange(item.id, 'name', e.target.value)} className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white" />
                           </td>
                           <td className="px-4 py-3">
-                            <input required type="number" min="1" value={item.qty || item.qty_sent || 1} onChange={(e) => handleItemChange(item.id, 'qty', Number(e.target.value))} className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white text-center" />
+                            <input required type="number" min="1" value={item.qty || 1} onChange={(e) => handleItemChange(item.id, 'qty', Number(e.target.value))} className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white text-center" />
                           </td>
                           <td className="px-4 py-3">
                             <select value={item.unit || 'PCS'} onChange={(e) => handleItemChange(item.id, 'unit', e.target.value)} className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 dark:text-white cursor-pointer">
@@ -876,8 +1223,9 @@ export default function SalesOrder() {
 
             <div className="flex justify-end gap-3 pt-4 border-t border-slate-200 dark:border-slate-800 mt-6">
               <button type="button" onClick={() => setViewMode('list')} className="px-6 py-2.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl font-medium transition cursor-pointer">Batal</button>
-              <button type="submit" className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/25 transition cursor-pointer">
-                <Save className="h-4 w-4" /> Simpan Sales Order
+              <button type="submit" disabled={savingSO} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-blue-500/25 transition cursor-pointer">
+                {savingSO ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                <span>{savingSO ? 'Menyimpan...' : 'Simpan Sales Order'}</span>
               </button>
             </div>
           </form>
@@ -887,117 +1235,375 @@ export default function SalesOrder() {
   }
 
   return (
-    <div className="p-6">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800">
-        <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="relative">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Cari no. SO atau pelanggan..."
-                className="pl-10 pr-4 py-2.5 w-full sm:w-80 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-slate-200"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-            </div>
-          </div>
+    <div className="p-6 space-y-4">
+      {/* Switcher Tab Daftar & History Per Bulan */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('list')}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+              activeTab === 'list'
+                ? 'bg-blue-600 text-white shadow'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+            }`}
+          >
+            <List className="h-4 w-4" />
+            <span>Daftar Sales Order</span>
+            <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/20' : 'bg-slate-200 dark:bg-slate-700'}`}>
+              {salesOrders.length}
+            </span>
+          </button>
 
-          <button type="button" onClick={handleOpenAddForm} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-lg shadow-blue-500/25 transition cursor-pointer">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('history');
+              setExpandedHistoryMonthKey(null);
+            }}
+            className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+              activeTab === 'history'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+            }`}
+          >
+            <History className="h-4 w-4" />
+            <span>History Per Bulan</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => fetchSalesOrders(false)}
+            title="Refresh data dari server"
+            className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl transition cursor-pointer"
+          >
+            <RefreshCw className={`h-4 w-4 ${loadingSO ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenAddForm}
+            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl text-sm font-semibold shadow-lg shadow-blue-500/25 transition cursor-pointer"
+          >
             <Plus className="h-4 w-4" />
             Buat Sales Order (SO) Baru
           </button>
         </div>
-
-        <div className="overflow-x-auto min-h-[350px]">
-          <table className="w-full text-left text-sm whitespace-nowrap">
-            <thead className="bg-slate-50 dark:bg-slate-950/50 text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 text-xs uppercase font-semibold">
-              <tr>
-                <th className="px-6 py-3.5">Tanggal</th>
-                <th className="px-6 py-3.5">No. SO</th>
-                <th className="px-6 py-3.5">Pelanggan</th>
-                <th className="px-6 py-3.5">No. PO Pelanggan</th>
-                <th className="px-6 py-3.5">Salesman</th>
-                <th className="px-6 py-3.5">Status</th>
-                <th className="px-6 py-3.5 text-center">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
-              {pagination.paginatedItems.length === 0 ? (
-                <tr>
-                  <td colSpan="7" className="px-6 py-12 text-center text-slate-400">
-                    Tidak ada data Sales Order ditemukan.
-                  </td>
-                </tr>
-              ) : pagination.paginatedItems.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition relative">
-                  <td className="px-6 py-4">{item.date || '-'}</td>
-                  <td className="px-6 py-4 font-bold font-mono text-blue-600 dark:text-blue-400">{item.soNo || item.so_number}</td>
-                  <td className="px-6 py-4 font-semibold text-slate-800 dark:text-slate-100">{item.customer || item.customer_name}</td>
-                  <td className="px-6 py-4 text-blue-600 dark:text-blue-400 font-medium">{item.refPo || item.reff_po || item.customer_po || '-'}</td>
-                  <td className="px-6 py-4">{item.salesman || item.admin_sales || 'Administrator'}</td>
-                  <td className="px-6 py-4">
-                    <span className="px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 w-max bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {item.status || 'Disetujui'}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4 text-center relative">
-                    <button
-                      type="button"
-                      onClick={() => setActiveMenuId(activeMenuId === item.id ? null : item.id)}
-                      className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                    >
-                      <MoreVertical className="h-4 w-4 inline" />
-                    </button>
-
-                    {activeMenuId === item.id && (
-                      <div className="absolute right-12 top-10 w-44 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-20 text-left">
-                        <button
-                          type="button"
-                          onClick={() => handleConvertToDO(item)}
-                          className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-blue-50 dark:hover:bg-blue-950/30 text-blue-600 dark:text-blue-400 cursor-pointer"
-                        >
-                          <Truck className="h-4 w-4" /> Proses ke DO
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditForm(item)}
-                          className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-                        >
-                          <Edit3 className="h-4 w-4 text-blue-500" /> Edit SO
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePrint(item)}
-                          className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-                        >
-                          <Printer className="h-4 w-4 text-emerald-500" /> Cetak Dokumen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(item.id)}
-                          className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 border-t border-slate-100 dark:border-slate-700 cursor-pointer"
-                        >
-                          <Trash2 className="h-4 w-4" /> Hapus SO
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <Pagination
-          currentPage={pagination.currentPage}
-          totalItems={pagination.totalItems}
-          pageSize={pagination.pageSize}
-          onPageChange={pagination.setCurrentPage}
-          onPageSizeChange={pagination.setPageSize}
-        />
       </div>
+
+      {activeTab === 'list' ? (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800">
+          <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Cari no. SO atau pelanggan..."
+                  className="pl-10 pr-4 py-2.5 w-full sm:w-80 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-slate-200"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-slate-400" />
+                <select
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    pagination.setCurrentPage(1);
+                  }}
+                  className="px-3 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  {availableMonthOptions.map((ymKey) => (
+                    <option key={ymKey} value={ymKey}>
+                      {formatMonthLabel(ymKey)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto min-h-[350px]">
+            <table className="w-full text-left text-sm whitespace-nowrap">
+              <thead className="bg-slate-50 dark:bg-slate-950/50 text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 text-xs uppercase font-semibold">
+                <tr>
+                  <th className="px-6 py-3.5">Tanggal</th>
+                  <th className="px-6 py-3.5">No. SO</th>
+                  <th className="px-6 py-3.5">Pelanggan</th>
+                  <th className="px-6 py-3.5">No. PO Pelanggan</th>
+                  <th className="px-6 py-3.5">Est. Tgl Kirim</th>
+                  <th className="px-6 py-3.5">Salesman</th>
+                  <th className="px-6 py-3.5">Status</th>
+                  <th className="px-6 py-3.5 text-center">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
+                {loadingSO && salesOrders.length === 0 ? (
+                  <tr>
+                    <td colSpan="8" className="px-6 py-12 text-center text-slate-400">
+                      <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data Sales Order...
+                    </td>
+                  </tr>
+                ) : pagination.paginatedItems.length === 0 ? (
+                  <tr>
+                    <td colSpan="8" className="px-6 py-12 text-center text-slate-400">
+                      Tidak ada data Sales Order ditemukan.
+                    </td>
+                  </tr>
+                ) : pagination.paginatedItems.map((item) => (
+                  <tr key={item.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition relative">
+                    <td className="px-6 py-4">{item.date || '-'}</td>
+                    <td className="px-6 py-4 font-bold font-mono text-blue-600 dark:text-blue-400">{item.soNo || item.so_number}</td>
+                    <td className="px-6 py-4 font-semibold text-slate-800 dark:text-slate-100">{item.customer || item.customer_name}</td>
+                    <td className="px-6 py-4 text-blue-600 dark:text-blue-400 font-medium">{item.client_po_number || item.refPo || '-'}</td>
+                    <td className="px-6 py-4">{item.estDate || item.est_delivery_date || '-'}</td>
+                    <td className="px-6 py-4">{item.salesman || 'Administrator'}</td>
+                    <td className="px-6 py-4">
+                      <span className="px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 w-max bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {item.status || 'Disetujui'}
+                      </span>
+                    </td>
+                    <td className="px-6 py-4 text-center relative">
+                      <button
+                        type="button"
+                        onClick={() => setActiveMenuId(activeMenuId === item.id ? null : item.id)}
+                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                      >
+                        <MoreVertical className="h-4 w-4 inline" />
+                      </button>
+
+                      {activeMenuId === item.id && (
+                        <div className="absolute right-12 top-10 w-44 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-20 text-left">
+                          <button
+                            type="button"
+                            onClick={() => handleConvertToDO(item)}
+                            className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-blue-50 dark:hover:bg-blue-950/30 text-blue-600 dark:text-blue-400 cursor-pointer"
+                          >
+                            <Truck className="h-4 w-4" /> Proses ke DO
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditForm(item)}
+                            className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            <Edit3 className="h-4 w-4 text-blue-500" /> Edit SO
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePrint(item)}
+                            className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            <Printer className="h-4 w-4 text-emerald-500" /> Cetak Dokumen
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(item.id)}
+                            className="w-full px-4 py-2 text-xs font-medium flex items-center gap-2.5 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-rose-600 dark:text-rose-400 border-t border-slate-100 dark:border-slate-700 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" /> Hapus SO
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            currentPage={pagination.currentPage}
+            totalItems={pagination.totalItems}
+            pageSize={pagination.pageSize}
+            onPageChange={pagination.setCurrentPage}
+            onPageSizeChange={pagination.setPageSize}
+          />
+        </div>
+      ) : (
+        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
+        <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                Catatan History Sales Order Per Bulan
+              </h2>
+              <p className="text-xs text-slate-500">
+                Rekap pesanan penjualan otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 uppercase">Tahun:</span>
+              <select
+                value={selectedHistoryYear}
+                onChange={(e) => {
+                  setSelectedHistoryYear(Number(e.target.value));
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-xl text-sm font-semibold"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>{yr}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+            <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800">
+              <thead className="bg-slate-50 dark:bg-slate-950/60">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Jumlah SO</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Total Qty Item</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-500 uppercase">Total Nilai Penjualan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Catatan / Detail</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
+                {monthlyHistoryRecords.map((rec) => {
+                  const isSelected = expandedHistoryMonthKey === rec.key;
+                  return (
+                    <React.Fragment key={rec.key}>
+                      <tr
+                        onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
+                        className={`transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                            <span>{rec.label}</span>
+                            {rec.isPastMonth ? (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                Arsip Bulan Lalu
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                                Bulan Berjalan
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-700 dark:text-slate-200 font-semibold">
+                          {rec.totalSO} SO
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-600 dark:text-slate-300">
+                          {rec.totalItems.toLocaleString('id-ID')} Unit/Pcs
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-blue-600 dark:text-blue-400">
+                          Rp {formatRupiah(rec.totalAmount)}
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isSelected && (
+                        <tr>
+                          <td colSpan={5} className="p-4 bg-slate-50 dark:bg-slate-950/60 border-t border-indigo-200 dark:border-indigo-900">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 shadow-xs">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+                                <div>
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                    Rincian Sales Order — {rec.label}
+                                  </h3>
+                                  <p className="text-xs text-slate-500">
+                                    Total {rec.totalSO} pesanan • Total Nilai: Rp {formatRupiah(rec.totalAmount)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedHistoryMonthKey(null)}
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                                >
+                                  Tutup
+                                </button>
+                              </div>
+
+                              {rec.items.length === 0 ? (
+                                <p className="text-sm text-slate-400 py-4 text-center">
+                                  Tidak ada catatan Sales Order pada bulan {rec.label}.
+                                </p>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                                    <thead>
+                                      <tr className="text-left text-xs uppercase text-slate-400">
+                                        <th className="py-2 px-3">Tanggal</th>
+                                        <th className="py-2 px-3">No. SO</th>
+                                        <th className="py-2 px-3">Pelanggan</th>
+                                        <th className="py-2 px-3">No. PO Pelanggan</th>
+                                        <th className="py-2 px-3 text-right">Total</th>
+                                        <th className="py-2 px-3 text-center">Aksi</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                      {rec.items.map((soItem, i) => (
+                                        <tr key={soItem.id || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                          <td className="py-2 px-3 text-slate-500 whitespace-nowrap">{extractCleanDate(soItem)}</td>
+                                          <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                                            {soItem.soNo || soItem.so_number}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-700 dark:text-slate-200 font-medium">{soItem.customer || soItem.customer_name}</td>
+                                          <td className="py-2 px-3 text-slate-500 text-xs">{soItem.client_po_number || soItem.refPo || '-'}</td>
+                                          <td className="py-2 px-3 text-right font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                                            Rp {formatRupiah(calcSoGrandTotal(soItem))}
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleOpenEditForm(soItem)}
+                                              className="text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              <Edit3 className="h-3.5 w-3.5" /> Edit
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handlePrint(soItem)}
+                                              className="text-emerald-600 hover:text-emerald-800 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              <Printer className="h-3.5 w-3.5" /> Cetak
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

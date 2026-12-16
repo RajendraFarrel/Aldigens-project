@@ -9,9 +9,9 @@ use App\Models\SalesOrder;
 use App\Models\DeliveryOrder;
 use App\Models\Account;
 use App\Models\Customer;
-use App\Models\JournalVoucher;
 use App\Services\ReceivablePayableService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class InvoiceController extends Controller
@@ -39,51 +39,112 @@ class InvoiceController extends Controller
         DB::beginTransaction();
 
         try {
-            $invoiceNumber = $data['invoice_number'] ?? ('INV-' . date('Ymd') . '-' . rand(1000, 9999));
-            
-            $invoiceDate = !empty($data['date']) ? date('Y-m-d', strtotime($data['date'])) : (!empty($data['invoice_date']) ? date('Y-m-d', strtotime($data['invoice_date'])) : now()->format('Y-m-d'));
-            $dueDate = !empty($data['due_date']) ? date('Y-m-d', strtotime($data['due_date'])) : now()->addDays(30)->format('Y-m-d');
+            $invoiceNumber = trim((string) ($data['invoice_number'] ?? ''))
+                ?: ('INV-' . date('Ymd') . '-' . rand(1000, 9999));
 
-            $invoice = Invoice::create([
+            $invoiceDate = !empty($data['date'])
+                ? date('Y-m-d', strtotime($data['date']))
+                : (!empty($data['invoice_date']) ? date('Y-m-d', strtotime($data['invoice_date'])) : now()->format('Y-m-d'));
+
+            $dueDate = !empty($data['due_date'])
+                ? date('Y-m-d', strtotime($data['due_date']))
+                : now()->addDays(30)->format('Y-m-d');
+
+            $taxPercentage = isset($data['tax_percentage']) ? (float) $data['tax_percentage'] : 0;
+            $doRef = $data['do_reference'] ?? $data['do_number'] ?? null;
+
+            $deliveryOrder = $doRef ? DeliveryOrder::where('do_number', $doRef)->first() : null;
+            $salesOrder = $deliveryOrder && $deliveryOrder->sales_order_id
+                ? SalesOrder::find($deliveryOrder->sales_order_id)
+                : null;
+            $customer = !empty($data['customer_name'])
+                ? Customer::where('customer_name', $data['customer_name'])->first()
+                : null;
+
+            $headerData = [
                 'invoice_number'   => $invoiceNumber,
-                'date'             => $invoiceDate, // <-- Menyimpan untuk tabel dengan kolom 'date'
-                'invoice_date'     => $invoiceDate, // <-- Menyimpan untuk tabel dengan kolom 'invoice_date'
                 'due_date'         => $dueDate,
-                'do_reference'     => $data['do_reference'] ?? $data['do_number'] ?? null,
                 'customer_name'    => $data['customer_name'] ?? 'Pelanggan Umum',
                 'customer_address' => $data['customer_address'] ?? '-',
                 'notes'            => $data['notes'] ?? null,
                 'status'           => 'Unpaid',
                 'sub_total'        => 0,
-                'tax_percentage'   => 11,
+                'tax_percentage'   => $taxPercentage,
                 'tax_amount'       => 0,
                 'grand_total'      => 0,
-            ]);
+            ];
+
+            if (Schema::hasColumn('invoices', 'date')) {
+                $headerData['date'] = $invoiceDate;
+            }
+            if (Schema::hasColumn('invoices', 'invoice_date')) {
+                $headerData['invoice_date'] = $invoiceDate;
+            }
+            if (Schema::hasColumn('invoices', 'do_reference')) {
+                $headerData['do_reference'] = $doRef;
+            }
+            if (Schema::hasColumn('invoices', 'do_number')) {
+                $headerData['do_number'] = $doRef;
+            }
+            if ($deliveryOrder && Schema::hasColumn('invoices', 'delivery_order_id')) {
+                $headerData['delivery_order_id'] = $deliveryOrder->id;
+            }
+            if ($salesOrder && Schema::hasColumn('invoices', 'sales_order_id')) {
+                $headerData['sales_order_id'] = $salesOrder->id;
+            }
+            if ($customer && Schema::hasColumn('invoices', 'customer_id')) {
+                $headerData['customer_id'] = $customer->id;
+            }
+
+            $invoice = Invoice::create($headerData);
 
             $subTotal = 0;
             $items = $data['items'] ?? [];
-            foreach ($items as $item) {
-                $qty = (int) ($item['qty'] ?? 1);
-                $price = (float) ($item['unit_price'] ?? $item['price'] ?? 0);
-                $amount = $qty * $price;
-                $subTotal += $amount;
+            $hasPartNoCol = Schema::hasColumn('invoice_items', 'part_number');
+            $hasDiscountCol = Schema::hasColumn('invoice_items', 'discount');
+            $hasTotalCol = Schema::hasColumn('invoice_items', 'total');
 
-                InvoiceItem::create([
+            foreach ($items as $item) {
+                $qty = (float) ($item['qty'] ?? $item['quantity'] ?? 1);
+                $price = (float) ($item['unit_price'] ?? $item['price'] ?? 0);
+                $disc = (float) ($item['discount'] ?? $item['discount_percent'] ?? 0);
+                $lineAmount = round($qty * $price * (1 - ($disc / 100)), 2);
+                $subTotal += $lineAmount;
+
+                $itemPayload = [
                     'invoice_id'  => $invoice->id,
                     'description' => $item['description'] ?? 'Barang / Jasa',
                     'qty'         => $qty,
                     'unit_price'  => $price,
-                ]);
+                ];
+
+                if ($hasPartNoCol) {
+                    $itemPayload['part_number'] = $item['part_number'] ?? $item['code'] ?? null;
+                }
+                if ($hasDiscountCol) {
+                    $itemPayload['discount'] = $disc;
+                }
+                if ($hasTotalCol) {
+                    $itemPayload['total'] = $lineAmount;
+                }
+
+                InvoiceItem::create($itemPayload);
             }
 
-            $taxAmount = $subTotal * 0.11;
-            $grandTotal = $subTotal + $taxAmount;
+            $subTotal = round($subTotal, 2);
+            $taxAmount = round($subTotal * ($taxPercentage / 100), 2);
+            $grandTotal = round($subTotal + $taxAmount, 2);
 
             $invoice->update([
-                'sub_total'   => $subTotal,
-                'tax_amount'  => $taxAmount,
-                'grand_total' => $grandTotal,
+                'sub_total'      => $subTotal,
+                'tax_percentage' => $taxPercentage,
+                'tax_amount'     => $taxAmount,
+                'grand_total'    => $grandTotal,
             ]);
+
+            if ($deliveryOrder && in_array($deliveryOrder->status, ['Ready', 'Ready to Ship', 'Shipped', 'Delivered', 'Approved'])) {
+                $deliveryOrder->update(['status' => 'Invoiced']);
+            }
 
             DB::commit();
 
@@ -121,10 +182,15 @@ class InvoiceController extends Controller
         ], 200);
     }
 
+    public function update(Request $request, $id)
+    {
+        return $this->updateStatus($request, $id);
+    }
+
     public function postJurnal(Request $request, $id)
     {
         $invoice = Invoice::find($id);
-        if (! $invoice) {
+        if (!$invoice) {
             return response()->json(['status' => 'error', 'message' => 'Invoice tidak ditemukan.'], 404);
         }
         if ($invoice->journal_voucher_id) {
@@ -143,7 +209,7 @@ class InvoiceController extends Controller
         }
 
         $pendapatan = $this->akunPendapatan();
-        if (! $pendapatan) {
+        if (!$pendapatan) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'Akun Pendapatan Penjualan belum dapat ditentukan. Buat akun tipe Pendapatan di COA '
@@ -197,8 +263,13 @@ class InvoiceController extends Controller
                 ], 422);
             }
 
+            $tgl = $fresh->invoice_date ?? $fresh->date;
+            $tglStr = $tgl instanceof \Carbon\CarbonInterface
+                ? $tgl->toDateString()
+                : ($tgl ? date('Y-m-d', strtotime((string) $tgl)) : now()->toDateString());
+
             $voucher = $this->rp->buatDanPostingJurnal($request, [
-                'tanggal'       => optional($fresh->invoice_date)->toDateString() ?: now()->toDateString(),
+                'tanggal'       => $tglStr,
                 'jenis'         => 'Voucher Penjualan',
                 'keterangan'    => "Pengakuan piutang invoice {$fresh->invoice_number}",
                 'no_referensi'  => $fresh->invoice_number,
@@ -246,7 +317,7 @@ class InvoiceController extends Controller
     public function updateStatus(Request $request, $id)
     {
         $validated = $request->validate([
-            'status' => 'required|in:Unpaid,Paid,Cancelled',
+            'status' => 'required|in:Unpaid,Partial,Paid,Cancelled',
         ]);
 
         $invoice = Invoice::find($id);

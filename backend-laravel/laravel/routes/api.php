@@ -46,6 +46,7 @@ use App\Http\Controllers\GoodsReceiptController;
 use App\Http\Controllers\AssetController;
 use App\Http\Controllers\CapitalEntryController;
 use App\Http\Controllers\FinanceDashboardController;
+use App\Http\Controllers\Api\WorkOrderController;
 use App\Http\Controllers\Api\MaterialReleaseController;
 use App\Http\Controllers\Api\ProductResultController;
 
@@ -259,7 +260,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::apiResource('/productions', ProductionController::class)
         ->only(['index', 'store'])->middleware('permission:inventory.products.manage');
 
-    // --- MATERIAL RELEASE & PRODUCT RESULT ---
+    // --- WORK ORDER, MATERIAL RELEASE & PRODUCT RESULT ---
+    Route::apiResource('work-orders', WorkOrderController::class);
+
     Route::get('/material-releases', [MaterialReleaseController::class, 'index']);
     Route::post('/material-releases', [MaterialReleaseController::class, 'store']);
     Route::delete('/material-releases/{id}', [MaterialReleaseController::class, 'destroy']);
@@ -293,6 +296,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/sales-orders', [SalesOrderController::class, 'index']);
     Route::post('/sales-orders', [SalesOrderController::class, 'store']);
     Route::get('/sales-orders/{id}', [SalesOrderController::class, 'show']);
+    Route::put('/sales-orders/{id}', [SalesOrderController::class, 'update']);
+    Route::delete('/sales-orders/{id}', [SalesOrderController::class, 'destroy']);
     Route::post('/sales-orders/{id}', [SalesOrderController::class, 'storeFromPO']);
     Route::get('/delivery-orders', [DeliveryOrderController::class, 'index']);
     Route::post('/delivery-orders', [DeliveryOrderController::class, 'store']);

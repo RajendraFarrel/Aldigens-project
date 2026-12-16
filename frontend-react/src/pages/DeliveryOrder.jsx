@@ -1,7 +1,8 @@
-﻿import { useState, useEffect, useCallback } from 'react';
+﻿import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Truck, Plus, ArrowLeft, Save, Trash2, Printer, Package, RefreshCw,
-  Calendar, CheckCircle2, BadgeCheck, Factory, AlertTriangle, Wrench
+  Calendar, CheckCircle2, BadgeCheck, Factory, AlertTriangle, Wrench,
+  List, History, ChevronRight, FileText
 } from 'lucide-react';
 import api, { approveDeliveryOrder } from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
@@ -11,6 +12,41 @@ import usePagination from '../hooks/usePagination';
 
 const DO_STORAGE_KEY = 'aldigens_delivery_orders';
 const SO_STORAGE_KEY = 'aldigens_sales_orders';
+
+const MONTHS_ID = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+const extractCleanDate = (item) => {
+  const raw = String(item?.do_date || item?.date || item?.created_at || '');
+  return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
+};
+
+const extractYearMonth = (value) => {
+  const m = String(value || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), key: `${m[1]}-${m[2]}` };
+};
+
+const formatMonthLabel = (ymKey) => {
+  const parsed = extractYearMonth(ymKey);
+  if (!parsed) return ymKey;
+  return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
+
+const sortNewestDO = (list = []) =>
+  [...list].sort((a, b) => {
+    const dateA = new Date(a.do_date || a.date || a.created_at || 0).getTime();
+    const dateB = new Date(b.do_date || b.date || b.created_at || 0).getTime();
+    if (dateB !== dateA) return dateB - dateA;
+
+    const createdA = new Date(a.created_at || 0).getTime();
+    const createdB = new Date(b.created_at || 0).getTime();
+    if (createdB !== createdA) return createdB - createdA;
+
+    return Number(b.id || 0) - Number(a.id || 0);
+  });
 
 const DO_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
@@ -205,12 +241,15 @@ ${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(
 }
 
 export default function DeliveryOrder() {
+  const currentYear = new Date().getFullYear();
+  const currentMonth = new Date().getMonth() + 1;
+
   const [deliveryOrders, setDeliveryOrders] = useState(() => {
     try {
       const saved = JSON.parse(
         localStorage.getItem(DO_STORAGE_KEY) || localStorage.getItem('delivery_orders') || '[]'
       );
-      return Array.isArray(saved) ? saved : [];
+      return Array.isArray(saved) ? sortNewestDO(saved) : [];
     } catch {
       return [];
     }
@@ -229,10 +268,80 @@ export default function DeliveryOrder() {
   const [isCreating, setIsCreating] = useState(false);
   const [selectedDO, setSelectedDO] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  const pagination = usePagination(deliveryOrders, 10);
+  // Tab & Filter Bulan
+  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
+  const [monthFilter, setMonthFilter] = useState('ALL');
+  const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
+  const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
+  const availableMonthOptions = useMemo(() => {
+    const set = new Set();
+    deliveryOrders.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) set.add(ym.key);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [deliveryOrders]);
+
+  const filteredDeliveryOrders = useMemo(() => {
+    if (monthFilter === 'ALL') return deliveryOrders;
+    return deliveryOrders.filter((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      return ym?.key === monthFilter;
+    });
+  }, [deliveryOrders, monthFilter]);
+
+  const pagination = usePagination(filteredDeliveryOrders, 10);
+
+  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
+  const availableYears = useMemo(() => {
+    const years = new Set([currentYear]);
+    deliveryOrders.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (ym) years.add(ym.year);
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [deliveryOrders, currentYear]);
+
+  const monthlyHistoryRecords = useMemo(() => {
+    const maxMonth = selectedHistoryYear === currentYear ? currentMonth : 12;
+    const grouped = new Map();
+
+    deliveryOrders.forEach((item) => {
+      const ym = extractYearMonth(extractCleanDate(item));
+      if (!ym || ym.year !== selectedHistoryYear) return;
+      if (!grouped.has(ym.key)) grouped.set(ym.key, []);
+      grouped.get(ym.key).push(item);
+    });
+
+    const records = [];
+    for (let m = maxMonth; m >= 1; m -= 1) {
+      const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
+      const list = grouped.get(key) || [];
+      const approvedCount = list.filter((d) => ['Approved', 'Delivered'].includes(d.status)).length;
+      const totalQtySent = list.reduce(
+        (sum, d) => sum + (d.items || []).reduce((s, it) => s + Number(it.qty_sent ?? it.qty ?? 0), 0),
+        0
+      );
+
+      records.push({
+        key,
+        month: m,
+        year: selectedHistoryYear,
+        label: `${MONTHS_ID[m - 1]} ${selectedHistoryYear}`,
+        isPastMonth: selectedHistoryYear < currentYear || m < currentMonth,
+        items: list,
+        totalDO: list.length,
+        approvedCount,
+        totalQtySent,
+      });
+    }
+    return records;
+  }, [deliveryOrders, selectedHistoryYear, currentYear, currentMonth]);
 
   const [formData, setFormData] = useState({
     sales_order_id: '',
@@ -255,77 +364,62 @@ export default function DeliveryOrder() {
     return match ? match[1] : String(val);
   };
 
-  const fetchDOs = useCallback(async () => {
-    if (deliveryOrders.length === 0) setLoading(true);
+  const fetchDOs = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      let apiData = [];
-      try {
-        const res = await api.get('/delivery-orders');
-        apiData = res.data?.data || res.data || [];
-      } catch {
-        // pakai cache lokal
-      }
+      const res = await api.get('/delivery-orders', { timeout: 8000 });
+      const rawApi = res.data?.data?.data || res.data?.data || res.data || [];
+      const apiData = Array.isArray(rawApi) ? rawApi : [];
 
       const localSaved = JSON.parse(
         localStorage.getItem(DO_STORAGE_KEY) || localStorage.getItem('delivery_orders') || '[]'
       );
+      const localMap = new Map(
+        (Array.isArray(localSaved) ? localSaved : [])
+          .filter((item) => item?.do_number)
+          .map((item) => [item.do_number, item])
+      );
 
       const mergedMap = new Map();
-      (Array.isArray(localSaved) ? localSaved : []).forEach((item) => {
-        if (item?.do_number) mergedMap.set(item.do_number, item);
-      });
-      (Array.isArray(apiData) ? apiData : []).forEach((apiItem) => {
+      apiData.forEach((apiItem) => {
         if (!apiItem?.do_number) return;
-        const localMatch = mergedMap.get(apiItem.do_number);
-        if (localMatch) {
-          mergedMap.set(apiItem.do_number, {
-            ...localMatch,
-            ...apiItem,
-            customer_address: apiItem.customer_address || localMatch.customer_address || '',
-            warehouse: apiItem.warehouse || localMatch.warehouse || '',
-            tax_percentage: localMatch.tax_percentage ?? apiItem.tax_percentage ?? 0,
-            items: (apiItem.items && apiItem.items.length ? apiItem.items : localMatch.items || []).map((it, idx) => ({
-              ...(localMatch.items?.[idx] || {}),
-              ...it,
-              notes: it.notes || localMatch.items?.[idx]?.notes || '',
-            })),
-          });
-        } else {
-          mergedMap.set(apiItem.do_number, apiItem);
-        }
+        const localMatch = localMap.get(apiItem.do_number);
+        mergedMap.set(apiItem.do_number, {
+          ...(localMatch || {}),
+          ...apiItem,
+          customer_address: apiItem.customer_address || apiItem.sales_order?.customer_address || localMatch?.customer_address || '',
+          warehouse: apiItem.warehouse || localMatch?.warehouse || 'GUDANG ELECTRICAL',
+          tax_percentage: localMatch?.tax_percentage ?? apiItem.tax_percentage ?? 0,
+          items: (apiItem.items && apiItem.items.length ? apiItem.items : localMatch?.items || []).map((it, idx) => ({
+            ...(localMatch?.items?.[idx] || {}),
+            ...it,
+            notes: it.notes || localMatch?.items?.[idx]?.notes || '',
+          })),
+        });
       });
 
-      const mergedList = Array.from(mergedMap.values());
+      const mergedList = sortNewestDO(Array.from(mergedMap.values()));
       setDeliveryOrders(mergedList);
       localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(mergedList));
-    } catch {
-      const localSaved = JSON.parse(localStorage.getItem(DO_STORAGE_KEY) || '[]');
-      setDeliveryOrders(Array.isArray(localSaved) ? localSaved : []);
+    } catch (err) {
+      console.error('Gagal memuat Delivery Order dari server:', err.response?.data || err.message);
     } finally {
       setLoading(false);
     }
-  }, [deliveryOrders.length]);
+  }, []);
 
   const fetchSOs = useCallback(async () => {
     try {
-      let apiSOs = [];
-      try {
-        const res = await api.get('/sales-orders');
-        apiSOs = res.data?.data || res.data || [];
-      } catch {
-        // pakai cache lokal
-      }
+      const res = await api.get('/sales-orders', { timeout: 8000 });
+      const rawSO = res.data?.data?.data || res.data?.data || res.data || [];
+      const apiSOs = Array.isArray(rawSO) ? rawSO : [];
 
-      const localSOs = JSON.parse(
-        localStorage.getItem(SO_STORAGE_KEY) || localStorage.getItem('sales_orders') || '[]'
-      );
-      const combinedSOs = [...(Array.isArray(localSOs) ? localSOs : []), ...(Array.isArray(apiSOs) ? apiSOs : [])];
-      const uniqueSOs = Array.from(
-        new Map(combinedSOs.map((s) => [s.soNo || s.so_number || s.id, s])).values()
-      );
-      setSalesOrders(uniqueSOs);
-    } catch {
-      // abaikan
+      if (apiSOs.length > 0) {
+        setSalesOrders(apiSOs);
+        localStorage.setItem(SO_STORAGE_KEY, JSON.stringify(apiSOs));
+      }
+    } catch (err) {
+      console.error('Gagal memuat Sales Order untuk DO:', err.response?.data || err.message);
     }
   }, []);
 
@@ -346,19 +440,19 @@ export default function DeliveryOrder() {
     );
     if (!so) return;
 
-    const custName = so.customer || so.customer_name || '';
+    const custName = so.customer_name || so.customer || '';
     const custAddr = so.customer_address || so.address || '';
-    const shipTo = so.shipTo || so.delivery_address || [custName, custAddr].filter(Boolean).join('\n');
+    const shipTo = so.delivery_address || so.shipTo || [custName, custAddr].filter(Boolean).join('\n');
     const hasTax = Number(so.tax_amount || 0) > 0 || (so.items || []).some((x) => String(x.tax_code || '').toUpperCase() === 'T');
 
     const items = (so.items || []).map((it) => ({
       sales_order_item_id: isValidDbId(it.id) ? Number(it.id) : null,
       product_id: isValidDbId(it.product_id) ? Number(it.product_id) : null,
-      part_number: it.code || it.part_number || it.inventory_part_number || '',
-      description: it.name || it.description || '-',
+      part_number: it.part_number || it.code || it.inventory_part_number || '',
+      description: it.description || it.name || '-',
       qty_sent: Number(it.qty || it.qty_sent || 1),
       unit: it.unit || 'PCS',
-      unit_price: Number(it.price ?? it.unit_price ?? 0),
+      unit_price: Number(it.unit_price ?? it.price ?? 0),
       tax_code: it.tax_code || '',
       notes: it.notes || it.keterangan || '',
     }));
@@ -366,11 +460,11 @@ export default function DeliveryOrder() {
     setFormData((prev) => ({
       ...prev,
       sales_order_id: soId,
-      ref_po: so.refPo || so.reff_po || so.customer_po || '',
+      ref_po: so.client_po_number || so.refPo || so.reff_po || so.customer_po || '',
       customer_name: custName,
       customer_address: custAddr,
       delivery_address: shipTo,
-      vehicle_number: so.sentBy || so.delivery_by || prev.vehicle_number,
+      vehicle_number: so.delivery_by || so.sentBy || prev.vehicle_number,
       warehouse: so.warehouse || prev.warehouse || 'GUDANG ELECTRICAL',
       notes: so.notes || prev.notes,
       tax_percentage: hasTax ? Number(so.tax_percentage || 11) : 0,
@@ -449,7 +543,7 @@ export default function DeliveryOrder() {
 
     const payload = {
       sales_order_id: matchedSO && isValidDbId(matchedSO.id) ? Number(matchedSO.id) : null,
-      so_number: matchedSO?.soNo || matchedSO?.so_number || String(formData.sales_order_id),
+      so_number: matchedSO?.so_number || matchedSO?.soNo || String(formData.sales_order_id),
       do_number: formData.do_number,
       do_date: formData.do_date,
       ref_po: formData.ref_po,
@@ -464,39 +558,46 @@ export default function DeliveryOrder() {
     };
 
     try {
-      let apiCreated = {};
-      try {
-        const response = await api.post('/delivery-orders', payload);
-        apiCreated = response.data?.data || {};
-      } catch {
-        // tetap simpan lokal jika API gagal
-      }
+      const response = await api.post('/delivery-orders', payload, { timeout: 10000 });
+      const apiCreated = response.data?.data || {};
+      const serverMessage = response.data?.message || 'Surat Jalan berhasil dibuat.';
 
       const createdDO = {
         ...payload,
         ...apiCreated,
+        created_at: apiCreated.created_at || new Date().toISOString(),
         status: apiCreated.status || 'Ready',
         customer_address: formData.customer_address,
         warehouse: formData.warehouse,
         tax_percentage: formData.tax_percentage ?? 0,
-        items: sanitizedItems,
+        items: (apiCreated.items && apiCreated.items.length ? apiCreated.items : sanitizedItems).map((it, idx) => ({
+          ...(sanitizedItems[idx] || {}),
+          ...it,
+          notes: sanitizedItems[idx]?.notes || it.notes || '',
+        })),
       };
 
       const existing = JSON.parse(localStorage.getItem(DO_STORAGE_KEY) || '[]').filter(
         (d) => d.do_number !== createdDO.do_number
       );
-      const updatedList = [createdDO, ...existing];
+      const updatedList = sortNewestDO([createdDO, ...existing]);
       localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(updatedList));
       setDeliveryOrders(updatedList);
 
-      setSuccessMsg('Surat Jalan berhasil dibuat.');
+      setSuccessMsg(serverMessage);
+      swalToast(serverMessage, createdDO.status === 'Waiting Production' ? 'warning' : 'success');
       setIsCreating(false);
       resetForm();
-      fetchDOs();
-      setTimeout(() => setSuccessMsg(''), 3000);
+      fetchDOs(true);
+      setTimeout(() => setSuccessMsg(''), 4000);
     } catch (err) {
-      const serverMsg = err.response?.data?.message || err.message;
-      setError('Gagal menyimpan Delivery Order: ' + serverMsg);
+      console.error('GAGAL SIMPAN DO:', err.response?.data || err.message);
+      const serverMsg =
+        err.response?.data?.message ||
+        (err.response?.data?.errors ? Object.values(err.response.data.errors).flat().join(', ') : null) ||
+        err.message;
+      setError('Gagal menyimpan Delivery Order ke server: ' + serverMsg);
+      swalError('Gagal Menyimpan DO', serverMsg);
     } finally {
       setSaving(false);
     }
@@ -511,9 +612,9 @@ export default function DeliveryOrder() {
       'Ready to Ship': 'bg-teal-50 text-teal-700 border-teal-200',
       'Approved': 'bg-emerald-50 text-emerald-700 border-emerald-200',
       'Delivered': 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      'Cancelled': 'bg-slate-100 text-slate-700 border-slate-300',
+      'Cancelled': 'bg-slate-800 text-slate-300 border-slate-700',
     };
-    return map[status] || 'bg-slate-100 text-slate-700 border-slate-200';
+    return map[status] || 'bg-slate-800 text-slate-300 border-slate-700';
   };
 
   const updateDoStatusLocally = (doNumber, newStatus) => {
@@ -562,7 +663,7 @@ export default function DeliveryOrder() {
       try {
         await api.post('/work-orders', newWO);
       } catch {
-        // data tersimpan lokal
+        // jika endpoint work-orders belum tersedia, tetap lanjutkan
       }
 
       swalToast(`Work Order ${newWO.wo_number} berhasil dikirim ke Pabrik!`, 'success');
@@ -587,115 +688,198 @@ export default function DeliveryOrder() {
     });
     if (!ok) return;
 
+    setApproving(true);
     try {
       let targetId = isValidDbId(doData.id) ? Number(doData.id) : null;
 
       if (!targetId) {
-        try {
-          const response = await api.post('/delivery-orders', {
-            sales_order_id: null,
-            so_number: doData.so_number || doData.sales_order_id,
-            do_number: doData.do_number,
-            do_date: doData.do_date,
-            customer_name: doData.customer_name,
-            customer_address: doData.customer_address,
-            delivery_address: doData.delivery_address,
-            vehicle_number: doData.vehicle_number,
-            driver_name: doData.driver_name || doData.vehicle_number,
-            warehouse: doData.warehouse,
-            notes: doData.notes,
-            ref_po: doData.ref_po,
-            items: (doData.items || []).map((it) => ({
-              part_number: it.part_number || '',
-              description: it.description || '-',
-              qty_sent: Math.max(1, Math.round(Number(it.qty_sent || 1))),
-              unit: it.unit || 'PCS',
-            })),
-          });
-          targetId = response.data?.data?.id;
-        } catch {
-          // abaikan jika sudah tersinkronisasi
-        }
-
-        if (!targetId) {
-          try {
-            const listRes = await api.get('/delivery-orders');
-            const foundInApi = (listRes.data?.data || listRes.data || []).find(
-              (item) => item.do_number === doData.do_number
-            );
-            if (foundInApi) {
-              targetId = foundInApi.id;
-            }
-          } catch {
-            // abaikan jika offline
-          }
+        const listRes = await api.get('/delivery-orders');
+        const foundInApi = (listRes.data?.data || listRes.data || []).find(
+          (item) => item.do_number === doData.do_number
+        );
+        if (foundInApi && isValidDbId(foundInApi.id)) {
+          targetId = Number(foundInApi.id);
         }
       }
 
       if (!targetId) {
-        updateDoStatusLocally(doData.do_number, 'Approved');
-        swalToast('Mode Offline: DO di-approve secara lokal.', 'success');
+        swalError(
+          'DO Belum Tersimpan di Server',
+          'Data Delivery Order ini belum memiliki ID valid di database. Silakan refresh data terlebih dahulu.'
+        );
         return;
       }
 
-      await approveDeliveryOrder(targetId);
-      swalToast('Delivery Order berhasil di-approve. Stok Inventory berkurang.', 'success');
+      const approveRes = await approveDeliveryOrder(targetId);
+      const msg = approveRes?.data?.message || 'Delivery Order berhasil di-approve. Stok Inventory berkurang.';
+      swalToast(msg, 'success');
 
       updateDoStatusLocally(doData.do_number, 'Approved');
-      fetchDOs();
+      fetchDOs(true);
     } catch (err) {
+      console.error('GAGAL APPROVE DO:', err.response?.data || err.message);
       const serverMsg = err.response?.data?.message || err.message;
       swalError('Gagal Approve', `Pesan Server: ${serverMsg}`);
+    } finally {
+      setApproving(false);
     }
   };
 
   const printSuratJalan = (doData) => {
     if (!doData) return;
-    const logoUrl = new URL(logoPerusahaan, window.location.href).href;
-    const win = window.open('', '_blank', 'width=950,height=800');
-    if (!win) {
-      swalError('Popup Diblokir', 'Izinkan popup untuk mencetak Surat Jalan.');
-      return;
+
+    const logoUrl = new URL(logoPerusahaan, window.location.origin).href;
+    const htmlContent = buildDeliveryOrderHtml(doData, { autoPrint: false, logoUrl });
+
+    const oldFrame = document.getElementById('print-do-frame');
+    if (oldFrame) oldFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'print-do-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameDoc = iframe.contentWindow || iframe.contentDocument;
+    const doc = frameDoc.document || frameDoc;
+
+    doc.open();
+    doc.write(htmlContent);
+    doc.close();
+
+    let printed = false;
+    const triggerPrint = () => {
+      if (printed) return;
+      printed = true;
+      try {
+        iframe.contentWindow.focus();
+        iframe.contentWindow.print();
+      } catch {
+        swalError('Gagal Cetak', 'Browser tidak mendukung cetak otomatis di perangkat ini.');
+      }
+    };
+
+    const img = doc.querySelector('img.logo');
+    if (img && !img.complete) {
+      img.onload = triggerPrint;
+      img.onerror = triggerPrint;
+      setTimeout(triggerPrint, 800);
+    } else {
+      setTimeout(triggerPrint, 250);
     }
-    win.document.write(buildDeliveryOrderHtml(doData, { autoPrint: true, logoUrl }));
-    win.document.close();
   };
 
   return (
     <div className="p-4 md:p-8 w-full max-w-full space-y-6">
       {!isCreating && !selectedDO && (
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
-          <div className="flex items-center gap-4">
-            <div className="bg-orange-500 p-3 rounded-xl shadow">
-              <Truck className="h-6 w-6 text-white" />
+        <>
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-800">
+            <div className="flex items-center gap-4">
+              <div className="bg-orange-500 p-3 rounded-xl shadow">
+                <Truck className="h-6 w-6 text-white" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Delivery Order</h1>
+                <p className="text-sm text-slate-500 mt-1">Terbitkan Surat Jalan dari SO untuk mengawal pengiriman fisik barang.</p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Delivery Order</h1>
-              <p className="text-sm text-slate-500 mt-1">Terbitkan Surat Jalan dari SO untuk mengawal pengiriman fisik barang.</p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fetchDOs(false)}
+                title="Refresh data dari server"
+                className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer"
+              >
+                <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => { resetForm(); setIsCreating(true); }}
+                className="flex items-center gap-2 bg-orange-600 hover:bg-orange-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-orange-500/20 transition-all cursor-pointer"
+              >
+                <Plus className="w-5 h-5" />
+                <span>Buat Surat Jalan</span>
+              </button>
             </div>
           </div>
-          <button
-            onClick={() => { resetForm(); setIsCreating(true); }}
-            className="flex items-center gap-2 bg-orange-600 hover:bg-orange-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-orange-500/20 transition-all cursor-pointer"
-          >
-            <Plus className="w-5 h-5" />
-            <span>Buat Surat Jalan</span>
-          </button>
-        </div>
+
+          {/* Switcher Tab Daftar & History Per Bulan */}
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white p-4 rounded-2xl shadow-sm border border-slate-800">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('list')}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'list'
+                    ? 'bg-orange-600 text-white shadow'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                <List className="h-4 w-4" />
+                <span>Daftar Delivery Order</span>
+                <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/20' : 'bg-slate-200'}`}>
+                  {deliveryOrders.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('history');
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                <History className="h-4 w-4" />
+                <span>History Per Bulan</span>
+              </button>
+            </div>
+
+            {activeTab === 'list' && (
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-slate-400" />
+                <select
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    pagination.setCurrentPage(1);
+                  }}
+                  className="px-3 py-2 bg-slate-50 border border-slate-700 text-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-orange-500"
+                >
+                  <option value="ALL">Semua Bulan</option>
+                  {availableMonthOptions.map((ymKey) => (
+                    <option key={ymKey} value={ymKey}>
+                      {formatMonthLabel(ymKey)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        </>
       )}
 
       {successMsg && (
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
+        <div className="bg-emerald-50 border border-emerald-500/30 text-emerald-700 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4" /> {successMsg}
         </div>
       )}
       {error && (
-        <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 rounded-xl">{error}</div>
+        <div className="bg-red-50 border border-red-500/30 text-red-600 text-sm px-4 py-3 rounded-xl">{error}</div>
       )}
 
       {isCreating ? (
-        <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm border border-slate-100 p-8 space-y-8 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-100 pb-5 gap-4">
+        <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
             <div className="flex items-center gap-4">
               <button type="button" onClick={() => setIsCreating(false)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
                 <ArrowLeft className="w-5 h-5" />
@@ -718,12 +902,12 @@ export default function DeliveryOrder() {
                 required
                 value={formData.sales_order_id}
                 onChange={(e) => handleSelectSO(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition cursor-pointer"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition cursor-pointer"
               >
                 <option value="">-- Pilih SO --</option>
                 {salesOrders.map((so) => {
-                  const soNum = so.soNo || so.so_number || so.id;
-                  const custName = so.customer || so.customer_name || '';
+                  const soNum = so.so_number || so.soNo || so.id;
+                  const custName = so.customer_name || so.customer || '';
                   return (
                     <option key={so.id || soNum} value={soNum}>
                       {soNum} {custName ? `- ${custName}` : ''}
@@ -738,7 +922,7 @@ export default function DeliveryOrder() {
                 type="text"
                 required
                 placeholder="DO-26090012"
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.do_number}
                 onChange={(e) => setFormData({ ...formData, do_number: e.target.value })}
               />
@@ -748,7 +932,7 @@ export default function DeliveryOrder() {
               <input
                 type="date"
                 required
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.do_date}
                 onChange={(e) => setFormData({ ...formData, do_date: e.target.value })}
               />
@@ -761,7 +945,7 @@ export default function DeliveryOrder() {
               <input
                 type="text"
                 placeholder="4600019767"
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.ref_po}
                 onChange={(e) => setFormData({ ...formData, ref_po: e.target.value })}
               />
@@ -771,7 +955,7 @@ export default function DeliveryOrder() {
               <input
                 type="text"
                 placeholder="B 1234 SZT"
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.vehicle_number}
                 onChange={(e) => setFormData({ ...formData, vehicle_number: e.target.value })}
               />
@@ -782,7 +966,7 @@ export default function DeliveryOrder() {
                 type="text"
                 list="warehouse-options"
                 placeholder="GUDANG ELECTRICAL"
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.warehouse}
                 onChange={(e) => setFormData({ ...formData, warehouse: e.target.value })}
               />
@@ -802,7 +986,7 @@ export default function DeliveryOrder() {
                   type="text"
                   required
                   placeholder="PT. UNITED TRACTORS Tbk"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                   value={formData.customer_name}
                   onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
                 />
@@ -812,7 +996,7 @@ export default function DeliveryOrder() {
                 <textarea
                   rows={3}
                   placeholder={'Jl. Raya Bekasi Km.22\nCakung, Jakarta Timur\nJAKARTA 13910'}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                   value={formData.customer_address}
                   onChange={(e) => setFormData({ ...formData, customer_address: e.target.value })}
                 />
@@ -839,14 +1023,14 @@ export default function DeliveryOrder() {
                 rows={6}
                 required
                 placeholder={'PT. UNITED TRACTORS Tbk\nJl. Raya Bekasi Km.22\nCakung, Jakarta Timur\nJAKARTA 13910 021-24579999'}
-                className="w-full flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+                className="w-full flex-1 bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.delivery_address}
                 onChange={(e) => setFormData({ ...formData, delivery_address: e.target.value })}
               />
             </div>
           </div>
 
-          <div className="space-y-4 pt-6 border-t border-slate-100">
+          <div className="space-y-4 pt-6 border-t border-slate-800">
             <div className="flex justify-between items-center">
               <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
                 <Package className="w-4 h-4 text-orange-500" /> Rincian Barang (Tanpa Harga)
@@ -857,19 +1041,19 @@ export default function DeliveryOrder() {
             </div>
 
             {formData.items.length === 0 ? (
-              <p className="text-sm text-slate-400 bg-slate-50 border border-dashed border-slate-200 rounded-xl p-6 text-center">
+              <p className="text-sm text-slate-400 bg-slate-50 border border-dashed border-slate-700 rounded-xl p-6 text-center">
                 Pilih Sales Order di atas untuk memuat daftar barang secara otomatis.
               </p>
             ) : (
               <div className="space-y-3">
                 {formData.items.map((item, index) => (
-                  <div key={index} className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200 items-center">
+                  <div key={index} className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-800 items-center">
                     <div className="md:col-span-3">
                       <label className="block text-[11px] font-bold text-slate-400 mb-1">KODE BARANG</label>
                       <input
                         type="text"
                         placeholder="A_FE6KG1PCE_KCME"
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
+                        className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
                         value={item.part_number}
                         onChange={(e) => handleItemChange(index, 'part_number', e.target.value)}
                       />
@@ -880,7 +1064,7 @@ export default function DeliveryOrder() {
                         type="text"
                         required
                         placeholder="FIRE EXTINGUISHER 6 KG 1 PCS"
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
+                        className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
                         value={item.description}
                         onChange={(e) => handleItemChange(index, 'description', e.target.value)}
                       />
@@ -891,7 +1075,7 @@ export default function DeliveryOrder() {
                         type="number"
                         min="1"
                         required
-                        className="w-full bg-white border border-slate-200 rounded-xl px-2 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500 text-center"
+                        className="w-full bg-white border border-slate-700 rounded-xl px-2 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500 text-center"
                         value={item.qty_sent}
                         onChange={(e) => handleItemChange(index, 'qty_sent', e.target.value)}
                       />
@@ -901,7 +1085,7 @@ export default function DeliveryOrder() {
                       <input
                         type="text"
                         placeholder="SET"
-                        className="w-full bg-white border border-slate-200 rounded-xl px-2 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500 text-center uppercase"
+                        className="w-full bg-white border border-slate-700 rounded-xl px-2 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500 text-center uppercase"
                         value={item.unit}
                         onChange={(e) => handleItemChange(index, 'unit', e.target.value)}
                       />
@@ -911,14 +1095,14 @@ export default function DeliveryOrder() {
                       <input
                         type="text"
                         placeholder="Opsional"
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
+                        className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
                         value={item.notes || ''}
                         onChange={(e) => handleItemChange(index, 'notes', e.target.value)}
                       />
                     </div>
                     <div className="md:col-span-1 text-right">
                       {formData.items.length > 1 && (
-                        <button type="button" onClick={() => handleRemoveItem(index)} className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition cursor-pointer mt-4 md:mt-4">
+                        <button type="button" onClick={() => handleRemoveItem(index)} className="p-2 text-rose-500 hover:bg-rose-500/10 rounded-xl transition cursor-pointer mt-4 md:mt-4">
                           <Trash2 className="w-5 h-5" />
                         </button>
                       )}
@@ -929,22 +1113,22 @@ export default function DeliveryOrder() {
             )}
           </div>
 
-          <div className="space-y-1.5 pt-4 border-t border-slate-100">
+          <div className="space-y-1.5 pt-4 border-t border-slate-800">
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Keterangan (Kotak Catatan Bawah Surat Jalan)</label>
             <textarea
               rows={2}
               placeholder="Contoh: SPK 1X GD535 SN J10450"
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+              className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
               value={formData.notes}
               onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
             />
           </div>
         </form>
       ) : selectedDO ? (
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-8 space-y-8 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-100 pb-5 gap-4">
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
             <div className="flex items-center gap-4">
-              <button onClick={() => setSelectedDO(null)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
+              <button type="button" onClick={() => setSelectedDO(null)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div>
@@ -962,6 +1146,7 @@ export default function DeliveryOrder() {
 
               {selectedDO.status === 'Waiting Production' && (
                 <button
+                  type="button"
                   onClick={() => handleCreateWO(selectedDO)}
                   className="flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer shadow-lg shadow-rose-500/20"
                 >
@@ -971,10 +1156,11 @@ export default function DeliveryOrder() {
 
               {selectedDO.status === 'In Production' && (
                 <>
-                  <button disabled className="flex items-center gap-2 bg-amber-100 text-amber-700 px-5 py-2.5 rounded-xl font-medium cursor-not-allowed">
+                  <button type="button" disabled className="flex items-center gap-2 bg-amber-100 text-amber-700 px-5 py-2.5 rounded-xl font-medium cursor-not-allowed">
                     <Wrench className="w-4 h-4" /> Sedang Dirakit...
                   </button>
                   <button
+                    type="button"
                     onClick={() => simulateProductionFinish(selectedDO)}
                     className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer"
                     title="Simulasi penyelesaian produksi"
@@ -986,14 +1172,17 @@ export default function DeliveryOrder() {
 
               {['Ready', 'Ready to Ship', 'Shipped'].includes(selectedDO.status) && (
                 <button
+                  type="button"
+                  disabled={approving}
                   onClick={() => handleApprove(selectedDO)}
-                  className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer"
+                  className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer"
                 >
-                  <BadgeCheck className="w-4 h-4" /> Approve DO
+                  <BadgeCheck className="w-4 h-4" /> {approving ? 'Memproses...' : 'Approve DO'}
                 </button>
               )}
 
               <button
+                type="button"
                 onClick={() => printSuratJalan(selectedDO)}
                 className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer"
               >
@@ -1003,7 +1192,7 @@ export default function DeliveryOrder() {
           </div>
 
           {selectedDO.status === 'Waiting Production' && (
-            <div className="bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-xl flex items-start gap-3">
+            <div className="bg-rose-50 border border-rose-500/30 text-rose-800 p-4 rounded-xl flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-rose-600 mt-0.5 flex-shrink-0" />
               <div>
                 <h4 className="font-bold text-sm">Stok Gudang Tidak Mencukupi!</h4>
@@ -1012,7 +1201,7 @@ export default function DeliveryOrder() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-50 p-6 rounded-2xl border border-slate-200">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-50 p-6 rounded-2xl border border-slate-800">
             <div>
               <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Pelanggan</p>
               <p className="font-bold text-slate-800">{selectedDO.customer_name}</p>
@@ -1034,10 +1223,10 @@ export default function DeliveryOrder() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+          <div className="overflow-x-auto border border-slate-800 rounded-2xl">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[11px] uppercase tracking-wider">
+                <tr className="bg-slate-50 border-b border-slate-800 text-slate-500 text-[11px] uppercase tracking-wider">
                   <th className="p-4 font-bold w-14 text-center">No.</th>
                   <th className="p-4 font-bold w-48">Kode Barang</th>
                   <th className="p-4 font-bold">Nama Barang</th>
@@ -1045,7 +1234,7 @@ export default function DeliveryOrder() {
                   <th className="p-4 font-bold w-56">Keterangan</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800">
                 {(selectedDO.items || []).length === 0 ? (
                   <tr><td colSpan="5" className="p-12 text-center text-sm text-slate-400">Tidak ada item pengiriman.</td></tr>
                 ) : selectedDO.items.map((it, idx) => (
@@ -1062,18 +1251,18 @@ export default function DeliveryOrder() {
           </div>
 
           {selectedDO.notes && (
-            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <div className="bg-slate-50 p-4 rounded-xl border border-slate-800">
               <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Keterangan</p>
               <p className="text-sm font-medium text-slate-700 whitespace-pre-line">{selectedDO.notes}</p>
             </div>
           )}
         </div>
-      ) : (
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden w-full">
+      ) : activeTab === 'list' ? (
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 overflow-hidden w-full">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-slate-50 text-slate-500 text-[11px] uppercase tracking-wider border-b border-slate-200">
+                <tr className="bg-slate-50 text-slate-500 text-[11px] uppercase tracking-wider border-b border-slate-800">
                   <th className="p-5 font-bold">No. DO</th>
                   <th className="p-5 font-bold">Pelanggan</th>
                   <th className="p-5 font-bold">Ref. SO</th>
@@ -1083,15 +1272,15 @@ export default function DeliveryOrder() {
                   <th className="p-5 font-bold text-center">Aksi</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800">
                 {loading && deliveryOrders.length === 0 ? (
                   <tr><td colSpan="7" className="text-center p-12 text-slate-400 text-sm">
                     <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data...
                   </td></tr>
-                ) : deliveryOrders.length === 0 ? (
+                ) : filteredDeliveryOrders.length === 0 ? (
                   <tr><td colSpan="7" className="text-center p-16 text-slate-400 text-sm">
                     <div className="flex flex-col items-center justify-center space-y-3">
-                      <Truck className="w-12 h-12 text-slate-200" />
+                      <Truck className="w-12 h-12 text-slate-500" />
                       <p className="font-medium">Belum ada Surat Jalan yang diterbitkan.</p>
                     </div>
                   </td></tr>
@@ -1106,7 +1295,7 @@ export default function DeliveryOrder() {
                       <span className={`px-3 py-1 rounded-full text-[11px] font-bold border ${statusBadge(d.status)}`}>{d.status}</span>
                     </td>
                     <td className="p-5 text-center space-x-2 whitespace-nowrap">
-                      <button onClick={() => setSelectedDO(d)} className="text-orange-600 hover:text-white font-semibold text-xs bg-orange-50 hover:bg-orange-600 px-4 py-2 rounded-xl transition-all cursor-pointer">
+                      <button type="button" onClick={() => setSelectedDO(d)} className="text-orange-600 hover:text-white font-semibold text-xs bg-orange-50 hover:bg-orange-600 px-4 py-2 rounded-xl transition-all cursor-pointer">
                         Lihat Detail
                       </button>
                     </td>
@@ -1123,6 +1312,188 @@ export default function DeliveryOrder() {
             onPageChange={pagination.setCurrentPage}
             onPageSizeChange={pagination.setPageSize}
           />
+        </div>
+      ) : (
+        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                Catatan History Delivery Order Per Bulan
+              </h2>
+              <p className="text-xs text-slate-500">
+                Rekap surat jalan otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-500 uppercase">Tahun:</span>
+              <select
+                value={selectedHistoryYear}
+                onChange={(e) => {
+                  setSelectedHistoryYear(Number(e.target.value));
+                  setExpandedHistoryMonthKey(null);
+                }}
+                className="px-3 py-1.5 bg-slate-50 border border-slate-700 text-slate-800 rounded-xl text-sm font-semibold"
+              >
+                {availableYears.map((yr) => (
+                  <option key={yr} value={yr}>{yr}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-800 rounded-xl">
+            <table className="min-w-full divide-y divide-slate-800">
+              <thead className="bg-slate-50 border-b border-slate-800">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Jumlah DO</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Approved / Delivered</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-500 uppercase">Total Qty Dikirim</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Catatan / Detail</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white divide-y divide-slate-800">
+                {monthlyHistoryRecords.map((rec) => {
+                  const isSelected = expandedHistoryMonthKey === rec.key;
+                  return (
+                    <React.Fragment key={rec.key}>
+                      <tr
+                        onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
+                        className={`transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50/70'
+                            : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-orange-600" />
+                            <span>{rec.label}</span>
+                            {rec.isPastMonth ? (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-100 text-slate-600 border border-slate-700">
+                                Arsip Bulan Lalu
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-orange-50 text-orange-700 border border-orange-500/30">
+                                Bulan Berjalan
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-700 font-semibold">
+                          {rec.totalDO} DO
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 font-semibold">
+                          {rec.approvedCount}
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-slate-800">
+                          {rec.totalQtySent.toLocaleString('id-ID')} Unit/Pcs
+                        </td>
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-500/30 transition cursor-pointer"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                          </button>
+                        </td>
+                      </tr>
+
+                      {isSelected && (
+                        <tr>
+                          <td colSpan={5} className="p-4 bg-slate-50 border-t border-slate-800">
+                            <div className="p-4 rounded-xl bg-white border border-slate-800 space-y-3 shadow-xs">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                                <div>
+                                  <h3 className="text-sm font-bold text-slate-900">
+                                    Rincian Delivery Order — {rec.label}
+                                  </h3>
+                                  <p className="text-xs text-slate-500">
+                                    Total {rec.totalDO} surat jalan • Total Qty Dikirim: {rec.totalQtySent.toLocaleString('id-ID')} Unit/Pcs
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedHistoryMonthKey(null)}
+                                  className="text-xs text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded bg-slate-100 cursor-pointer"
+                                >
+                                  Tutup
+                                </button>
+                              </div>
+
+                              {rec.items.length === 0 ? (
+                                <p className="text-sm text-slate-400 py-4 text-center">
+                                  Tidak ada catatan Delivery Order pada bulan {rec.label}.
+                                </p>
+                              ) : (
+                                <div className="overflow-x-auto">
+                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                    <thead>
+                                      <tr className="text-left text-xs uppercase text-slate-400 border-b border-slate-800">
+                                        <th className="py-2 px-3">Tanggal</th>
+                                        <th className="py-2 px-3">No. DO</th>
+                                        <th className="py-2 px-3">Pelanggan</th>
+                                        <th className="py-2 px-3">Ref. SO / PO</th>
+                                        <th className="py-2 px-3 text-center">Status</th>
+                                        <th className="py-2 px-3 text-center">Aksi</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800">
+                                      {rec.items.map((dItem, i) => (
+                                        <tr key={dItem.id || i} className="hover:bg-slate-50">
+                                          <td className="py-2 px-3 text-slate-500 whitespace-nowrap">{extractCleanDate(dItem)}</td>
+                                          <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">
+                                            {dItem.do_number}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-700 font-medium">{dItem.customer_name}</td>
+                                          <td className="py-2 px-3 text-slate-500 text-xs">
+                                            {dItem.so_number || '-'} / {dItem.ref_po || '-'}
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap">
+                                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${statusBadge(dItem.status)}`}>
+                                              {dItem.status}
+                                            </span>
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => setSelectedDO(dItem)}
+                                              className="text-orange-600 hover:text-orange-800 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              Detail
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => printSuratJalan(dItem)}
+                                              className="text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              <Printer className="h-3.5 w-3.5" /> Cetak
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

@@ -1,25 +1,62 @@
-﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
+﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   FileSignature, Plus, ArrowLeft, Save, Trash2, Printer, CheckCircle2, RefreshCw, Calendar, Package, ArrowRightCircle, XCircle,
   List, History, ChevronRight, FileText
 } from 'lucide-react';
-import api, { getProducts, getCustomers, getCustomerPartNumbers } from '../services/api';
+import api, { getProducts, getCustomers, getCustomerPartNumbers, getMasterSettings } from '../services/api';
 import { swalError, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
 
 const QUOTATION_STORAGE_KEY = 'aldigens_quotations';
+const MASTER_SETTINGS_CACHE_KEY = 'aldigens_master_settings';
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
 ];
 
+const MONTHS_SHORT_ID = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'
+];
+
+const DEFAULT_CURRENCY = 'IDR (Rupiah)';
+const DEFAULT_PLACE_OF_DELIVERY = 'Franco Jakarta';
+const DEFAULT_TERMS_OF_PAYMENT = 'Full payment 30 days after invoice received';
+const DEFAULT_TERMS_OF_DELIVERY = 'Indent 3-5 days';
+const DEFAULT_TERMS_OF_WARRANTY = '1 Year';
+
+const getTodayStr = () => {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+const addDaysStr = (days) => {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
 const isValidDbId = (id) => {
   const num = Number(id);
   return Number.isInteger(num) && num > 0 && num < 2147483647;
 };
+
+const escapeHtml = (str) =>
+  String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 
 const extractCleanDate = (item) => {
   const raw = String(item?.date || item?.quotation_date || item?.created_at || '');
@@ -38,6 +75,94 @@ const formatMonthLabel = (ymKey) => {
   return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
 };
 
+const formatQuoteDate = (dateStr) => {
+  const clean = String(dateStr || '').split('T')[0];
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return dateStr || '-';
+  const yy = m[1].slice(-2);
+  const monthName = MONTHS_SHORT_ID[Number(m[2]) - 1] || m[2];
+  return `${m[3]}-${monthName}-${yy}`;
+};
+
+const formatCurrencyLabel = (val) => {
+  const s = String(val || '').trim();
+  if (!s || /^IDR$/i.test(s)) return DEFAULT_CURRENCY;
+  return s;
+};
+
+const buildSettingOptions = (rows, category, fallbackDefault, currentValue = '', formatter = (v) => v) => {
+  const seen = new Set();
+  const options = [];
+
+  const pushUnique = (rawVal) => {
+    if (rawVal === null || rawVal === undefined || String(rawVal).trim() === '') return;
+    const val = String(formatter(rawVal) ?? '').trim();
+    if (!val) return;
+    const key = val.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      options.push(val);
+    }
+  };
+
+  (Array.isArray(rows) ? rows : [])
+    .filter((item) => {
+      if (item?.category !== category) return false;
+      if (item?.is_active === undefined || item?.is_active === null) return true;
+      return item.is_active === true || item.is_active === 1 || item.is_active === '1';
+    })
+    .forEach((item) => pushUnique(item?.name));
+
+  pushUnique(fallbackDefault);
+  pushUnique(currentValue);
+
+  return options;
+};
+
+const generateNextQuotationNo = (existingQuotes = [], dateValue = '') => {
+  const dateMatch = String(dateValue || '').match(/^(\d{4})-(\d{2})/);
+  const now = new Date();
+  const yy = dateMatch ? dateMatch[1].slice(-2) : String(now.getFullYear()).slice(-2);
+  const mm = dateMatch ? dateMatch[2] : String(now.getMonth() + 1).padStart(2, '0');
+  const prefix = `AQ-${yy}${mm}`;
+  const pattern = new RegExp(`^${prefix}(\\d{4})$`, 'i');
+
+  let maxSeq = 0;
+  (existingQuotes || []).forEach((q) => {
+    const rawNo = String(
+      q?.quotation_number || q?.quote_number || q?.reff_no || q?.reference_no || ''
+    ).trim();
+    const match = rawNo.match(pattern);
+    if (match) {
+      const seq = parseInt(match[1], 10);
+      if (!Number.isNaN(seq) && seq > maxSeq) maxSeq = seq;
+    }
+  });
+
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+};
+
+const createEmptyFormData = (existingQuotes = [], targetDate = getTodayStr()) => ({
+  quotation_number: generateNextQuotationNo(existingQuotes, targetDate),
+  date: targetDate,
+  valid_until: addDaysStr(14),
+  revision: '0',
+  customer_name: '',
+  customer_address: '',
+  customer_phone: '',
+  customer_email: '',
+  attention_person: '',
+  subject: 'FABRICATION',
+  model_unit: 'SY215H',
+  admin_sales: 'Diah Ayu Komala',
+  currency: DEFAULT_CURRENCY,
+  place_of_delivery: DEFAULT_PLACE_OF_DELIVERY,
+  terms_of_payment: DEFAULT_TERMS_OF_PAYMENT,
+  terms_of_delivery: DEFAULT_TERMS_OF_DELIVERY,
+  terms_of_warranty: DEFAULT_TERMS_OF_WARRANTY,
+  items: [],
+});
+
 const calcQuotationGrandTotal = (q) => {
   if (q.grand_total != null && Number(q.grand_total) > 0) return Number(q.grand_total);
   const sub = (q.items || []).reduce((acc, curr) => acc + (Number(curr.qty || 0) * Number(curr.unit_price || 0)), 0);
@@ -46,14 +171,14 @@ const calcQuotationGrandTotal = (q) => {
 };
 
 const normalizeQuotationRecord = (q = {}) => {
-  const cleanDate = extractCleanDate(q) || new Date().toISOString().split('T')[0];
+  const cleanDate = extractCleanDate(q) || getTodayStr();
   const rawItems = Array.isArray(q.items) ? q.items : [];
   const items = rawItems.map((it, idx) => {
     const qty = Number(it.qty ?? 1);
     const unitPrice = Number(it.unit_price ?? it.price ?? 0);
     return {
       ...it,
-      id: it.id ?? Date.now() + idx,
+      id: it.id ?? `${idx}`,
       part_number: it.part_number ?? it.code ?? '-',
       description: it.description ?? it.name ?? '-',
       qty,
@@ -65,16 +190,24 @@ const normalizeQuotationRecord = (q = {}) => {
 
   return {
     ...q,
-    id: q.id ?? `qt-${Date.now()}`,
+    id: q.id ?? null,
     quotation_number: q.quotation_number ?? '-',
     date: cleanDate,
     valid_until: q.valid_until ? extractCleanDate({ date: q.valid_until }) : '',
+    revision: String(q.revision ?? '0'),
     customer_name: q.customer_name ?? '-',
     customer_address: q.customer_address ?? '-',
+    customer_phone: q.customer_phone ?? q.phone ?? '',
+    customer_email: q.customer_email ?? q.email ?? '',
     attention_person: q.attention_person ?? '-',
     subject: q.subject ?? 'FABRICATION',
     model_unit: q.model_unit ?? 'SY215H',
     admin_sales: q.admin_sales ?? 'Diah Ayu Komala',
+    currency: formatCurrencyLabel(q.currency),
+    place_of_delivery: q.place_of_delivery || DEFAULT_PLACE_OF_DELIVERY,
+    terms_of_payment: q.terms_of_payment || DEFAULT_TERMS_OF_PAYMENT,
+    terms_of_delivery: q.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY,
+    terms_of_warranty: q.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY,
     status: q.status ?? 'Pending',
     tax_percentage: Number(q.tax_percentage ?? 11),
     sub_total: Number(q.sub_total ?? 0),
@@ -104,163 +237,296 @@ const QUOTATION_PRINT_STYLE = `
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; background: #fff; }
   body {
-    font-family: Arial, Helvetica, sans-serif;
+    font-family: Calibri, Arial, Helvetica, sans-serif;
     font-size: 11px;
+    line-height: 1.3;
     color: #000;
-    padding: 15mm;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  .header-table { width: 100%; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 12px; }
-  .logo-area { width: 60%; vertical-align: top; }
-  .company-address { font-size: 9px; line-height: 1.3; color: #333; margin-top: 4px; }
-  .title-area { width: 40%; text-align: right; vertical-align: top; }
-  .doc-title { font-size: 18px; font-weight: bold; margin: 0 0 4px 0; letter-spacing: 0.5px; }
-  .info-box-table { width: 100%; margin-bottom: 12px; border: 1px solid #000; border-collapse: collapse; }
-  .info-box-table td { padding: 6px 8px; vertical-align: top; width: 50%; border: 1px solid #000; font-size: 10px; }
-  .items-table { width: 100%; border-collapse: collapse; margin-bottom: 15px; border: 1px solid #000; }
-  .items-table th,
-  .items-table td { border: 1px solid #000; padding: 6px; font-size: 10px; }
-  .items-table th { background-color: #e2e8f0; text-align: center; font-weight: bold; }
-  .summary-table { width: 40%; float: right; font-size: 10px; border-collapse: collapse; border: 1px solid #000; }
-  .summary-table td { padding: 5px; border: 1px solid #000; }
-  .summary-table .total-row { background-color: #e2e8f0; font-size: 12px; font-weight: bold; }
-  .sign-container { margin-top: 70px; clear: both; page-break-inside: avoid; }
-  .sign-table { width: 100%; text-align: center; font-size: 10px; }
-  .sign-box { height: 60px; }
+  .page { padding: 10mm 12mm; }
+  .kop { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
+  .kop-left { flex: 1; }
+  .brand-row { display: flex; align-items: center; margin-bottom: 3px; }
+  .brand-logo { height: 48px; width: auto; object-fit: contain; display: block; }
+  .brand-meta { font-size: 10.5px; line-height: 1.35; }
+  .kop-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .cert-row { display: flex; align-items: center; gap: 8px; }
+  .cert-logo { height: 34px; width: auto; object-fit: contain; }
+
+  .title-bar {
+    border-top: 2px solid #000;
+    border-bottom: 2px solid #000;
+    text-align: center;
+    font-family: Georgia, 'Times New Roman', serif;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 5px;
+    padding: 3px 0;
+    margin-bottom: 10px;
+  }
+
+  .meta-grid { display: flex; justify-content: space-between; gap: 20px; margin-bottom: 12px; }
+  .cust-box { width: 58%; border: 1.5px solid #000; border-collapse: collapse; font-size: 11px; }
+  .cust-box td { padding: 2px 6px; vertical-align: top; }
+  .cust-label { width: 62px; font-weight: 700; border-right: 1px solid #000; white-space: nowrap; }
+  .cust-up td { border-top: 1px solid #000; }
+
+  .right-meta { width: 39%; display: flex; flex-direction: column; gap: 10px; }
+  .ref-box, .model-box { width: 100%; border: 1.5px solid #000; border-collapse: collapse; font-size: 11px; }
+  .ref-box td, .model-box td { padding: 2px 6px; vertical-align: middle; }
+  .ref-label { width: 45%; font-weight: 700; text-align: right; border-right: 1px solid #000; white-space: nowrap; }
+  .ref-admin td { border-top: 1px solid #000; }
+
+  .terms-table { width: 83%; border: 1.5px solid #000; border-collapse: collapse; font-size: 10.5px; margin-bottom: 10px; }
+  .terms-table th {
+    background: #d9e1f2;
+    border-bottom: 1px solid #000;
+    padding: 3px 6px;
+    text-align: center;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+  }
+  .terms-table td { padding: 2px 6px; vertical-align: top; }
+  .terms-label { width: 28%; font-weight: 700; border-right: 1px solid #000; white-space: nowrap; }
+
+  .intro { font-style: italic; font-size: 11px; margin-bottom: 8px; }
+  .intro div { margin-bottom: 2px; }
+  .subject { font-weight: 700; font-style: italic; margin-left: 34px; margin-top: 5px; }
+
+  .items-table { width: 100%; border: 1.5px solid #000; border-collapse: collapse; font-size: 10.5px; }
+  .items-table th {
+    background: #d9e1f2;
+    border: 1px solid #000;
+    padding: 4px 6px;
+    text-align: center;
+    font-weight: 700;
+  }
+  .items-table td { border: 1px solid #000; padding: 4px 6px; vertical-align: top; }
+  .items-table .grand-row td { background: #d9e1f2; font-weight: 700; font-size: 11px; }
+
+  .center { text-align: center; }
+  .right { text-align: right; white-space: nowrap; }
+  .bold { font-weight: 700; }
+  .nowrap { white-space: nowrap; }
+
+  .notes { margin-top: 8px; font-size: 9.5px; line-height: 1.45; }
+  .sign-wrap { display: flex; justify-content: space-between; margin-top: 34px; font-size: 11px; page-break-inside: avoid; }
+  .sign-box { width: 38%; text-align: center; }
+  .sign-space { height: 58px; }
+  .sign-name { font-weight: 700; text-decoration: underline; }
 `;
 
-function buildQuotationHtml(qData, logoUrl = '') {
-  const itemsList = qData.items || [];
-  const printSubTotal = itemsList.reduce((acc, curr) => acc + (Number(curr.qty) * Number(curr.unit_price || 0)), 0);
-  const printTaxRate = qData.tax_percentage !== undefined ? (qData.tax_percentage / 100) : 0.11;
-  const printTaxAmount = printSubTotal * printTaxRate;
+function buildQuotationHtml(qData = {}, logoUrl = '') {
+  const quoteNo = qData.quotation_number || '-';
+  const itemsList = Array.isArray(qData.items) ? qData.items : [];
+  const printSubTotal = itemsList.reduce((acc, curr) => acc + (Number(curr.qty || 0) * Number(curr.unit_price || 0)), 0);
+  const printTaxLabel =
+    qData.tax_percentage !== undefined && qData.tax_percentage !== null && qData.tax_percentage !== ''
+      ? Number(qData.tax_percentage)
+      : 11;
+  const printTaxAmount = printSubTotal * (printTaxLabel / 100);
   const printGrandTotal = printSubTotal + printTaxAmount;
-  const printTaxLabel = qData.tax_percentage !== undefined ? qData.tax_percentage : 11;
 
-  const rows = itemsList.map((it, i) => `
-    <tr>
-      <td align="center">${i + 1}</td>
-      <td align="center">${escapeHtml(it.part_number || '-')}</td>
-      <td>${escapeHtml(it.description || '-')}</td>
-      <td align="center">${it.qty}</td>
-      <td align="center">${escapeHtml(it.unit || 'SET')}</td>
-      <td align="right">${Number(it.unit_price || 0).toLocaleString('id-ID')}</td>
-      <td align="right">${(Number(it.qty) * Number(it.unit_price || 0)).toLocaleString('id-ID')}</td>
-    </tr>`).join('');
+  const rows = itemsList.length
+    ? itemsList.map((it, i) => {
+        const qty = Number(it.qty || 0);
+        const unitPrice = Number(it.unit_price || 0);
+        const amount = qty * unitPrice;
+        const qtyText = `${qty}${it.unit ? ` ${escapeHtml(it.unit)}` : ''}`;
+        return `
+          <tr>
+            <td class="center">${i + 1}</td>
+            <td class="center">${escapeHtml(it.part_number || '-')}</td>
+            <td>${escapeHtml(it.description || '-')}</td>
+            <td class="center nowrap">${qtyText}</td>
+            <td class="right">${unitPrice.toLocaleString('id-ID')}</td>
+            <td class="right">${amount.toLocaleString('id-ID')}</td>
+          </tr>
+        `;
+      }).join('')
+    : `<tr><td colspan="6" class="center">&nbsp;</td></tr>`;
+
+  const customerName = qData.customer_name || '-';
+  const customerPhone = qData.customer_phone || qData.phone || '';
+  const customerEmail = qData.customer_email || qData.email || '';
+  const adminSales = qData.admin_sales || 'Diah Ayu Komala';
+  const taxFootnote = printTaxLabel > 0
+    ? `* Harga di atas sudah termasuk PPN ${printTaxLabel}%.`
+    : `* Harga di atas belum termasuk PPN (Non-PPN).`;
 
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Quotation - ${escapeHtml(qData.quotation_number || '-')}</title>
+  <title>Quotation - ${escapeHtml(quoteNo)}</title>
   <style>${QUOTATION_PRINT_STYLE}</style>
 </head>
 <body>
-  <table class="header-table">
-    <tr>
-      <td class="logo-area">
-        <div style="margin-bottom: 3px;">
-          <img class="logo" src="${escapeHtml(logoUrl)}" alt="Logo" style="height: 45px; border-radius: 4px;" onerror="this.style.display='none'" />
-        </div>
-        <div class="company-address">
-          Ruko Bekasi Mas Blok C No. 25, Jl. Jend. A. Yani, Margajaya, Bekasi Selatan<br/>
-          Phone : (021) 89459445 | Email : aldigensppersada@gmail.com
-        </div>
-      </td>
-      <td class="title-area">
-        <div class="doc-title">QUOTATION</div>
-        <div><strong>Reff :</strong> ${escapeHtml(qData.quotation_number || '-')}</div>
-      </td>
-    </tr>
+<div class="page">
+  <div class="kop">
+    <div class="kop-left">
+      <div class="brand-row">
+        <img class="brand-logo logo" src="${escapeHtml(logoUrl)}" alt="PT. ALDIGENS PUTERA PERSADA" onerror="this.style.display='none'" />
+      </div>
+      <div class="brand-meta">
+        <div>Ruko Bekasi Mas Blok C No. 25 , Jl. Jend. A. Yani, Margajaya, Bekasi Selatan</div>
+        <div>Phone : (021) 89459445</div>
+        <div>E-mail : aldigensppersada@gmail.com / sales@pickthall-indonesia.com</div>
+      </div>
+    </div>
+    <div class="kop-right">
+      <div class="cert-row">
+        <img class="cert-logo" src="/images/logo-iso9001.png" alt="ISO 9001" onerror="this.style.display='none'" />
+        <img class="cert-logo" src="/images/logo-bnsp.png" alt="BNSP" onerror="this.style.display='none'" />
+      </div>
+      <img class="cert-logo" src="/images/logo-k3.png" alt="K3" onerror="this.style.display='none'" />
+    </div>
+  </div>
+
+  <div class="title-bar">QUOTATION</div>
+
+  <div class="meta-grid">
+    <table class="cust-box">
+      <tbody>
+        <tr>
+          <td class="cust-label">To</td>
+          <td class="bold">${escapeHtml(customerName)}</td>
+        </tr>
+        <tr>
+          <td class="cust-label" style="height:38px;">Add</td>
+          <td>${escapeHtml(qData.customer_address || '')}</td>
+        </tr>
+        <tr>
+          <td class="cust-label">Tlp</td>
+          <td>${escapeHtml(customerPhone)}</td>
+        </tr>
+        <tr>
+          <td class="cust-label">E-mail</td>
+          <td>${escapeHtml(customerEmail)}</td>
+        </tr>
+        <tr class="cust-up">
+          <td class="cust-label">Up</td>
+          <td class="bold">${escapeHtml(qData.attention_person || '')}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="right-meta">
+      <table class="ref-box">
+        <tbody>
+          <tr>
+            <td class="ref-label">Date</td>
+            <td>${escapeHtml(formatQuoteDate(qData.date))}</td>
+          </tr>
+          <tr>
+            <td class="ref-label">Reff</td>
+            <td>${escapeHtml(quoteNo)}</td>
+          </tr>
+          <tr>
+            <td class="ref-label">Revision</td>
+            <td>${escapeHtml(qData.revision ?? '0')}</td>
+          </tr>
+          <tr class="ref-admin">
+            <td class="ref-label">Admin Sales</td>
+            <td>${escapeHtml(adminSales)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <table class="model-box">
+        <tbody>
+          <tr>
+            <td class="ref-label">Model Unit</td>
+            <td>${escapeHtml(qData.model_unit || '')}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <table class="terms-table">
+    <thead>
+      <tr>
+        <th colspan="2">GENERAL SALES TERMS &amp; CONDITION</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="terms-label">CURRENCY</td>
+        <td>${escapeHtml(formatCurrencyLabel(qData.currency))}</td>
+      </tr>
+      <tr>
+        <td class="terms-label">PLACE OF DELIVERY</td>
+        <td class="bold">${escapeHtml(qData.place_of_delivery || DEFAULT_PLACE_OF_DELIVERY)}</td>
+      </tr>
+      <tr>
+        <td class="terms-label">TERMS OF PAYMENT</td>
+        <td>${escapeHtml(qData.terms_of_payment || DEFAULT_TERMS_OF_PAYMENT)}</td>
+      </tr>
+      <tr>
+        <td class="terms-label">TERMS OF DELIVERY</td>
+        <td>${escapeHtml(qData.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY)}</td>
+      </tr>
+    </tbody>
   </table>
 
-  <table class="info-box-table">
-    <tr>
-      <td>
-        <strong>To :</strong><br/>
-        <span style="font-size: 12px; font-weight: bold;">${escapeHtml(qData.customer_name || '-')}</span><br/>
-        <span>${escapeHtml(qData.customer_address || '-')}</span><br/><br/>
-        <span style="display:inline-block;"><strong>Up :</strong> ${escapeHtml(qData.attention_person || '-')}</span>
-      </td>
-      <td style="vertical-align: middle; padding: 0;">
-        <table style="width: 100%; font-size: 10px; border-collapse: collapse;">
-          <tr><td style="width: 35%; padding: 4px 8px; border-bottom: 1px solid #000; border-right: 1px solid #000;"><strong>Date</strong></td><td style="padding: 4px 8px; border-bottom: 1px solid #000;">${escapeHtml(qData.date || '-')}</td></tr>
-          <tr><td style="width: 35%; padding: 4px 8px; border-bottom: 1px solid #000; border-right: 1px solid #000;"><strong>Valid Until</strong></td><td style="padding: 4px 8px; border-bottom: 1px solid #000;">${escapeHtml(qData.valid_until || '-')}</td></tr>
-          <tr><td style="width: 35%; padding: 4px 8px; border-bottom: 1px solid #000; border-right: 1px solid #000;"><strong>Model Unit</strong></td><td style="padding: 4px 8px; border-bottom: 1px solid #000;">${escapeHtml(qData.model_unit || 'SY215H')}</td></tr>
-          <tr><td style="width: 35%; padding: 4px 8px; border-bottom: 1px solid #000; border-right: 1px solid #000;"><strong>Admin Sales</strong></td><td style="padding: 4px 8px; border-bottom: 1px solid #000;">${escapeHtml(qData.admin_sales || 'Diah Ayu Komala')}</td></tr>
-          <tr><td style="width: 35%; padding: 4px 8px; border-right: 1px solid #000;"><strong>Currency</strong></td><td style="padding: 4px 8px;">IDR (Rupiah)</td></tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-
-  <div style="font-size: 10px; margin-bottom: 8px;">
-    <strong>Subject :</strong> ${escapeHtml(qData.subject || 'FABRICATION')}
+  <div class="intro">
+    <div>Thank you for your enquiry</div>
+    <div>We are pleased submit our quotation as under mentioned</div>
+    <div class="subject">Subject : ${escapeHtml(qData.subject || '')}</div>
   </div>
 
   <table class="items-table">
     <thead>
       <tr>
-        <th style="width: 5%;">NO.</th>
-        <th style="width: 20%;">PART NUMBER</th>
-        <th style="width: 35%;">DESCRIPTION</th>
-        <th style="width: 8%;">QTY</th>
-        <th style="width: 7%;">UNIT</th>
-        <th style="width: 12%;">UNIT PRICE</th>
-        <th style="width: 13%;">AMOUNT</th>
+        <th style="width:6%;">NO.</th>
+        <th style="width:16%;">PART<br/>NUMBER</th>
+        <th style="width:37%;">DESCRIPTION</th>
+        <th style="width:9%;">QTY</th>
+        <th style="width:16%;">UNIT PRICE</th>
+        <th style="width:16%;">AMOUNT</th>
       </tr>
     </thead>
     <tbody>
-      ${rows || '<tr><td colspan="7" align="center">Tidak ada item</td></tr>'}
+      ${rows}
+      <tr>
+        <td colspan="5" class="right bold">SUB TOTAL</td>
+        <td class="right bold">${printSubTotal.toLocaleString('id-ID')}</td>
+      </tr>
+      ${printTaxLabel > 0 || printTaxAmount > 0 ? `
+      <tr>
+        <td colspan="5" class="right bold">PPN ${printTaxLabel}%</td>
+        <td class="right bold">${printTaxAmount.toLocaleString('id-ID')}</td>
+      </tr>` : ''}
+      <tr class="grand-row">
+        <td colspan="5" class="right">GRAND TOTAL</td>
+        <td class="right">IDR ${printGrandTotal.toLocaleString('id-ID')}</td>
+      </tr>
     </tbody>
   </table>
 
-  <div style="display: flex; justify-content: space-between; width: 100%;">
-    <div style="width: 55%; font-size: 9px; line-height: 1.4; padding-right: 15px;">
-      <strong>GENERAL SALES TERMS & CONDITION:</strong><br/>
-      - Place of Delivery: Franco Jakarta<br/>
-      - Terms of Delivery: Indent 3-5 days<br/>
-      - Terms of Payment: Full payment 30 days after invoice received<br/>
-      - Terms of Warranty: 1 Year<br/>
-      <em>* Harga di atas sudah termasuk PPN ${printTaxLabel}%.<br/>* Pembayaran ditransfer ke rekening PT. Aldigens Putera Persada.</em>
+  <div class="notes">
+    <div><em>${taxFootnote}</em></div>
+    <div><em>* Terms of Warranty : ${escapeHtml(qData.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY)}${qData.valid_until ? ` | Valid Until : ${escapeHtml(formatQuoteDate(qData.valid_until))}` : ''}</em></div>
+    <div><em>* Pembayaran ditransfer ke rekening PT. Aldigens Putera Persada.</em></div>
+  </div>
+
+  <div class="sign-wrap">
+    <div class="sign-box">
+      <div>Customer Approval,</div>
+      <div class="sign-space"></div>
+      <div class="sign-name">${escapeHtml(customerName)}</div>
+      ${qData.attention_person && qData.attention_person !== '-' ? `<div>Up: ${escapeHtml(qData.attention_person)}</div>` : ''}
     </div>
-
-    <table class="summary-table">
-      <tr>
-        <td><strong>Total</strong></td>
-        <td align="right">${printSubTotal.toLocaleString('id-ID')}</td>
-      </tr>
-      <tr>
-        <td><strong>PPN ${printTaxLabel}%</strong></td>
-        <td align="right">${printTaxAmount.toLocaleString('id-ID')}</td>
-      </tr>
-      <tr class="total-row">
-        <td>Grand Total</td>
-        <td align="right">IDR ${printGrandTotal.toLocaleString('id-ID')}</td>
-      </tr>
-    </table>
+    <div class="sign-box">
+      <div>Best Regards,</div>
+      <div class="sign-space"></div>
+      <div class="sign-name">${escapeHtml(adminSales)}</div>
+      <div>PT. ALDIGENS PUTERA PERSADA</div>
+    </div>
   </div>
-
-  <div class="sign-container">
-    <table class="sign-table">
-      <tr>
-        <td style="width: 50%;">
-          Disetujui Oleh,<br/>
-          <div class="sign-box"></div>
-          <strong>( ${escapeHtml(qData.customer_name || 'CUSTOMER')} )</strong><br/>
-          <span style="font-size: 8px; color: #666;">Tanda Tangan & Cap Perusahaan</span>
-        </td>
-        <td style="width: 50%;">
-          Hormat Kami,<br/>
-          <div class="sign-box"></div>
-          <strong>PT. ALDIGENS PUTERA PERSADA</strong><br/><br/>
-          <strong>( ${escapeHtml(qData.admin_sales || 'Diah Ayu Komala')} )</strong><br/>
-          <span style="font-size: 8px; color: #666;">Admin Sales</span>
-        </td>
-      </tr>
-    </table>
-  </div>
+</div>
 </body>
 </html>`;
 }
@@ -269,12 +535,13 @@ export default function Quotation() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
 
-  const [quotations, setQuotations] = useState(() =>
-    readCache([QUOTATION_STORAGE_KEY]).map(normalizeQuotationRecord)
-  );
+  // Data transaksi wajib bersumber dari API server agar sinkron di semua perangkat LAN
+  const [quotations, setQuotations] = useState([]);
+  const [loadError, setLoadError] = useState('');
   const [masterProducts, setMasterProducts] = useState(() => readCache(['aldigens_products_cache']));
   const [masterCustomers, setMasterCustomers] = useState(() => readCache(['aldigens_master_customers', 'customers']));
   const [customerParts, setCustomerParts] = useState(() => readCache(['aldigens_customer_parts', 'customer_part_numbers']));
+  const [masterSettings, setMasterSettings] = useState(() => readCache([MASTER_SETTINGS_CACHE_KEY]));
   const [isCreating, setIsCreating] = useState(false);
   const [selectedQuotation, setSelectedQuotation] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -284,7 +551,7 @@ export default function Quotation() {
   const [loadingProducts, setLoadingProducts] = useState(false);
 
   // Tab & Filter Bulan
-  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
+  const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
   const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
@@ -292,31 +559,79 @@ export default function Quotation() {
   // State PPN
   const [taxPercentage, setTaxPercentage] = useState(11);
 
+  const isQuoteNoEditedRef = useRef(false);
+  const [formData, setFormData] = useState(() => createEmptyFormData([]));
+
+  const settingOptions = useMemo(() => ({
+    currencies: buildSettingOptions(masterSettings, 'currencies', DEFAULT_CURRENCY, formData.currency, formatCurrencyLabel),
+    places_of_delivery: buildSettingOptions(masterSettings, 'places_of_delivery', DEFAULT_PLACE_OF_DELIVERY, formData.place_of_delivery),
+    warranty_terms: buildSettingOptions(masterSettings, 'warranty_terms', DEFAULT_TERMS_OF_WARRANTY, formData.terms_of_warranty),
+    terms: buildSettingOptions(masterSettings, 'terms', DEFAULT_TERMS_OF_PAYMENT, formData.terms_of_payment),
+    delivery_terms: buildSettingOptions(masterSettings, 'delivery_terms', DEFAULT_TERMS_OF_DELIVERY, formData.terms_of_delivery),
+  }), [
+    masterSettings,
+    formData.currency,
+    formData.place_of_delivery,
+    formData.terms_of_warranty,
+    formData.terms_of_payment,
+    formData.terms_of_delivery,
+  ]);
+
+  const fetchMasterSettings = useCallback(async () => {
+    try {
+      const res = await getMasterSettings({ active_only: true });
+      const rows = res.data?.data ?? res.data ?? [];
+      if (Array.isArray(rows)) {
+        setMasterSettings(rows);
+        try {
+          localStorage.setItem(MASTER_SETTINGS_CACHE_KEY, JSON.stringify(rows));
+        } catch {
+          // abaikan kuota penuh
+        }
+      }
+    } catch {
+      // gunakan cache atau nilai default jika gagal memuat pengaturan
+    }
+  }, []);
+
+  // Sinkronisasi nomor otomatis jika data server selesai dimuat saat form terbuka & nomor belum diubah manual
+  useEffect(() => {
+    if (!isCreating || isQuoteNoEditedRef.current) return;
+    setFormData((prev) => {
+      const nextNo = generateNextQuotationNo(quotations, prev.date);
+      if (prev.quotation_number === nextNo) return prev;
+      return { ...prev, quotation_number: nextNo };
+    });
+  }, [quotations, isCreating]);
+
   const fetchQuotations = useCallback(async (silent = false) => {
     if (!silent) setLoadingQuotations(true);
+    setLoadError('');
     try {
-      const res = await api.get('/quotations', { timeout: 8000 });
-      const rawData = res.data?.data?.data || res.data?.data || res.data || [];
-      const apiList = Array.isArray(rawData) ? rawData.map(normalizeQuotationRecord) : [];
+      const res = await api.get('/quotations', { timeout: 15000 });
+      const rawData = res.data?.data?.data ?? res.data?.data ?? res.data;
+      if (!Array.isArray(rawData)) {
+        throw new Error('Format respons /quotations tidak berupa array.');
+      }
 
-      setQuotations((prevLocal) => {
-        const map = new Map();
-        apiList.forEach((q) => {
-          const key = q.quotation_number || q.id;
-          if (key) map.set(key, q);
-        });
-        prevLocal.forEach((localQ) => {
-          const key = localQ.quotation_number || localQ.id;
-          if (key && !map.has(key) && !isValidDbId(localQ.id)) {
-            map.set(key, localQ);
-          }
-        });
-        const merged = Array.from(map.values());
-        localStorage.setItem(QUOTATION_STORAGE_KEY, JSON.stringify(merged));
-        return merged;
+      const normalized = rawData.map(normalizeQuotationRecord);
+      setQuotations(normalized);
+      localStorage.setItem(QUOTATION_STORAGE_KEY, JSON.stringify(normalized));
+
+      setSelectedQuotation((prev) => {
+        if (!prev) return null;
+        return normalized.find((q) => (q.id && prev.id && q.id === prev.id) || q.quotation_number === prev.quotation_number) || null;
       });
     } catch (err) {
-      console.error('Gagal memuat Quotation dari server:', err.response?.data || err.message);
+      const status = err.response?.status;
+      const msg = err.response?.data?.message || err.message;
+      const fullMsg = `Gagal memuat Quotation${status ? ` [HTTP ${status}]` : ''}: ${msg}`;
+      console.error(fullMsg, err.response?.data || err);
+      setLoadError(fullMsg);
+      if (!silent) {
+        swalError('Gagal Memuat Quotation', `${status ? `[HTTP ${status}] ` : ''}${msg}`);
+      }
+      setQuotations([]);
     } finally {
       setLoadingQuotations(false);
     }
@@ -388,19 +703,6 @@ export default function Quotation() {
     return records;
   }, [quotations, selectedHistoryYear, currentYear, currentMonth]);
 
-  const [formData, setFormData] = useState({
-    quotation_number: `AQ-${Math.floor(10000000 + Math.random() * 90000000)}`,
-    date: new Date().toISOString().split('T')[0],
-    valid_until: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    customer_name: '',
-    customer_address: '',
-    attention_person: '',
-    subject: 'FABRICATION',
-    model_unit: 'SY215H',
-    admin_sales: 'Diah Ayu Komala',
-    items: [],
-  });
-
   // Kalkulasi Real-time
   const subTotal = formData.items.reduce((acc, curr) => acc + (Number(curr.qty || 1) * Number(curr.unit_price || 0)), 0);
   const taxAmount = subTotal * (taxPercentage / 100);
@@ -408,12 +710,13 @@ export default function Quotation() {
 
   useEffect(() => {
     let active = true;
-    fetchQuotations();
+    fetchQuotations(false);
+    fetchMasterSettings();
 
     const syncMasterData = async () => {
       try {
         const res = await getCustomers();
-        let dataCust = res.data?.data || res.data || [];
+        let dataCust = res.data?.data ?? res.data ?? [];
         if (!Array.isArray(dataCust)) dataCust = Object.values(dataCust);
         if (active && dataCust.length > 0) {
           setMasterCustomers(dataCust);
@@ -425,7 +728,7 @@ export default function Quotation() {
 
       try {
         const res = await getCustomerPartNumbers({ limit: 5000, per_page: 5000, all: true });
-        let parts = res.data?.data || res.data || [];
+        let parts = res.data?.data ?? res.data ?? [];
         if (!Array.isArray(parts)) parts = Object.values(parts);
         if (active && parts.length > 0) {
           setCustomerParts(parts);
@@ -435,10 +738,10 @@ export default function Quotation() {
         // gunakan cache yang sudah dimuat di state
       }
 
-      if (masterProducts.length === 0 && active) setLoadingProducts(true);
+      if (readCache(['aldigens_products_cache']).length === 0 && active) setLoadingProducts(true);
       try {
         const res = await getProducts('');
-        const dataProducts = res.data?.data || res.data || [];
+        const dataProducts = res.data?.data ?? res.data ?? [];
         if (active && Array.isArray(dataProducts) && dataProducts.length > 0) {
           setMasterProducts(dataProducts);
           try {
@@ -458,30 +761,42 @@ export default function Quotation() {
     return () => {
       active = false;
     };
-  }, [fetchQuotations]);
+  }, [fetchQuotations, fetchMasterSettings]);
+
+  const handleDateChange = (newDate) => {
+    setFormData((prev) => ({
+      ...prev,
+      date: newDate,
+      quotation_number: isQuoteNoEditedRef.current
+        ? prev.quotation_number
+        : generateNextQuotationNo(quotations, newDate),
+    }));
+  };
 
   const handleCustomerChange = (customerName) => {
-    const selectedCust = masterCustomers.find(c => (c.customer_name || c.name) === customerName);
+    const selectedCust = masterCustomers.find((c) => (c.customer_name || c.name) === customerName);
 
-    setFormData({
-      ...formData,
+    setFormData((prev) => ({
+      ...prev,
       customer_name: customerName,
-      customer_address: selectedCust?.customer_address || selectedCust?.address || formData.customer_address,
-      attention_person: selectedCust?.attention_person || selectedCust?.pic || selectedCust?.contact_person || selectedCust?.phone || formData.attention_person,
-      items: []
-    });
+      customer_address: selectedCust?.customer_address || selectedCust?.address || '',
+      customer_phone: selectedCust?.customer_phone || selectedCust?.phone || selectedCust?.telp || selectedCust?.telephone || '',
+      customer_email: selectedCust?.customer_email || selectedCust?.email || '',
+      attention_person: selectedCust?.attention_person || selectedCust?.pic || selectedCust?.contact_person || '',
+      items: [],
+    }));
   };
 
   const getFilteredProductsForCustomer = () => {
     if (!formData.customer_name) return [];
 
-    let filteredParts = customerParts.filter(cp => {
+    let filteredParts = customerParts.filter((cp) => {
       const cpName = cp.customer_name || (cp.customer && cp.customer.customer_name) || cp.customer || '';
       return String(cpName).toLowerCase() === String(formData.customer_name).toLowerCase();
     });
 
     if (filteredParts.length === 0) {
-      const selectedCust = masterCustomers.find(c => (c.customer_name || c.name) === formData.customer_name);
+      const selectedCust = masterCustomers.find((c) => (c.customer_name || c.name) === formData.customer_name);
       if (selectedCust) {
         filteredParts = selectedCust.part_numbers || selectedCust.customer_part_numbers || selectedCust.items || [];
       }
@@ -489,18 +804,18 @@ export default function Quotation() {
 
     const sourceList = filteredParts.length > 0 ? filteredParts : masterProducts;
 
-    return sourceList.map(p => ({
+    return sourceList.map((p) => ({
       ...p,
       _part_number: p.part_number || p.part_no || p.product_code || p.code || p.item_code || '',
       _description: p.item_description || p.description || p.part_name || p.name || '',
       _price: p.harga_jual || p.price || p.unit_price || p.selling_price || 0,
-      _unit: p.unit || 'SET'
+      _unit: p.unit || 'SET',
     }));
   };
 
   const handleItemChange = (index, field, value) => {
     const items = [...formData.items];
-    items[index][field] = value;
+    items[index] = { ...items[index], [field]: value };
 
     if (field === 'part_number') {
       const availableList = getFilteredProductsForCustomer();
@@ -516,7 +831,7 @@ export default function Quotation() {
       }
     }
 
-    setFormData({ ...formData, items });
+    setFormData((prev) => ({ ...prev, items }));
   };
 
   const handleAddItem = () => {
@@ -524,29 +839,19 @@ export default function Quotation() {
       swalError('Peringatan', 'Silakan pilih Customer terlebih dahulu sebelum menambah barang.');
       return;
     }
-    setFormData({
-      ...formData,
-      items: [...formData.items, { part_number: '', description: '', qty: 1, unit: 'SET', unit_price: 0 }],
-    });
+    setFormData((prev) => ({
+      ...prev,
+      items: [...prev.items, { part_number: '', description: '', qty: 1, unit: 'SET', unit_price: 0 }],
+    }));
   };
 
   const handleRemoveItem = (index) => {
-    setFormData({ ...formData, items: formData.items.filter((_, i) => i !== index) });
+    setFormData((prev) => ({ ...prev, items: prev.items.filter((_, i) => i !== index) }));
   };
 
-  const resetForm = () => {
-    setFormData({
-      quotation_number: `AQ-${Math.floor(10000000 + Math.random() * 90000000)}`,
-      date: new Date().toISOString().split('T')[0],
-      valid_until: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-      customer_name: '',
-      customer_address: '',
-      attention_person: '',
-      subject: 'FABRICATION',
-      model_unit: 'SY215H',
-      admin_sales: 'Diah Ayu Komala',
-      items: [],
-    });
+  const resetForm = (quoteList = quotations) => {
+    isQuoteNoEditedRef.current = false;
+    setFormData(createEmptyFormData(quoteList));
     setTaxPercentage(11);
   };
 
@@ -573,10 +878,12 @@ export default function Quotation() {
 
     const apiPayload = {
       ...formData,
-      currency: 'IDR',
-      place_of_delivery: 'Franco Jakarta',
-      terms_of_delivery: 'Indent 3-5 days',
-      terms_of_warranty: '1 Year',
+      revision: String(formData.revision ?? '0'),
+      currency: /^IDR\b/i.test(String(formData.currency || '').trim()) ? 'IDR' : (formData.currency || 'IDR'),
+      place_of_delivery: formData.place_of_delivery || DEFAULT_PLACE_OF_DELIVERY,
+      terms_of_payment: formData.terms_of_payment || DEFAULT_TERMS_OF_PAYMENT,
+      terms_of_delivery: formData.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY,
+      terms_of_warranty: formData.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY,
       status: 'Pending',
       tax_percentage: taxPercentage,
       sub_total: subTotal,
@@ -586,13 +893,15 @@ export default function Quotation() {
     };
 
     try {
-      const res = await api.post('/quotations', apiPayload, { timeout: 10000 });
-      const savedData = res.data?.data || res.data || { id: Date.now(), ...apiPayload };
+      const res = await api.post('/quotations', apiPayload, { timeout: 15000 });
+      const rawCreated = res.data?.data ?? res.data;
+      const savedObj = rawCreated && typeof rawCreated === 'object' && !Array.isArray(rawCreated) ? rawCreated : {};
+
       const normSaved = normalizeQuotationRecord({
         ...apiPayload,
-        ...savedData,
-        valid_until: savedData.valid_until || formData.valid_until,
-        items: Array.isArray(savedData.items) && savedData.items.length > 0 ? savedData.items : itemsPayload,
+        ...savedObj,
+        currency: formatCurrencyLabel(savedObj.currency || formData.currency),
+        items: Array.isArray(savedObj.items) && savedObj.items.length > 0 ? savedObj.items : itemsPayload,
       });
 
       const updatedList = [normSaved, ...quotations.filter((q) => q.quotation_number !== normSaved.quotation_number)];
@@ -601,9 +910,9 @@ export default function Quotation() {
 
       setSuccessMsg('Quotation berhasil disimpan ke database!');
       swalToast('Quotation berhasil disimpan', 'success');
-      fetchQuotations(true);
       setIsCreating(false);
-      resetForm();
+      resetForm(updatedList);
+      await fetchQuotations(true);
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (error) {
       console.error('GAGAL SIMPAN QUOTATION:', error.response?.data || error.message);
@@ -635,33 +944,29 @@ export default function Quotation() {
 
   const handleActionStatus = async (q, newStatus, e) => {
     e.stopPropagation();
+    if (!isValidDbId(q.id)) {
+      swalError('Data Belum Tersinkron', 'ID Quotation tidak valid di database. Silakan refresh halaman terlebih dahulu.');
+      return;
+    }
+
     const uniqueKey = q.id || q.quotation_number;
     setProcessingId(uniqueKey);
 
     try {
-      // 1. Update status Quotation di database backend
-      if (isValidDbId(q.id)) {
-        await api.put(`/quotations/${q.id}`, { status: newStatus }, { timeout: 8000 });
-      }
+      await api.put(`/quotations/${q.id}`, { status: newStatus }, { timeout: 15000 });
 
-      // 2. Jika Deal, langsung buat Sales Order di backend /sales-orders
       if (newStatus === 'Deal') {
-        let existingSOs = [];
-        try {
-          const soRes = await api.get('/sales-orders', { timeout: 8000 });
-          const rawSO = soRes.data?.data?.data || soRes.data?.data || soRes.data || [];
-          if (Array.isArray(rawSO)) existingSOs = rawSO;
-        } catch {
-          existingSOs = JSON.parse(localStorage.getItem('aldigens_sales_orders') || '[]');
-        }
+        const soRes = await api.get('/sales-orders', { timeout: 15000 });
+        const rawSO = soRes.data?.data?.data ?? soRes.data?.data ?? soRes.data;
+        const existingSOs = Array.isArray(rawSO) ? rawSO : [];
 
         const newSoNumber = generateNextSoNumber(existingSOs);
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = getTodayStr();
         const hasTax = Number(q.tax_amount || 0) > 0;
         const taxCodeDefault = hasTax ? 'T' : '';
 
         const soPayload = {
-          quotation_id: isValidDbId(q.id) ? Number(q.id) : null,
+          quotation_id: Number(q.id),
           so_number: newSoNumber,
           client_po_number: '-',
           so_date: todayStr,
@@ -690,11 +995,17 @@ export default function Quotation() {
           })),
         };
 
-        const createdSoRes = await api.post('/sales-orders', soPayload, { timeout: 10000 });
-        const createdSO = createdSoRes.data?.data || createdSoRes.data || { id: Date.now(), ...soPayload };
-
-        const localSOs = JSON.parse(localStorage.getItem('aldigens_sales_orders') || '[]');
-        localStorage.setItem('aldigens_sales_orders', JSON.stringify([createdSO, ...localSOs]));
+        const createdSoRes = await api.post('/sales-orders', soPayload, { timeout: 15000 });
+        const createdSO = createdSoRes.data?.data ?? createdSoRes.data;
+        if (createdSO && typeof createdSO === 'object' && !Array.isArray(createdSO)) {
+          try {
+            const localSOs = JSON.parse(localStorage.getItem('aldigens_sales_orders') || '[]');
+            const safeSOs = Array.isArray(localSOs) ? localSOs : [];
+            localStorage.setItem('aldigens_sales_orders', JSON.stringify([createdSO, ...safeSOs]));
+          } catch {
+            // abaikan cache
+          }
+        }
 
         setSuccessMsg(`Penawaran ${q.quotation_number} berstatus Deal dan berhasil masuk ke Sales Order (${newSoNumber})!`);
         swalToast(`Berhasil dibuatkan Sales Order ${newSoNumber}`, 'success');
@@ -703,19 +1014,7 @@ export default function Quotation() {
         swalToast(`Quotation ${q.quotation_number} ditandai Not Deal`, 'info');
       }
 
-      const updated = quotations.map((item) => {
-        if ((item.id && item.id === q.id) || item.quotation_number === q.quotation_number) {
-          return { ...item, status: newStatus };
-        }
-        return item;
-      });
-
-      setQuotations(updated);
-      localStorage.setItem(QUOTATION_STORAGE_KEY, JSON.stringify(updated));
-      if (selectedQuotation && selectedQuotation.quotation_number === q.quotation_number) {
-        setSelectedQuotation({ ...selectedQuotation, status: newStatus });
-      }
-
+      await fetchQuotations(true);
       setTimeout(() => setSuccessMsg(''), 4000);
     } catch (error) {
       console.error('GAGAL PROSES STATUS QUOTATION:', error.response?.data || error.message);
@@ -804,7 +1103,10 @@ export default function Quotation() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => fetchQuotations(false)}
+                onClick={() => {
+                  fetchQuotations(false);
+                  fetchMasterSettings();
+                }}
                 title="Refresh data dari server"
                 className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer"
               >
@@ -812,7 +1114,11 @@ export default function Quotation() {
               </button>
               <button
                 type="button"
-                onClick={() => { resetForm(); setIsCreating(true); }}
+                onClick={() => {
+                  resetForm(quotations);
+                  fetchMasterSettings();
+                  setIsCreating(true);
+                }}
                 className="flex items-center gap-2 bg-teal-600 hover:bg-teal-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-teal-500/20 transition-all cursor-pointer"
               >
                 <Plus className="w-5 h-5" />
@@ -887,6 +1193,13 @@ export default function Quotation() {
         </div>
       )}
 
+      {loadError && (
+        <div className="bg-red-50 border border-red-500/30 text-red-700 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
+          <XCircle className="h-4 w-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
       {/* ---------- FORM BUAT QUOTATION ---------- */}
       {isCreating ? (
         <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
@@ -906,22 +1219,60 @@ export default function Quotation() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">No. Penawaran (Reff)</label>
-              <input type="text" required className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.quotation_number} onChange={(e) => setFormData({ ...formData, quotation_number: e.target.value })} />
+              <input
+                type="text"
+                required
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.quotation_number}
+                onChange={(e) => {
+                  isQuoteNoEditedRef.current = true;
+                  setFormData((prev) => ({ ...prev, quotation_number: e.target.value }));
+                }}
+              />
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Tanggal</label>
-              <input type="date" required className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.date} onChange={(e) => setFormData({ ...formData, date: e.target.value })} />
+              <input
+                type="date"
+                required
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.date}
+                onChange={(e) => handleDateChange(e.target.value)}
+              />
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Berlaku Sampai (Valid Until)</label>
-              <input type="date" required className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.valid_until} onChange={(e) => setFormData({ ...formData, valid_until: e.target.value })} />
+              <input
+                type="date"
+                required
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.valid_until}
+                onChange={(e) => setFormData((prev) => ({ ...prev, valid_until: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Revision</label>
+              <input
+                type="number"
+                min="0"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.revision}
+                onChange={(e) => setFormData((prev) => ({ ...prev, revision: e.target.value }))}
+              />
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Model Unit</label>
-              <input type="text" required placeholder="SY215H" className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.model_unit} onChange={(e) => setFormData({ ...formData, model_unit: e.target.value })} />
+              <input
+                type="text"
+                required
+                placeholder="SY215H"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.model_unit}
+                onChange={(e) => setFormData((prev) => ({ ...prev, model_unit: e.target.value }))}
+              />
             </div>
           </div>
 
@@ -948,29 +1299,155 @@ export default function Quotation() {
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Nama Kontak (Up) <span className="text-red-500">*</span></label>
-              <input type="text" required placeholder="Bapak Yanuar" className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.attention_person} onChange={(e) => setFormData({ ...formData, attention_person: e.target.value })} />
+              <input
+                type="text"
+                required
+                placeholder="Bapak Yanuar"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.attention_person}
+                onChange={(e) => setFormData((prev) => ({ ...prev, attention_person: e.target.value }))}
+              />
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Admin Sales</label>
-              <input type="text" required className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.admin_sales} onChange={(e) => setFormData({ ...formData, admin_sales: e.target.value })} />
+              <input
+                type="text"
+                required
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.admin_sales}
+                onChange={(e) => setFormData((prev) => ({ ...prev, admin_sales: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Telepon Customer (Tlp)</label>
+              <input
+                type="text"
+                placeholder="Contoh: (021) 6501234"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.customer_phone}
+                onChange={(e) => setFormData((prev) => ({ ...prev, customer_phone: e.target.value }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">E-mail Customer</label>
+              <input
+                type="email"
+                placeholder="Contoh: purchasing@customer.co.id"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.customer_email}
+                onChange={(e) => setFormData((prev) => ({ ...prev, customer_email: e.target.value }))}
+              />
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Alamat Customer <span className="text-red-500">*</span></label>
-              <input type="text" required placeholder="Jl. Angkasa 1-3 Gunung Sahari Utara..." className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.customer_address} onChange={(e) => setFormData({ ...formData, customer_address: e.target.value })} />
+              <input
+                type="text"
+                required
+                placeholder="Jl. Angkasa 1-3 Gunung Sahari Utara..."
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.customer_address}
+                onChange={(e) => setFormData((prev) => ({ ...prev, customer_address: e.target.value }))}
+              />
             </div>
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Perihal / Subject</label>
-              <input type="text" required placeholder="FABRICATION" className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition" value={formData.subject} onChange={(e) => setFormData({ ...formData, subject: e.target.value })} />
+              <input
+                type="text"
+                required
+                placeholder="Safety Device / FABRICATION"
+                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                value={formData.subject}
+                onChange={(e) => setFormData((prev) => ({ ...prev, subject: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          {/* General Sales Terms & Condition */}
+          <div className="space-y-4 pt-6 border-t border-slate-800">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+              General Sales Terms &amp; Condition
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Currency</label>
+                <select
+                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  value={formData.currency}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, currency: e.target.value }))}
+                >
+                  <option value="">-- Pilih Currency --</option>
+                  {settingOptions.currencies.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Place of Delivery</label>
+                <select
+                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  value={formData.place_of_delivery}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, place_of_delivery: e.target.value }))}
+                >
+                  <option value="">-- Pilih Place of Delivery --</option>
+                  {settingOptions.places_of_delivery.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Terms of Warranty</label>
+                <select
+                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  value={formData.terms_of_warranty}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, terms_of_warranty: e.target.value }))}
+                >
+                  <option value="">-- Pilih Terms of Warranty --</option>
+                  {settingOptions.warranty_terms.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Terms of Payment</label>
+                <select
+                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  value={formData.terms_of_payment}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, terms_of_payment: e.target.value }))}
+                >
+                  <option value="">-- Pilih Terms of Payment --</option>
+                  {settingOptions.terms.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Terms of Delivery</label>
+                <select
+                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  value={formData.terms_of_delivery}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, terms_of_delivery: e.target.value }))}
+                >
+                  <option value="">-- Pilih Terms of Delivery --</option>
+                  {settingOptions.delivery_terms.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
           <div className="space-y-4 pt-6 border-t border-slate-800">
             <div className="flex justify-between items-center">
               <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
-                <Package className="w-4 h-4 text-teal-500" /> Rincian Barang / Jasa (Part Number & Deskripsi)
+                <Package className="w-4 h-4 text-teal-500" /> Rincian Barang / Jasa (Part Number &amp; Deskripsi)
               </h3>
               <button type="button" onClick={handleAddItem} className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs px-4 py-2 rounded-xl transition cursor-pointer">
                 <Plus className="w-4 h-4" /> Tambah Baris
@@ -979,7 +1456,7 @@ export default function Quotation() {
 
             {formData.items.length === 0 ? (
               <p className="text-sm text-slate-400 bg-slate-50 border border-dashed border-slate-700 rounded-xl p-6 text-center">
-                Belum ada item yang ditambahkan. Silakan klik tombol "Tambah Baris".
+                Belum ada item yang ditambahkan. Silakan klik tombol &quot;Tambah Baris&quot;.
               </p>
             ) : (
               <div className="space-y-3">
@@ -990,7 +1467,7 @@ export default function Quotation() {
                       <input
                         type="text"
                         list={`master-parts-${index}`}
-                        placeholder={loadingProducts ? "Memuat produk..." : "Ketik atau pilih Part No..."}
+                        placeholder={loadingProducts ? 'Memuat produk...' : 'Ketik atau pilih Part No...'}
                         value={item.part_number}
                         onChange={(e) => handleItemChange(index, 'part_number', e.target.value)}
                         className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-500"
@@ -1048,14 +1525,14 @@ export default function Quotation() {
                       <button
                         type="button"
                         onClick={() => setTaxPercentage(11)}
-                        className={`px-3 py-1 rounded text-xs font-semibold border transition ${taxPercentage === 11 ? 'bg-teal-600 text-white border-teal-600' : 'bg-slate-100 text-slate-600 border-slate-700 hover:bg-slate-200'}`}
+                        className={`px-3 py-1 rounded text-xs font-semibold border transition cursor-pointer ${taxPercentage === 11 ? 'bg-teal-600 text-white border-teal-600' : 'bg-slate-100 text-slate-600 border-slate-700 hover:bg-slate-200'}`}
                       >
                         11%
                       </button>
                       <button
                         type="button"
                         onClick={() => setTaxPercentage(0)}
-                        className={`px-3 py-1 rounded text-xs font-semibold border transition ${taxPercentage === 0 ? 'bg-slate-700 text-white border-slate-600' : 'bg-slate-100 text-slate-600 border-slate-700 hover:bg-slate-200'}`}
+                        className={`px-3 py-1 rounded text-xs font-semibold border transition cursor-pointer ${taxPercentage === 0 ? 'bg-slate-700 text-white border-slate-600' : 'bg-slate-100 text-slate-600 border-slate-700 hover:bg-slate-200'}`}
                       >
                         0%
                       </button>
@@ -1067,7 +1544,7 @@ export default function Quotation() {
                       min="0"
                       max="100"
                       value={taxPercentage}
-                      onChange={(e) => setTaxPercentage(Number(e.target.value))}
+                      onChange={(e) => setTaxPercentage(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
                       className="w-16 px-2 py-1 bg-white border border-slate-700 rounded text-center text-sm font-medium outline-none focus:ring-2 focus:ring-teal-500"
                     />
                     <span className="text-slate-500 font-medium">
@@ -1084,7 +1561,6 @@ export default function Quotation() {
                 </div>
               </div>
             )}
-
           </div>
         </form>
       ) : selectedQuotation ? (
@@ -1099,7 +1575,7 @@ export default function Quotation() {
               <div>
                 <h2 className="text-2xl font-black text-slate-800 tracking-tight">Penawaran: {selectedQuotation.quotation_number}</h2>
                 <p className="text-sm text-slate-500 flex items-center gap-1.5 mt-1">
-                  <Calendar className="w-4 h-4" /> Dibuat: {selectedQuotation.date} | Model Unit: {selectedQuotation.model_unit || 'SY215H'}
+                  <Calendar className="w-4 h-4" /> Tanggal: {formatQuoteDate(selectedQuotation.date)} | Rev: {selectedQuotation.revision ?? '0'} | Model Unit: {selectedQuotation.model_unit || 'SY215H'}
                 </p>
               </div>
             </div>
@@ -1117,17 +1593,29 @@ export default function Quotation() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6 bg-slate-50 p-6 rounded-2xl border border-slate-800">
-            <div className="col-span-2">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 bg-slate-50 p-6 rounded-2xl border border-slate-800">
+            <div className="md:col-span-2 space-y-1">
               <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">To (Customer)</p>
               <p className="font-bold text-slate-800 text-base">{selectedQuotation.customer_name}</p>
-              <p className="font-medium text-slate-600 text-sm mt-1">Up: {selectedQuotation.attention_person}</p>
               <p className="font-medium text-slate-600 text-sm">{selectedQuotation.customer_address}</p>
+              <p className="text-slate-600 text-xs pt-1">
+                Tlp: {selectedQuotation.customer_phone || '-'} | E-mail: {selectedQuotation.customer_email || '-'}
+              </p>
+              <p className="font-semibold text-slate-700 text-sm">Up: {selectedQuotation.attention_person}</p>
             </div>
-            <div className="col-span-2">
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Masa Berlaku, Unit & Admin</p>
-              <p className="font-semibold text-rose-600">Berlaku s/d: {selectedQuotation.valid_until || '-'}</p>
-              <p className="font-medium text-slate-800 text-sm mt-1">Subject: {selectedQuotation.subject} | Admin: {selectedQuotation.admin_sales}</p>
+            <div className="md:col-span-2 space-y-1">
+              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">General Sales Terms &amp; Info</p>
+              <p className="font-semibold text-rose-600 text-sm">Berlaku s/d: {selectedQuotation.valid_until ? formatQuoteDate(selectedQuotation.valid_until) : '-'}</p>
+              <p className="font-medium text-slate-800 text-sm">Subject: {selectedQuotation.subject} | Admin: {selectedQuotation.admin_sales}</p>
+              <p className="text-slate-600 text-xs pt-1">
+                Currency: {formatCurrencyLabel(selectedQuotation.currency)} | Place of Delivery: <strong>{selectedQuotation.place_of_delivery || DEFAULT_PLACE_OF_DELIVERY}</strong>
+              </p>
+              <p className="text-slate-600 text-xs">
+                Payment: {selectedQuotation.terms_of_payment || DEFAULT_TERMS_OF_PAYMENT}
+              </p>
+              <p className="text-slate-600 text-xs">
+                Delivery: {selectedQuotation.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY} | Warranty: {selectedQuotation.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY}
+              </p>
             </div>
           </div>
 
@@ -1208,7 +1696,9 @@ export default function Quotation() {
                   <tr><td colSpan="7" className="text-center p-16 text-slate-400 text-sm">
                     <div className="flex flex-col items-center justify-center space-y-3">
                       <FileSignature className="w-12 h-12 text-slate-500" />
-                      <p className="font-medium">Belum ada Penawaran yang diterbitkan.</p>
+                      <p className="font-medium">
+                        {loadError ? 'Gagal mengambil data dari server.' : 'Belum ada Penawaran yang diterbitkan.'}
+                      </p>
                     </div>
                   </td></tr>
                 ) : pagination.paginatedItems.map((q) => {
@@ -1465,9 +1955,4 @@ export default function Quotation() {
       )}
     </div>
   );
-}
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 }

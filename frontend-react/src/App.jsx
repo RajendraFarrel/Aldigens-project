@@ -23,6 +23,7 @@ import ProductResult from './pages/ProductResult';
 import Production from './pages/Production';
 // Import Modul Lainnya
 import UserManagement from './pages/UserManagement';
+import Pengaturan from './pages/Pengaturan';
 import Login from './pages/Login';
 import InventoryProducts from './pages/InventoryProducts';
 import Warehouse from './pages/Warehouse';
@@ -136,6 +137,7 @@ const PAGE_TITLES = {
   'accounting-reports':       'Laporan Keuangan',
   // Pengaturan & Inventory
   'users':                  'Pengaturan Sistem',
+  'pengaturan':             'Pengaturan',
   'inventory-products':     'Data Part Number Inventory',
   'inventory-warehouses':    'Warehouse Inventory',
   'inventory-receive':       'Penerimaan Barang',
@@ -263,6 +265,7 @@ export default function App() {
 
       // Modul Pengaturan & Inventory
       case 'users':                  return withGuard(activeTab, <UserManagement />);
+      case 'pengaturan':             return <Pengaturan />;
       case 'inventory-products':     return withGuard(activeTab, <InventoryProducts />);
       case 'inventory-warehouses':    return withGuard(activeTab, <Warehouse />);
       case 'inventory-receive':       return withGuard(activeTab, <GoodReceipt />);

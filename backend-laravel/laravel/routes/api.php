@@ -49,6 +49,7 @@ use App\Http\Controllers\FinanceDashboardController;
 use App\Http\Controllers\Api\WorkOrderController;
 use App\Http\Controllers\Api\MaterialReleaseController;
 use App\Http\Controllers\Api\ProductResultController;
+use App\Http\Controllers\Api\MasterSettingController;
 
 
 /*  
@@ -194,6 +195,11 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('permission:master.suppliers.manage');
     Route::delete('/suppliers/{id}', [MasterDataController::class, 'deleteSupplier'])
         ->middleware('permission:master.suppliers.manage');
+
+    // Pengaturan Data Transaksi (Master Settings)
+    Route::post('/master-settings/sync', [MasterSettingController::class, 'syncFromTransactions']);
+    Route::patch('/master-settings/{id}/toggle-status', [MasterSettingController::class, 'toggleStatus']);
+    Route::apiResource('/master-settings', MasterSettingController::class);
 
     // Inventory Transactions
     Route::get('/inventory/transactions', [InventoryTransactionController::class, 'index'])

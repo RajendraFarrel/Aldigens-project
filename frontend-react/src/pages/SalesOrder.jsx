@@ -4,18 +4,85 @@ import {
   ShoppingCart, CheckCircle2, Truck, AlertCircle, List, History, Calendar,
   ChevronRight, FileText, RefreshCw
 } from 'lucide-react';
-import api, { getProducts, getCustomers, getCustomerPartNumbers, createDeliveryOrder } from '../services/api';
+import api, { getProducts, getCustomers, getCustomerPartNumbers, createDeliveryOrder, getMasterSettings } from '../services/api';
 import { swalError, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
 
 const SO_STORAGE_KEY = 'aldigens_sales_orders';
+const MASTER_SETTINGS_CACHE_KEY = 'aldigens_master_settings';
+
+const DEFAULT_TERMS_OPTIONS = [
+  'CASH', 'NET 7', 'NET 14', 'NET 21', 'NET 30', 'NET 45', 'NET 60', 'FOB'
+];
+const DEFAULT_SALESMAN_OPTIONS = ['FIKHA Y', 'OFFICE'];
+const DEFAULT_DELIVERY_BY_OPTIONS = [
+  'B 1234 SZT',
+  'B 1234 XYZ',
+  'Ekspedisi',
+  'INSTALL',
+  'RAKITAN DEP-ELC',
+];
+
+const DEFAULT_SALESMAN = 'FIKHA Y';
+const DEFAULT_DELIVERY_BY = 'B 1234 SZT';
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
 ];
+
+const readCache = (keys) => {
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // abaikan
+    }
+  }
+  return [];
+};
+
+const buildSettingOptions = (rows, categories, fallbackOptions = [], currentValue = '') => {
+  const categoryList = (Array.isArray(categories) ? categories : [categories]).map((c) =>
+    String(c).trim().toLowerCase()
+  );
+  const seen = new Set();
+  const options = [];
+
+  const pushUnique = (rawVal) => {
+    if (rawVal === null || rawVal === undefined) return;
+    const val = String(rawVal).trim();
+    if (!val) return;
+    const key = val.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      options.push(val);
+    }
+  };
+
+  (Array.isArray(rows) ? rows : [])
+    .filter((item) => {
+      const cat = String(item?.category || '').trim().toLowerCase();
+      if (!categoryList.includes(cat)) return false;
+      if (item?.is_active === undefined || item?.is_active === null) return true;
+      return item.is_active === true || item.is_active === 1 || item.is_active === '1';
+    })
+    .forEach((item) => pushUnique(item?.name ?? item?.label ?? item?.value));
+
+  if (options.length === 0) {
+    fallbackOptions.forEach((opt) => pushUnique(opt));
+  }
+
+  pushUnique(currentValue);
+
+  return options;
+};
 
 const isValidDbId = (id) => {
   const num = Number(id);
@@ -81,8 +148,8 @@ const normalizeSalesOrderRecord = (so = {}) => {
   const shipAddress = so.shipTo ?? so.customer_address ?? '';
   const poNumber = so.client_po_number ?? so.refPo ?? so.ref_po ?? so.reff_po ?? so.customer_po ?? '';
   const estDeliv = so.estDate ?? so.est_delivery_date ?? cleanDate;
-  const courier = so.sentBy ?? so.delivery_by ?? 'Kurir Perusahaan';
-  const salesName = so.salesman ?? so.admin_sales ?? 'Diah Ayu Komala';
+  const courier = so.sentBy ?? so.delivery_by ?? DEFAULT_DELIVERY_BY;
+  const salesName = so.salesman ?? so.admin_sales ?? DEFAULT_SALESMAN;
   const memoText = so.keterangan ?? so.subject ?? '';
 
   return {
@@ -98,7 +165,7 @@ const normalizeSalesOrderRecord = (so = {}) => {
     customer_address: shipAddress,
     refPo: poNumber === '-' ? '' : poNumber,
     client_po_number: poNumber || '-',
-    terms: (so.terms ?? 'CASH').toUpperCase(),
+    terms: String(so.terms ?? 'CASH').trim() || 'CASH',
     estDate: estDeliv,
     est_delivery_date: estDeliv,
     sentBy: courier,
@@ -410,6 +477,7 @@ export default function SalesOrder() {
   const [masterProducts, setMasterProducts] = useState([]);
   const [masterCustomers, setMasterCustomers] = useState([]);
   const [customerParts, setCustomerParts] = useState([]);
+  const [masterSettings, setMasterSettings] = useState(() => readCache([MASTER_SETTINGS_CACHE_KEY]));
 
   const [salesOrders, setSalesOrders] = useState(() => {
     const saved = localStorage.getItem(SO_STORAGE_KEY) || localStorage.getItem('sales_orders');
@@ -423,6 +491,23 @@ export default function SalesOrder() {
     }
     return [];
   });
+
+  const fetchMasterSettings = useCallback(async () => {
+    try {
+      const res = await getMasterSettings({ active_only: true });
+      const rows = res.data?.data?.data ?? res.data?.data ?? res.data ?? [];
+      if (Array.isArray(rows)) {
+        setMasterSettings(rows);
+        try {
+          localStorage.setItem(MASTER_SETTINGS_CACHE_KEY, JSON.stringify(rows));
+        } catch {
+          // abaikan kuota penuh
+        }
+      }
+    } catch {
+      // gunakan cache atau nilai default jika gagal memuat pengaturan
+    }
+  }, []);
 
   const fetchSalesOrders = useCallback(async (silent = false) => {
     if (!silent) setLoadingSO(true);
@@ -456,10 +541,11 @@ export default function SalesOrder() {
 
   useEffect(() => {
     fetchSalesOrders();
+    fetchMasterSettings();
     fetchMasterProducts();
     fetchMasterCustomers();
     fetchCustomerParts();
-  }, [fetchSalesOrders]);
+  }, [fetchSalesOrders, fetchMasterSettings]);
 
   const fetchMasterProducts = async () => {
     try {
@@ -598,13 +684,34 @@ export default function SalesOrder() {
     refPo: '',
     terms: 'CASH',
     estDate: new Date().toISOString().split('T')[0],
-    sentBy: 'Kurir Perusahaan',
-    salesman: 'Diah Ayu Komala',
+    sentBy: DEFAULT_DELIVERY_BY,
+    salesman: DEFAULT_SALESMAN,
     status: 'Disetujui',
     keterangan: '',
     items: [],
     tax_percentage: 11
   });
+
+  const settingOptions = useMemo(() => ({
+    terms: buildSettingOptions(
+      masterSettings,
+      ['terms', 'payment_terms', 'terms_of_payment'],
+      DEFAULT_TERMS_OPTIONS,
+      editingId ? formData.terms : ''
+    ),
+    deliveries: buildSettingOptions(
+      masterSettings,
+      ['shipments', 'shipment', 'expeditions', 'expedition', 'ekspedisi', 'ekspedisi_armada', 'couriers', 'courier', 'delivery_by', 'shipping_methods', 'armada', 'armadas', 'deliveries'],
+      DEFAULT_DELIVERY_BY_OPTIONS,
+      editingId ? formData.sentBy : ''
+    ),
+    salesmen: buildSettingOptions(
+      masterSettings,
+      ['salesmen', 'salesman', 'sales'],
+      DEFAULT_SALESMAN_OPTIONS,
+      editingId ? formData.salesman : ''
+    ),
+  }), [masterSettings, editingId, formData.terms, formData.sentBy, formData.salesman]);
 
   const calculatedTotals = useMemo(() => {
     let subTotal = 0;
@@ -613,7 +720,8 @@ export default function SalesOrder() {
     formData.items.forEach(it => {
       const qty = Number(it.qty || 1);
       const price = Number(it.price || 0);
-      const totalItem = qty * price;
+      const disc = Number(it.disc || 0);
+      const totalItem = qty * price * (1 - disc / 100);
 
       subTotal += totalItem;
       if ((it.tax_code || '').toUpperCase() === 'T') {
@@ -630,6 +738,7 @@ export default function SalesOrder() {
 
   const handleOpenAddForm = () => {
     const todayStr = new Date().toISOString().split('T')[0];
+    fetchMasterSettings();
     setEditingId(null);
     setFormData({
       soNo: generateNewSoNumber(todayStr),
@@ -637,10 +746,10 @@ export default function SalesOrder() {
       customer: '',
       shipTo: '',
       refPo: '',
-      terms: 'CASH',
+      terms: settingOptions.terms.includes('CASH') ? 'CASH' : (settingOptions.terms[0] || 'CASH'),
       estDate: todayStr,
-      sentBy: 'Kurir Perusahaan',
-      salesman: 'Diah Ayu Komala',
+      sentBy: settingOptions.deliveries.includes(DEFAULT_DELIVERY_BY) ? DEFAULT_DELIVERY_BY : (settingOptions.deliveries[0] || DEFAULT_DELIVERY_BY),
+      salesman: settingOptions.salesmen.includes(DEFAULT_SALESMAN) ? DEFAULT_SALESMAN : (settingOptions.salesmen[0] || DEFAULT_SALESMAN),
       status: 'Disetujui',
       keterangan: '',
       tax_percentage: 11,
@@ -651,6 +760,7 @@ export default function SalesOrder() {
 
   const handleOpenEditForm = (item) => {
     const norm = normalizeSalesOrderRecord(item);
+    fetchMasterSettings();
     setEditingId(norm.id);
     setFormData({
       ...norm,
@@ -658,10 +768,10 @@ export default function SalesOrder() {
       customer: norm.customer === '-' ? '' : norm.customer,
       shipTo: norm.shipTo || '',
       refPo: norm.refPo || (norm.client_po_number === '-' ? '' : norm.client_po_number) || '',
-      terms: (norm.terms || 'CASH').toUpperCase(),
+      terms: String(norm.terms ?? 'CASH').trim() || 'CASH',
       estDate: norm.estDate || norm.date || new Date().toISOString().split('T')[0],
-      sentBy: norm.sentBy || 'Kurir Perusahaan',
-      salesman: norm.salesman || 'Diah Ayu Komala',
+      sentBy: norm.sentBy ?? DEFAULT_DELIVERY_BY,
+      salesman: norm.salesman ?? DEFAULT_SALESMAN,
       keterangan: norm.keterangan || '',
       tax_percentage: norm.tax_percentage ?? 11,
       items: (norm.items || []).map(i => ({
@@ -930,8 +1040,8 @@ export default function SalesOrder() {
       do_date: new Date().toISOString().split('T')[0],
       customer_name: item.customer || item.customer_name || 'Pelanggan',
       delivery_address: item.shipTo || item.customer_address || 'Jakarta',
-      vehicle_number: item.sentBy || 'Kurir Perusahaan',
-      driver_name: item.sentBy || 'Kurir Perusahaan',
+      vehicle_number: item.sentBy || DEFAULT_DELIVERY_BY,
+      driver_name: item.sentBy || DEFAULT_DELIVERY_BY,
       notes: 'Barang dikirim berdasarkan SO: ' + soNumber,
       tax_percentage: hasTax ? Number(item.tax_percentage || 11) : 0,
       status: 'Draft',
@@ -1048,34 +1158,42 @@ export default function SalesOrder() {
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Term Pembayaran</label>
                 <select
-                  value={formData.terms}
+                  value={formData.terms || ''}
                   onChange={(e) => setFormData({ ...formData, terms: e.target.value })}
                   className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white cursor-pointer"
                 >
-                  <option value="CASH">CASH</option>
-                  <option value="NET 7">NET 7</option>
-                  <option value="NET 14">NET 14</option>
-                  <option value="NET 21">NET 21</option>
-                  <option value="NET 30">NET 30</option>
-                  <option value="NET 45">NET 45</option>
-                  <option value="NET 60">NET 60</option>
-                  <option value="FOB">FOB</option>
+                  <option value="">-- Pilih Term --</option>
+                  {settingOptions.terms.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
                 </select>
               </div>
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Dikirim Oleh</label>
-                <input
-                  type="text"
-                  placeholder="Contoh: Kurir Perusahaan, Ekspedisi"
-                  value={formData.sentBy}
+                <select
+                  value={formData.sentBy || ''}
                   onChange={(e) => setFormData({ ...formData, sentBy: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white"
-                />
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white cursor-pointer"
+                >
+                  <option value="">-- Pilih Pengiriman --</option>
+                  {settingOptions.deliveries.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Salesman</label>
-                <input type="text" value={formData.salesman} onChange={(e) => setFormData({...formData, salesman: e.target.value})} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white" />
+                <select
+                  value={formData.salesman || ''}
+                  onChange={(e) => setFormData({ ...formData, salesman: e.target.value })}
+                  className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 dark:text-white cursor-pointer"
+                >
+                  <option value="">-- Pilih Salesman --</option>
+                  {settingOptions.salesmen.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="md:col-span-2">
@@ -1275,7 +1393,10 @@ export default function SalesOrder() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => fetchSalesOrders(false)}
+            onClick={() => {
+              fetchSalesOrders(false);
+              fetchMasterSettings();
+            }}
             title="Refresh data dari server"
             className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-xl transition cursor-pointer"
           >

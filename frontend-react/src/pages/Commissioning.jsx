@@ -11,6 +11,8 @@ const COMM_STORAGE_KEY = 'aldigens_commissionings';
 const DO_STORAGE_KEY = 'aldigens_delivery_orders';
 const CUSTOMER_STORAGE_KEY = 'aldigens_customers';
 
+const DEFAULT_INSPECTOR_NAME = 'PT ALDIGENS PUTERA PERSADA';
+
 const MONTHS_ID = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
@@ -58,12 +60,33 @@ const formatMonthLabel = (ymKey) => {
     return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
 };
 
-const formatSlashDate = (val, fallback = '  /  / 2026') => {
-    if (!val) return fallback;
-    const clean = String(val).includes('T') ? String(val).split('T')[0] : String(val).slice(0, 10);
-    const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (!m) return String(val);
-    return `${m[3]} / ${m[2]} / ${m[1]}`;
+const extractYearOnly = (val, fallbackYear = '') => {
+    const m = String(val || '').match(/(\d{4})/);
+    return m ? m[1] : fallbackYear;
+};
+
+const normalizeYearInput = (val) => String(val ?? '').replace(/\D/g, '').slice(0, 4);
+
+const formatYearOnlySlashDate = (val, fallbackYear = String(new Date().getFullYear())) => {
+    const year = extractYearOnly(val, fallbackYear);
+    const blank = '\u00A0\u00A0\u00A0\u00A0\u00A0';
+    return `${blank} / ${blank} / ${year}`;
+};
+
+const buildApiDateFromYear = (yearInput, originalFullDate = '', defaultToToday = false) => {
+    const cleanYear = normalizeYearInput(yearInput);
+    if (!cleanYear) return null;
+    const origMatch = String(originalFullDate || '').match(/^\d{4}-(\d{2})-(\d{2})/);
+    if (origMatch) {
+        return `${cleanYear}-${origMatch[1]}-${origMatch[2]}`;
+    }
+    if (defaultToToday) {
+        const now = new Date();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        return `${cleanYear}-${mm}-${dd}`;
+    }
+    return `${cleanYear}-01-01`;
 };
 
 const formatMarkSymbol = (val) => {
@@ -77,14 +100,14 @@ const formatMarkSymbol = (val) => {
 
 const DEFAULT_ITEMS = [
     { no: 'A', check_item: 'RELATED TREEWAY', isGroup: true, physical: '', function: '', remarks: '' },
-    { no: '1', check_item: 'Related Treeway Valve', isGroup: false, physical: 'Good', function: 'Good', remarks: '' },
+    { no: '1', check_item: 'Related Treeway Valve', isGroup: false, physical: '', function: '', remarks: '' },
     { no: 'B', check_item: 'SEAT BELT', isGroup: true, physical: '', function: '', remarks: '' },
-    { no: '1', check_item: 'Seat Belt 2 Point', isGroup: false, physical: 'Good', function: 'Good', remarks: '' },
+    { no: '1', check_item: 'Seat Belt 2 Point', isGroup: false, physical: '', function: '', remarks: '' },
     { no: 'C', check_item: 'BRACKET SUPPORT', isGroup: true, physical: '', function: '', remarks: '' },
-    { no: '1', check_item: 'Bracket Related Treeway Valve', isGroup: false, physical: 'Good', function: 'Good', remarks: '' },
-    { no: '2', check_item: 'Bracket Seat Belt 2 Point', isGroup: false, physical: 'Good', function: 'Good', remarks: '' },
+    { no: '1', check_item: 'Bracket Related Treeway Valve', isGroup: false, physical: '', function: '', remarks: '' },
+    { no: '2', check_item: 'Bracket Seat Belt 2 Point', isGroup: false, physical: '', function: '', remarks: '' },
     { no: 'D', check_item: 'WIRING HARNESS', isGroup: true, physical: '', function: '', remarks: '' },
-    { no: '1', check_item: 'Wiring Harness Treeway Valve', isGroup: false, physical: 'Good', function: 'Good', remarks: '' },
+    { no: '1', check_item: 'Wiring Harness Treeway Valve', isGroup: false, physical: '', function: '', remarks: '' },
 ];
 
 const isGroupHeaderItem = (it) => {
@@ -92,6 +115,49 @@ const isGroupHeaderItem = (it) => {
     if (typeof it?.is_group === 'boolean') return it.is_group;
     const noStr = String(it?.no ?? '').trim();
     return /^[A-Z]$/i.test(noStr);
+};
+
+const getNextGroupLetter = (list = []) => {
+    let maxCode = 64;
+    list.forEach((it) => {
+        if (isGroupHeaderItem(it)) {
+            const ch = String(it?.no ?? '').trim().toUpperCase();
+            if (/^[A-Z]$/.test(ch)) {
+                maxCode = Math.max(maxCode, ch.charCodeAt(0));
+            }
+        }
+    });
+    return maxCode >= 90 ? 'Z' : String.fromCharCode(maxCode + 1);
+};
+
+const extractDoChecklistItems = (selectedDo, baseItems = []) => {
+    const rawItems = Array.isArray(selectedDo?.items) ? selectedDo.items : [];
+    const validItems = rawItems.filter(
+        (it) => String(it?.description || it?.name || it?.part_number || '').trim() !== ''
+    );
+    if (validItems.length === 0) return [];
+
+    const nextLetter = getNextGroupLetter(baseItems);
+    return [
+        {
+            no: nextLetter,
+            check_item: 'ITEM PENGIRIMAN DO',
+            isGroup: true,
+            physical: '',
+            function: '',
+            remarks: '',
+            fromDo: true,
+        },
+        ...validItems.map((it, idx) => ({
+            no: String(idx + 1),
+            check_item: String(it.description || it.name || it.part_number || '').trim(),
+            isGroup: false,
+            physical: '',
+            function: '',
+            remarks: String(it.notes || it.item_notes || '').trim(),
+            fromDo: true,
+        })),
+    ];
 };
 
 const normalizeChecklistItems = (rawItems) => {
@@ -131,8 +197,8 @@ const normalizeChecklistItems = (rawItems) => {
                     no: subNo,
                     check_item: it?.check_item ?? '',
                     isGroup: false,
-                    physical: it?.physical ?? it?.result ?? 'Good',
-                    function: it?.function ?? 'Good',
+                    physical: it?.physical ?? it?.result ?? '',
+                    function: it?.function ?? '',
                     remarks: it?.remarks ?? '',
                 });
             } else {
@@ -141,8 +207,8 @@ const normalizeChecklistItems = (rawItems) => {
                     no: rawNo,
                     check_item: it?.check_item ?? '',
                     isGroup: group,
-                    physical: group ? '' : (it?.physical ?? it?.result ?? 'Good'),
-                    function: group ? '' : (it?.function ?? 'Good'),
+                    physical: group ? '' : (it?.physical ?? it?.result ?? ''),
+                    function: group ? '' : (it?.function ?? ''),
                     remarks: group ? '' : (it?.remarks ?? ''),
                 });
             }
@@ -175,7 +241,7 @@ const buildPaddedPrintRows = (rawItems) => {
     while (expanded.length < TOTAL_PRINT_ROWS) {
         expanded.push({ no: '', check_item: '', isGroup: false, physical: '', function: '', remarks: '' });
     }
-    return expanded.slice(0, TOTAL_PRINT_ROWS);
+    return expanded;
 };
 
 const PRINT_COMM_STYLE = `
@@ -191,13 +257,13 @@ const PRINT_COMM_STYLE = `
     print-color-adjust: exact;
   }
   .page { padding: 10mm 14mm; }
-  .head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; }
   .co-info { line-height: 1.35; }
   .co-name { font-weight: 700; font-size: 13px; }
   .doc-no { font-size: 11px; white-space: nowrap; padding-top: 2px; }
-  .title { text-align: center; font-weight: 700; font-size: 15px; letter-spacing: 0.4px; text-transform: uppercase; margin-bottom: 10px; }
+  .title { text-align: center; font-weight: 700; font-size: 15px; letter-spacing: 0.4px; text-transform: uppercase; margin-bottom: 8px; }
 
-  .info-box { border: 2px solid #000; padding: 6px 10px 18px; margin-bottom: 9px; }
+  .info-box { border: 2px solid #000; padding: 6px 10px 14px; margin-bottom: 8px; }
   .info-table { width: 100%; border-collapse: collapse; font-size: 11px; }
   .info-table td { padding: 2px 0; vertical-align: top; }
   .nowrap { white-space: nowrap; }
@@ -207,14 +273,28 @@ const PRINT_COMM_STYLE = `
 
   .note-box {
     border: 2px solid #000;
-    padding: 3px 8px;
+    padding: 5px 10px;
     margin-bottom: 8px;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 22px;
+    justify-content: center;
+    gap: 4px;
+    text-align: center;
     font-size: 10.5px;
   }
-  .note-item { display: flex; align-items: center; gap: 4px; }
+  .note-title {
+    font-weight: 700;
+    text-align: center;
+  }
+  .note-legend {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 20px;
+  }
+  .note-item { display: inline-flex; align-items: center; gap: 4px; }
   .dots { letter-spacing: 2px; }
 
   .check-table { width: 100%; border-collapse: collapse; border: 2px solid #000; font-size: 10.5px; }
@@ -228,7 +308,7 @@ const PRINT_COMM_STYLE = `
   .check-table td {
     border: 1px solid #000;
     padding: 2px 6px;
-    height: 19px;
+    height: 18px;
     vertical-align: middle;
   }
 
@@ -236,16 +316,21 @@ const PRINT_COMM_STYLE = `
     border-left: 2px solid #000;
     border-right: 2px solid #000;
     border-bottom: 2px solid #000;
-    padding: 6px 10px 30px;
+    padding: 6px 10px 24px;
     font-size: 10.5px;
   }
   .comment-label { margin-bottom: 4px; }
 
+  .sign-section {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
   .approval-row {
     display: flex;
     justify-content: space-between;
-    margin-top: 12px;
-    margin-bottom: 38px;
+    margin-top: 14px;
+    margin-bottom: 0;
     padding: 0 8px;
     font-size: 11px;
   }
@@ -255,18 +340,22 @@ const PRINT_COMM_STYLE = `
     display: flex;
     justify-content: space-between;
     gap: 16px;
-    margin-top: 14px;
+    margin-top: 26mm;
     font-size: 10.5px;
     page-break-inside: avoid;
+    break-inside: avoid;
   }
-  .sign-col { border-top: 1px solid #000; padding-top: 2px; text-align: center; }
+  .sign-col { border-top: 1px solid #000; padding-top: 3px; text-align: center; }
 `;
 
 function buildCommissioningHtml(comm = {}) {
     const docNo = comm.report_no || comm.commissioning_code || comm.comm_number || '002/08/26/UT/APP';
-    const customerName = comm.customer?.customer_name || 'PT. UNITED TRACTORS';
-    const unitModel = comm.unit_model || comm.unit || comm.model || 'D65P-12';
-    const serialNo = comm.serial_no || comm.serial_number || '67054';
+    const customerName = comm.customer?.customer_name || comm.customer_approval || '-';
+    const inspectorName = DEFAULT_INSPECTOR_NAME;
+    const approvalName = customerName;
+    const unitModel = comm.unit_model || comm.unit || comm.model || '-';
+    const serialNo = comm.serial_no || comm.serial_number || '-';
+    const commYear = extractYearOnly(comm.commissioning_date, String(new Date().getFullYear()));
     const checklistRows = buildPaddedPrintRows(comm.items);
 
     const rowsHtml = checklistRows
@@ -336,20 +425,22 @@ function buildCommissioningHtml(comm = {}) {
                 <tr>
                     <td class="nowrap">Installation Date</td>
                     <td class="center">:</td>
-                    <td>${escapeHtml(formatSlashDate(comm.installation_date))}</td>
+                    <td>${escapeHtml(formatYearOnlySlashDate(comm.installation_date, commYear))}</td>
                     <td class="nowrap">Commissioning Date</td>
                     <td class="center">:</td>
-                    <td>${escapeHtml(formatSlashDate(comm.commissioning_date))}</td>
+                    <td>${escapeHtml(formatYearOnlySlashDate(comm.commissioning_date, commYear))}</td>
                 </tr>
             </tbody>
         </table>
     </div>
 
     <div class="note-box">
-        <div class="note-item"><span>Inspection Note</span><span>:</span></div>
-        <div class="note-item"><span>V</span><span class="dots">.......</span><span>Good,</span></div>
-        <div class="note-item"><span>X</span><span class="dots">.......</span><span>Bad;</span></div>
-        <div class="note-item"><span>⊗</span><span class="dots">.......</span><span>Correction Made</span></div>
+        <div class="note-title">Inspection Note :</div>
+        <div class="note-legend">
+            <div class="note-item"><span>V</span><span class="dots">.......</span><span>Good,</span></div>
+            <div class="note-item"><span>X</span><span class="dots">.......</span><span>Bad;</span></div>
+            <div class="note-item"><span>⊗</span><span class="dots">.......</span><span>Correction Made</span></div>
+        </div>
     </div>
 
     <table class="check-table">
@@ -375,16 +466,18 @@ function buildCommissioningHtml(comm = {}) {
         <div>${notesHtml}</div>
     </div>
 
-    <div class="approval-row">
-        <div class="approval-col">Inspector : ${escapeHtml(comm.technician_name || '')}</div>
-        <div class="approval-col">Customer Approval : ${escapeHtml(comm.customer_approval || '')}</div>
-    </div>
+    <div class="sign-section">
+        <div class="approval-row">
+            <div class="approval-col">Inspector : ${escapeHtml(inspectorName)}</div>
+            <div class="approval-col">Customer Approval : ${escapeHtml(approvalName)}</div>
+        </div>
 
-    <div class="sign-row">
-        <div class="sign-col" style="width:26%;">PT ALDIGENS PUTERA PERSADA</div>
-        <div class="sign-col" style="width:22%;">PRODUCTION</div>
-        <div class="sign-col" style="width:14%;">QC</div>
-        <div class="sign-col" style="width:28%;">${escapeHtml(customerName)}</div>
+        <div class="sign-row">
+            <div class="sign-col" style="width:26%;">PT ALDIGENS PUTERA PERSADA</div>
+            <div class="sign-col" style="width:22%;">PRODUCTION</div>
+            <div class="sign-col" style="width:14%;">QC</div>
+            <div class="sign-col" style="width:28%;">${escapeHtml(customerName)}</div>
+        </div>
     </div>
 </div>
 </body>
@@ -540,10 +633,21 @@ export default function Commissioning() {
     const [serialNo, setSerialNo] = useState('');
     const [installationDate, setInstallationDate] = useState('');
     const [commissioningDate, setCommissioningDate] = useState('');
-    const [technicianName, setTechnicianName] = useState('');
+    const [originalInstallationDate, setOriginalInstallationDate] = useState('');
+    const [originalCommissioningDate, setOriginalCommissioningDate] = useState('');
     const [customerApproval, setCustomerApproval] = useState('');
     const [notes, setNotes] = useState('');
     const [items, setItems] = useState(DEFAULT_ITEMS);
+
+    const getCustomerNameById = useCallback((id) => {
+        if (!id) return '';
+        const found = customersList.find((c) => String(c.id) === String(id));
+        return found?.customer_name || '';
+    }, [customersList]);
+
+    const syncedCustomerApproval = customerId
+        ? (getCustomerNameById(customerId) || customerApproval || '')
+        : '';
 
     const fetchData = useCallback(async (isInitial = false) => {
         if (!isInitial) setLoading(true);
@@ -568,11 +672,13 @@ export default function Commissioning() {
                 const mergedComms = apiComms.map((apiItem) => {
                     const key = apiItem?.commissioning_code || apiItem?.comm_number || String(apiItem?.id);
                     const localMatch = localMap.get(key);
+                    const custName = apiItem.customer?.customer_name || localMatch?.customer?.customer_name || '';
                     return {
                         ...(localMatch || {}),
                         ...apiItem,
                         qq: apiItem.qq ?? localMatch?.qq ?? '',
-                        customer_approval: apiItem.customer_approval ?? localMatch?.customer_approval ?? '',
+                        technician_name: DEFAULT_INSPECTOR_NAME,
+                        customer_approval: custName || apiItem.customer_approval || localMatch?.customer_approval || '',
                         items: apiItem.items && apiItem.items.length ? apiItem.items : localMatch?.items || [],
                     };
                 });
@@ -591,7 +697,7 @@ export default function Commissioning() {
             }
 
             if (doRes.status === 'fulfilled') {
-                const rawDO = doRes.value?.data?.data || doRes.value?.data || [];
+                const rawDO = doRes.value?.data?.data?.data || doRes.value?.data?.data || doRes.value?.data || [];
                 const apiDOs = Array.isArray(rawDO) ? rawDO : [];
                 setDeliveryOrders(apiDOs.filter((d) => d.status !== 'Cancelled'));
             }
@@ -612,7 +718,8 @@ export default function Commissioning() {
             setSoNumber('');
             setRefPo('');
             setCustomerId('');
-            setUnitModel('');
+            setCustomerApproval('');
+            setItems((prev) => prev.filter((it) => !it.fromDo));
             return;
         }
 
@@ -626,14 +733,26 @@ export default function Commissioning() {
             }
 
             setSoNumber(selected.so_number ?? '');
-            setRefPo(selected.customer_po ?? selected.ref_po ?? '');
+            setRefPo(
+                selected.customer_po ||
+                selected.ref_po ||
+                selected.refPo ||
+                selected.reff_po ||
+                selected.sales_order?.client_po_number ||
+                ''
+            );
 
-            if (selected.items && selected.items.length > 0) {
-                setUnitModel(selected.items[0].description ?? selected.items[0].part_number ?? '');
-            }
+            // Item DO dimasukkan ke checklist bawah (Unit Model tetap manual untuk tipe unit seperti PC 200, PC 300)
+            setItems((prev) => {
+                const baseItems = prev.filter((it) => !it.fromDo);
+                const doChecklistRows = extractDoChecklistItems(selected, baseItems);
+                return [...baseItems, ...doChecklistRows];
+            });
 
             if (selected.customer_id) {
-                setCustomerId(String(selected.customer_id));
+                const nextCustId = String(selected.customer_id);
+                setCustomerId(nextCustId);
+                setCustomerApproval(getCustomerNameById(nextCustId) || selected.customer_name || '');
             } else if (selected.customer_name) {
                 const matchedCust = customersList.find(
                     (c) =>
@@ -643,6 +762,7 @@ export default function Commissioning() {
                 );
                 if (matchedCust) {
                     setCustomerId(String(matchedCust.id));
+                    setCustomerApproval(matchedCust.customer_name || '');
                 }
             }
         }
@@ -650,7 +770,7 @@ export default function Commissioning() {
 
     const handleAddItem = (asGroup = false) => {
         if (asGroup) {
-            const nextLetter = String.fromCharCode(65 + items.filter((i) => isGroupHeaderItem(i)).length);
+            const nextLetter = getNextGroupLetter(items);
             setItems([
                 ...items,
                 { no: nextLetter, check_item: '', isGroup: true, physical: '', function: '', remarks: '' },
@@ -669,7 +789,7 @@ export default function Commissioning() {
         }
         setItems([
             ...items,
-            { no: String(nextSubNo), check_item: '', isGroup: false, physical: 'Good', function: 'Good', remarks: '' },
+            { no: String(nextSubNo), check_item: '', isGroup: false, physical: '', function: '', remarks: '' },
         ]);
     };
 
@@ -689,8 +809,8 @@ export default function Commissioning() {
             newItems[index] = {
                 ...newItems[index],
                 isGroup: flag,
-                physical: flag ? '' : (newItems[index].physical || 'Good'),
-                function: flag ? '' : (newItems[index].function || 'Good'),
+                physical: flag ? '' : (newItems[index].physical ?? ''),
+                function: flag ? '' : (newItems[index].function ?? ''),
                 remarks: flag ? '' : newItems[index].remarks,
             };
         } else {
@@ -709,9 +829,10 @@ export default function Commissioning() {
         setCustomerId('');
         setUnitModel('');
         setSerialNo('');
-        setInstallationDate('');
-        setCommissioningDate(new Date().toISOString().split('T')[0]);
-        setTechnicianName('');
+        setInstallationDate(String(currentYear));
+        setCommissioningDate(String(currentYear));
+        setOriginalInstallationDate('');
+        setOriginalCommissioningDate('');
         setCustomerApproval('');
         setNotes('');
         setItems(DEFAULT_ITEMS.map((item) => ({ ...item })));
@@ -719,19 +840,27 @@ export default function Commissioning() {
     };
 
     const handleOpenEdit = (comm) => {
+        const origInstall = comm.installation_date ? String(comm.installation_date).slice(0, 10) : '';
+        const origComm = comm.commissioning_date ? String(comm.commissioning_date).slice(0, 10) : '';
+        const resolvedCustId = comm.customer_id != null
+            ? String(comm.customer_id)
+            : (comm.customer?.id != null ? String(comm.customer.id) : '');
+        const resolvedCustName = getCustomerNameById(resolvedCustId) || comm.customer?.customer_name || comm.customer_approval || '';
+
         setEditingId(comm.id);
         setReportNo(comm.report_no ?? comm.commissioning_code ?? comm.comm_number ?? '002/08/26/UT/APP');
         setDoNumber(comm.do_number ?? '');
         setSoNumber(comm.so_number ?? '');
         setRefPo(comm.ref_po ?? '');
         setQq(comm.qq ?? '');
-        setCustomerId(comm.customer_id != null ? String(comm.customer_id) : (comm.customer?.id != null ? String(comm.customer.id) : ''));
+        setCustomerId(resolvedCustId);
         setUnitModel(comm.unit_model ?? comm.unit ?? comm.model ?? comm.unit_name ?? '');
         setSerialNo(comm.serial_no ?? comm.serial_number ?? comm.sn ?? '');
-        setInstallationDate(comm.installation_date ? String(comm.installation_date).slice(0, 10) : '');
-        setCommissioningDate(comm.commissioning_date ? String(comm.commissioning_date).slice(0, 10) : '');
-        setTechnicianName(comm.technician_name ?? '');
-        setCustomerApproval(comm.customer_approval ?? '');
+        setOriginalInstallationDate(origInstall);
+        setOriginalCommissioningDate(origComm);
+        setInstallationDate(extractYearOnly(origInstall));
+        setCommissioningDate(extractYearOnly(origComm));
+        setCustomerApproval(resolvedCustName);
         setNotes(comm.notes ?? '');
         setItems(normalizeChecklistItems(comm.items));
         setShowModal(true);
@@ -744,10 +873,23 @@ export default function Commissioning() {
             return;
         }
 
+        const cleanCommYear = normalizeYearInput(commissioningDate);
+        if (!/^\d{4}$/.test(cleanCommYear)) {
+            swalError('Data Belum Valid', 'Isi tahun Commissioning Date dengan 4 digit (contoh: 2026).');
+            return;
+        }
+
+        const cleanInstallYear = normalizeYearInput(installationDate);
+        if (installationDate && !/^\d{4}$/.test(cleanInstallYear)) {
+            swalError('Data Belum Valid', 'Isi tahun Installation Date dengan 4 digit (contoh: 2026) atau kosongkan.');
+            return;
+        }
+
         const selectedCustomerObj = customersList.find((c) => String(c.id) === String(customerId));
         const existingItem = editingId ? commissionings.find((c) => c.id === editingId) : null;
         const cleanDocNo = (reportNo || '').trim() || existingItem?.commissioning_code || existingItem?.comm_number || '002/08/26/UT/APP';
         const normalizedItems = normalizeChecklistItems(items);
+        const resolvedCustomerName = selectedCustomerObj?.customer_name || existingItem?.customer?.customer_name || syncedCustomerApproval || '';
 
         const apiPayload = {
             commissioning_code: cleanDocNo,
@@ -759,10 +901,12 @@ export default function Commissioning() {
             customer_id: Number(customerId),
             unit_model: unitModel || null,
             serial_no: serialNo || null,
-            installation_date: installationDate || null,
-            commissioning_date: commissioningDate,
-            technician_name: technicianName,
-            customer_approval: customerApproval || null,
+            installation_date: cleanInstallYear
+                ? buildApiDateFromYear(cleanInstallYear, originalInstallationDate, false)
+                : null,
+            commissioning_date: buildApiDateFromYear(cleanCommYear, originalCommissioningDate, true),
+            technician_name: DEFAULT_INSPECTOR_NAME,
+            customer_approval: resolvedCustomerName || null,
             notes: notes || null,
             items: normalizedItems,
             status: 'COMPLETED',
@@ -780,7 +924,8 @@ export default function Commissioning() {
                 ...apiPayload,
                 ...savedFromServer,
                 qq,
-                customer_approval: customerApproval,
+                technician_name: DEFAULT_INSPECTOR_NAME,
+                customer_approval: resolvedCustomerName,
                 customer: savedFromServer.customer || selectedCustomerObj || existingItem?.customer || { customer_name: '-' },
                 items: normalizedItems,
             };
@@ -828,9 +973,9 @@ export default function Commissioning() {
     };
 
     const statusBadgeClass = (status) => {
-        if (status === 'APPROVED') return 'bg-blue-100 text-blue-800 border-blue-500/30';
-        if (status === 'COMPLETED' || !status) return 'bg-emerald-100 text-emerald-800 border-emerald-500/30';
-        return 'bg-amber-100 text-amber-800 border-amber-500/30';
+        if (status === 'APPROVED') return 'bg-blue-600 text-white border-blue-500';
+        if (status === 'COMPLETED' || !status) return 'bg-emerald-600 text-white border-emerald-500';
+        return 'bg-amber-500 text-white border-amber-400';
     };
 
     return (
@@ -936,7 +1081,7 @@ export default function Commissioning() {
                                     <th className="p-4">No. DO / No. PO</th>
                                     <th className="p-4">Unit Model / S/N</th>
                                     <th className="p-4">Tanggal</th>
-                                    <th className="p-4">Teknisi</th>
+                                    <th className="p-4">Inspector</th>
                                     <th className="p-4">Status</th>
                                     <th className="p-4 text-center">Aksi</th>
                                 </tr>
@@ -960,9 +1105,9 @@ export default function Commissioning() {
                                                 <div className="text-xs text-slate-400">S/N: {comm.serial_no || comm.serial_number || comm.sn || '-'}</div>
                                             </td>
                                             <td className="p-4 text-slate-500 whitespace-nowrap">{extractCleanDate(comm) || '-'}</td>
-                                            <td className="p-4">{comm.technician_name}</td>
+                                            <td className="p-4">{comm.technician_name || DEFAULT_INSPECTOR_NAME}</td>
                                             <td className="p-4">
-                                                <span className={`px-2.5 py-1 text-xs font-semibold rounded-full border ${statusBadgeClass(comm.status)}`}>
+                                                <span className={`inline-flex items-center whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full border ${statusBadgeClass(comm.status)}`}>
                                                     {comm.status || 'COMPLETED'}
                                                 </span>
                                             </td>
@@ -1063,7 +1208,7 @@ export default function Commissioning() {
                                                                 Arsip Bulan Lalu
                                                             </span>
                                                         ) : (
-                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-emerald-50 text-emerald-700 border border-emerald-500/30">
+                                                            <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-emerald-600 text-white border border-emerald-500">
                                                                 Bulan Berjalan
                                                             </span>
                                                         )}
@@ -1133,7 +1278,7 @@ export default function Commissioning() {
                                                                                 <th className="py-2 px-3">Customer</th>
                                                                                 <th className="py-2 px-3">No. DO / PO</th>
                                                                                 <th className="py-2 px-3">Unit Model / S/N</th>
-                                                                                <th className="py-2 px-3">Teknisi</th>
+                                                                                <th className="py-2 px-3">Inspector</th>
                                                                                 <th className="py-2 px-3 text-center">Status</th>
                                                                                 <th className="py-2 px-3 text-center">Aksi</th>
                                                                             </tr>
@@ -1158,9 +1303,9 @@ export default function Commissioning() {
                                                                                         <div className="text-slate-700">{cItem.unit_model || cItem.unit || cItem.model || '-'}</div>
                                                                                         <div className="text-slate-400">S/N: {cItem.serial_no || cItem.serial_number || cItem.sn || '-'}</div>
                                                                                     </td>
-                                                                                    <td className="py-2 px-3 text-slate-600">{cItem.technician_name || '-'}</td>
+                                                                                    <td className="py-2 px-3 text-slate-600">{cItem.technician_name || DEFAULT_INSPECTOR_NAME}</td>
                                                                                     <td className="py-2 px-3 text-center whitespace-nowrap">
-                                                                                        <span className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${statusBadgeClass(cItem.status)}`}>
+                                                                                        <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-semibold border ${statusBadgeClass(cItem.status)}`}>
                                                                                             {cItem.status || 'COMPLETED'}
                                                                                         </span>
                                                                                     </td>
@@ -1257,7 +1402,11 @@ export default function Commissioning() {
                                         <label className="block text-xs font-semibold text-slate-700 mb-1">Customer's Name</label>
                                         <select
                                             value={customerId ?? ''}
-                                            onChange={(e) => setCustomerId(e.target.value)}
+                                            onChange={(e) => {
+                                                const nextCustId = e.target.value;
+                                                setCustomerId(nextCustId);
+                                                setCustomerApproval(getCustomerNameById(nextCustId));
+                                            }}
                                             className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-white"
                                             required
                                         >
@@ -1309,27 +1458,33 @@ export default function Commissioning() {
                                         <label className="block text-xs font-semibold text-slate-700 mb-1">Unit Model</label>
                                         <input
                                             type="text"
-                                            placeholder="Contoh: D65P-12"
+                                            placeholder="Contoh: PC 200, PC 300, D65P-12"
                                             value={unitModel ?? ''}
                                             onChange={(e) => setUnitModel(e.target.value)}
                                             className="w-full border border-slate-700 rounded-lg p-2 text-sm font-semibold"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Installation Date</label>
+                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Installation Date (Tahun)</label>
                                         <input
-                                            type="date"
+                                            type="text"
+                                            inputMode="numeric"
+                                            maxLength={4}
+                                            placeholder="Contoh: 2026"
                                             value={installationDate ?? ''}
-                                            onChange={(e) => setInstallationDate(e.target.value)}
+                                            onChange={(e) => setInstallationDate(normalizeYearInput(e.target.value))}
                                             className="w-full border border-slate-700 rounded-lg p-2 text-sm"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Commissioning Date</label>
+                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Commissioning Date (Tahun)</label>
                                         <input
-                                            type="date"
+                                            type="text"
+                                            inputMode="numeric"
+                                            maxLength={4}
+                                            placeholder="Contoh: 2026"
                                             value={commissioningDate ?? ''}
-                                            onChange={(e) => setCommissioningDate(e.target.value)}
+                                            onChange={(e) => setCommissioningDate(normalizeYearInput(e.target.value))}
                                             className="w-full border border-slate-700 rounded-lg p-2 text-sm"
                                             required
                                         />
@@ -1337,14 +1492,16 @@ export default function Commissioning() {
                                 </div>
                             </div>
 
-                            <div className="border-2 border-slate-800 rounded-lg px-3 py-2 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs">
-                                <div className="flex flex-wrap items-center gap-5 font-medium text-slate-800">
-                                    <span className="font-bold">Inspection Note :</span>
-                                    <span><strong>V</strong> ....... Good,</span>
-                                    <span><strong>X</strong> ....... Bad;</span>
-                                    <span><strong>⊗</strong> ....... Correction Made</span>
+                            <div className="border-2 border-slate-800 rounded-lg px-3 py-2.5 bg-slate-50 flex flex-col items-center gap-2 text-xs">
+                                <div className="text-center space-y-1 text-slate-800">
+                                    <div className="font-bold">Inspection Note :</div>
+                                    <div className="flex flex-wrap items-center justify-center gap-5 font-medium">
+                                        <span><strong>V</strong> ....... Good,</span>
+                                        <span><strong>X</strong> ....... Bad;</span>
+                                        <span><strong>⊗</strong> ....... Correction Made</span>
+                                    </div>
                                 </div>
-                                <div className="flex flex-wrap gap-1.5">
+                                <div className="flex flex-wrap justify-center gap-1.5 pt-2 border-t border-slate-300 w-full">
                                     <button
                                         type="button"
                                         onClick={handleResetTemplateItems}
@@ -1498,21 +1655,19 @@ export default function Commissioning() {
                                     <label className="block text-xs font-semibold text-slate-700 mb-1">Inspector</label>
                                     <input
                                         type="text"
-                                        placeholder="Nama inspector / teknisi"
-                                        value={technicianName ?? ''}
-                                        onChange={(e) => setTechnicianName(e.target.value)}
-                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm"
-                                        required
+                                        value={DEFAULT_INSPECTOR_NAME}
+                                        readOnly
+                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-slate-100 text-slate-700 font-medium cursor-not-allowed"
                                     />
                                 </div>
                                 <div>
                                     <label className="block text-xs font-semibold text-slate-700 mb-1">Customer Approval</label>
                                     <input
                                         type="text"
-                                        placeholder="Nama perwakilan customer (opsional)"
-                                        value={customerApproval ?? ''}
-                                        onChange={(e) => setCustomerApproval(e.target.value)}
-                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm"
+                                        placeholder="Otomatis mengikuti Customer's Name"
+                                        value={syncedCustomerApproval}
+                                        readOnly
+                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-slate-100 text-slate-700 font-medium cursor-not-allowed"
                                     />
                                 </div>
                             </div>

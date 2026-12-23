@@ -15,6 +15,8 @@ use Illuminate\Support\Facades\DB;
 
 class DeliveryOrderController extends Controller
 {
+    private const INACTIVE_DO_STATUSES = ['cancelled', 'batal', 'void', 'rejected'];
+
     // 1. Menampilkan daftar semua Delivery Order beserta item dan relasinya (terbaru paling atas)
     public function index()
     {
@@ -26,7 +28,7 @@ class DeliveryOrderController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'data' => $deliveryOrders,
+            'data'   => $deliveryOrders,
         ], 200);
     }
 
@@ -49,7 +51,7 @@ class DeliveryOrderController extends Controller
     }
 
     /**
-     * 3. Simpan Delivery Order (Surat Jalan) baru dengan pengecekan stok otomatis.
+     * 3. Simpan Delivery Order (Surat Jalan) baru dengan validasi anti-DO dobel dan pengecekan stok otomatis.
      */
     public function store(Request $request)
     {
@@ -77,9 +79,44 @@ class DeliveryOrderController extends Controller
         ]);
 
         return DB::transaction(function () use ($request, $validated) {
-            $salesOrder = !empty($validated['sales_order_id'])
-                ? SalesOrder::with('items')->lockForUpdate()->findOrFail($validated['sales_order_id'])
-                : null;
+            $rawSoNumber = trim((string) ($validated['so_number'] ?? ''));
+            $salesOrder = null;
+
+            if (!empty($validated['sales_order_id'])) {
+                $salesOrder = SalesOrder::with('items')->lockForUpdate()->findOrFail($validated['sales_order_id']);
+            } elseif ($rawSoNumber !== '' && $rawSoNumber !== '-') {
+                $salesOrder = SalesOrder::with('items')
+                    ->where('so_number', $rawSoNumber)
+                    ->lockForUpdate()
+                    ->first();
+            }
+
+            $resolvedSoNumber = trim((string) ($salesOrder?->so_number ?? $rawSoNumber));
+            $hasSoRef = $salesOrder !== null || ($resolvedSoNumber !== '' && $resolvedSoNumber !== '-');
+
+            // Cegah duplikasi: 1 Sales Order hanya boleh punya 1 Delivery Order aktif
+            if ($hasSoRef) {
+                $existingDo = DeliveryOrder::query()
+                    ->where(function ($query) use ($salesOrder, $resolvedSoNumber) {
+                        if ($salesOrder) {
+                            $query->where('sales_order_id', $salesOrder->id);
+                        }
+                        if ($resolvedSoNumber !== '' && $resolvedSoNumber !== '-') {
+                            $method = $salesOrder ? 'orWhereRaw' : 'whereRaw';
+                            $query->{$method}('LOWER(TRIM(so_number)) = ?', [strtolower($resolvedSoNumber)]);
+                        }
+                    })
+                    ->whereNotIn(DB::raw("LOWER(COALESCE(status, ''))"), self::INACTIVE_DO_STATUSES)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($existingDo) {
+                    return response()->json([
+                        'status'  => 'error',
+                        'message' => "Sales Order {$resolvedSoNumber} sudah memiliki Delivery Order aktif ({$existingDo->do_number}) dengan status {$existingDo->status}.",
+                    ], 422);
+                }
+            }
 
             $now = now();
             $doNumber = $validated['do_number'] ?? ('DO-' . $now->format('ym') . '-' . rand(1000, 9999));
@@ -143,7 +180,7 @@ class DeliveryOrderController extends Controller
                     $orderedQuantity = (int) $soItem->qty;
                     $alreadySent = DeliveryOrderItem::query()
                         ->where('sales_order_item_id', $soItem->id)
-                        ->whereHas('deliveryOrder', fn ($query) => $query->where('status', '!=', 'Cancelled'))
+                        ->whereHas('deliveryOrder', fn ($query) => $query->whereNotIn(DB::raw("LOWER(COALESCE(status, ''))"), self::INACTIVE_DO_STATUSES))
                         ->sum('qty_sent');
                     $pendingQuantities[$soItem->id] = ($pendingQuantities[$soItem->id] ?? 0) + (int) $item['qty_sent'];
                     if ($alreadySent + $pendingQuantities[$soItem->id] > $orderedQuantity) {
@@ -173,7 +210,7 @@ class DeliveryOrderController extends Controller
             $deliveryOrder = DeliveryOrder::create([
                 'sales_order_id'   => $salesOrder?->id,
                 'do_number'        => $doNumber,
-                'so_number'        => $salesOrder?->so_number ?? $request->input('so_number'),
+                'so_number'        => $resolvedSoNumber !== '' ? $resolvedSoNumber : null,
                 'ref_po'           => $request->input('ref_po', $request->input('customer_po')),
                 'do_date'          => $request->input('do_date', $now->toDateString()),
                 'customer_name'    => $request->input('customer_name', $salesOrder?->customer_name ?? 'Pelanggan'),
@@ -194,6 +231,11 @@ class DeliveryOrderController extends Controller
                     'qty_sent'            => $row['qty_sent'],
                     'unit'                => $row['unit'],
                 ]);
+            }
+
+            // Update status SO agar sinkron (pastikan kolom status bertipe string/varchar)
+            if ($salesOrder) {
+                $salesOrder->update(['status' => 'Diproses DO']);
             }
 
             $message = $isStockAvailable
@@ -298,6 +340,17 @@ class DeliveryOrderController extends Controller
             }
 
             $deliveryOrder->update(['status' => 'Approved']);
+
+            // Tandai SO terkait sebagai Terkirim
+            $salesOrder = $deliveryOrder->sales_order_id
+                ? SalesOrder::lockForUpdate()->find($deliveryOrder->sales_order_id)
+                : (($deliveryOrder->so_number && $deliveryOrder->so_number !== '-')
+                    ? SalesOrder::where('so_number', $deliveryOrder->so_number)->lockForUpdate()->first()
+                    : null);
+
+            if ($salesOrder) {
+                $salesOrder->update(['status' => 'Terkirim']);
+            }
 
             return response()->json([
                 'status'  => 'success',

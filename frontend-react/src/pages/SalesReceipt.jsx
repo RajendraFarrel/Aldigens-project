@@ -2,7 +2,7 @@
 import {
   Receipt, Plus, ArrowLeft, Save, Printer, CheckCircle2,
   RefreshCw, Calendar, Wallet, Search, Eye, Trash2,
-  List, History, ChevronRight, FileText,
+  List, History, ChevronRight, FileText, XCircle,
 } from 'lucide-react';
 import api from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
@@ -52,7 +52,7 @@ const isValidDbId = (id) => {
 
 const normalizeReceiptRecord = (r = {}) => ({
   ...r,
-  id: r.id ?? `sr-${Date.now()}`,
+  id: r.id ?? null,
   receipt_number: r.receipt_number ?? r.form_no ?? '-',
   date: extractCleanDate(r) || new Date().toISOString().split('T')[0],
   invoice_number: r.invoice_number ?? r.bill_to_no ?? '-',
@@ -167,26 +167,16 @@ export default function SalesReceipt() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
 
-  const [receipts, setReceipts] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved.map(normalizeReceiptRecord) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [invoices, setInvoices] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(INVOICE_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  // Data transaksi wajib bersumber dari API server agar sinkron di semua perangkat LAN
+  const [receipts, setReceipts] = useState([]);
+  const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [receiptsLoadFailed, setReceiptsLoadFailed] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [selectedReceipt, setSelectedReceipt] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [deletingKey, setDeletingKey] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [error, setError] = useState('');
 
@@ -213,34 +203,86 @@ export default function SalesReceipt() {
 
   const fetchAllData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
+    setLoadError('');
+    const errors = [];
+
     try {
       const [recRes, invRes] = await Promise.allSettled([
-        api.get('/sales-receipts', { timeout: 8000 }),
-        api.get('/invoices', { timeout: 8000 }),
+        api.get('/sales-receipts', { timeout: 15000 }),
+        api.get('/invoices', { timeout: 15000 }),
       ]);
 
       if (recRes.status === 'fulfilled') {
-        const raw = recRes.value.data?.data || recRes.value.data || [];
-        const apiReceipts = Array.isArray(raw) ? raw.map(normalizeReceiptRecord) : [];
-        setReceipts(apiReceipts);
-        localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(apiReceipts));
+        const raw = recRes.value.data?.data?.data ?? recRes.value.data?.data ?? recRes.value.data;
+        if (!Array.isArray(raw)) {
+          const msg = 'Format respons /sales-receipts tidak berupa array.';
+          console.error(msg, recRes.value.data);
+          errors.push(`Gagal memuat Sales Receipt: ${msg}`);
+          setReceipts([]);
+          setReceiptsLoadFailed(true);
+        } else {
+          const apiReceipts = raw.map(normalizeReceiptRecord);
+          setReceipts(apiReceipts);
+          setReceiptsLoadFailed(false);
+          try {
+            localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(apiReceipts));
+          } catch {
+            // abaikan jika kuota storage penuh
+          }
+          setSelectedReceipt((prev) => {
+            if (!prev) return null;
+            return apiReceipts.find(
+              (r) => (r.id && prev.id && r.id === prev.id) || r.receipt_number === prev.receipt_number
+            ) || null;
+          });
+        }
+      } else {
+        const status = recRes.reason?.response?.status;
+        const msg = recRes.reason?.response?.data?.message || recRes.reason?.message;
+        const fullMsg = `Gagal memuat Sales Receipt${status ? ` [HTTP ${status}]` : ''}: ${msg}`;
+        console.error(fullMsg, recRes.reason?.response?.data || recRes.reason);
+        errors.push(fullMsg);
+        setReceipts([]);
+        setReceiptsLoadFailed(true);
       }
 
       if (invRes.status === 'fulfilled') {
-        const rawInv = invRes.value.data?.data || invRes.value.data || [];
-        const apiInvoices = Array.isArray(rawInv) ? rawInv : [];
-        setInvoices(apiInvoices);
-        localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(apiInvoices));
+        const rawInv = invRes.value.data?.data?.data ?? invRes.value.data?.data ?? invRes.value.data;
+        if (!Array.isArray(rawInv)) {
+          const msg = 'Format respons /invoices tidak berupa array.';
+          console.error(msg, invRes.value.data);
+          errors.push(`Gagal memuat Invoice: ${msg}`);
+          setInvoices([]);
+        } else {
+          setInvoices(rawInv);
+          try {
+            localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(rawInv));
+          } catch {
+            // abaikan jika kuota storage penuh
+          }
+        }
+      } else {
+        const status = invRes.reason?.response?.status;
+        const msg = invRes.reason?.response?.data?.message || invRes.reason?.message;
+        const fullMsg = `Gagal memuat Invoice${status ? ` [HTTP ${status}]` : ''}: ${msg}`;
+        console.error(fullMsg, invRes.reason?.response?.data || invRes.reason);
+        errors.push(fullMsg);
+        setInvoices([]);
       }
-    } catch {
-      // Gunakan cache lokal jika offline
+
+      if (errors.length > 0) {
+        setLoadError(errors.join(' | '));
+        if (!silent) {
+          swalError('Gagal Memuat Data', errors.join('\n'));
+        }
+      }
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchAllData(true);
+    fetchAllData(false);
   }, [fetchAllData]);
 
   // Hitung total terbayar per nomor invoice dari riwayat Sales Receipt
@@ -254,17 +296,20 @@ export default function SalesReceipt() {
     return map;
   }, [receipts]);
 
-  // Hanya tampilkan Invoice yang statusnya belum Paid/Cancelled dan sisa tagihannya > 0
+  // Hanya tampilkan Invoice belum lunas jika riwayat Sales Receipt sukses dimuat
   const unpaidInvoices = useMemo(() => {
+    if (receiptsLoadFailed) return [];
     return invoices
       .map((inv) => {
+        const invKey = String(inv.invoice_number || '').trim();
         const total = calcInvoiceGrandTotal(inv);
-        const paid = paidByInvoiceMap[inv.invoice_number] ?? Number(inv.paid_amount || 0);
+        const hasMappedReceipt = invKey && Object.prototype.hasOwnProperty.call(paidByInvoiceMap, invKey);
+        const paid = hasMappedReceipt ? paidByInvoiceMap[invKey] : Number(inv.paid_amount || 0);
         const remaining = Math.max(0, total - paid);
         return { ...inv, _total: total, _paid: paid, _remaining: remaining };
       })
       .filter((inv) => !['Paid', 'Cancelled'].includes(inv.status) && inv._remaining > 0);
-  }, [invoices, paidByInvoiceMap]);
+  }, [invoices, paidByInvoiceMap, receiptsLoadFailed]);
 
   const availableMonthOptions = useMemo(() => {
     const set = new Set();
@@ -356,11 +401,12 @@ export default function SalesReceipt() {
   };
 
   const handleSelectInvoice = (invoiceNumber) => {
-    if (!invoiceNumber) {
+    const target = String(invoiceNumber || '').trim();
+    if (!target) {
       resetForm();
       return;
     }
-    const found = unpaidInvoices.find((inv) => inv.invoice_number === invoiceNumber);
+    const found = unpaidInvoices.find((inv) => String(inv.invoice_number || '').trim() === target);
     if (!found) return;
 
     setFormData((prev) => ({
@@ -416,10 +462,12 @@ export default function SalesReceipt() {
     };
 
     try {
-      const res = await api.post('/sales-receipts', apiPayload, { timeout: 10000 });
+      const res = await api.post('/sales-receipts', apiPayload, { timeout: 15000 });
+      const rawCreated = res.data?.data ?? res.data;
+      const apiCreated = rawCreated && typeof rawCreated === 'object' && !Array.isArray(rawCreated) ? rawCreated : {};
       const savedRecord = normalizeReceiptRecord({
         ...apiPayload,
-        ...(res.data?.data || {}),
+        ...apiCreated,
       });
 
       const updatedReceipts = [
@@ -427,19 +475,10 @@ export default function SalesReceipt() {
         ...receipts.filter((r) => r.receipt_number !== savedRecord.receipt_number),
       ];
       setReceipts(updatedReceipts);
-      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updatedReceipts));
-
-      if (formData.invoice_number) {
-        const newTotalPaid = Number(formData.already_paid || 0) + received;
-        const nextStatus = newTotalPaid >= Number(formData.invoice_total || 0) ? 'Paid' : 'Partial';
-
-        const updatedInvoices = invoices.map((inv) =>
-          inv.invoice_number === formData.invoice_number
-            ? { ...inv, status: nextStatus, paid_amount: newTotalPaid }
-            : inv
-        );
-        setInvoices(updatedInvoices);
-        localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(updatedInvoices));
+      try {
+        localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updatedReceipts));
+      } catch {
+        // abaikan jika kuota storage penuh
       }
 
       swalToast(
@@ -448,14 +487,16 @@ export default function SalesReceipt() {
       );
       setIsCreating(false);
       resetForm();
-      fetchAllData(true);
+      await fetchAllData(true);
     } catch (err) {
+      const status = err.response?.status;
       const serverMsg =
         err.response?.data?.message ||
         (err.response?.data?.errors ? Object.values(err.response.data.errors).flat().join(', ') : null) ||
         err.message;
-      setError('Gagal menyimpan: ' + serverMsg);
-      swalError('Gagal Menyimpan Sales Receipt', serverMsg);
+      const prefix = status ? `[HTTP ${status}] ` : '';
+      setError(`Gagal menyimpan: ${prefix}${serverMsg}`);
+      swalError('Gagal Menyimpan Sales Receipt', `${prefix}${serverMsg}`);
     } finally {
       setSaving(false);
     }
@@ -463,24 +504,39 @@ export default function SalesReceipt() {
 
   const handleDelete = async (rec) => {
     if (!rec) return;
+    if (!isValidDbId(rec.id)) {
+      swalError(
+        'Data Belum Tersinkron',
+        'ID Sales Receipt tidak valid di database. Silakan refresh halaman terlebih dahulu.'
+      );
+      return;
+    }
+
     const ok = await swalConfirm(
       'Hapus Sales Receipt?',
       `Kwitansi ${rec.receipt_number} senilai ${formatRupiah(rec.amount_received || rec.amount)} akan dihapus dan saldo piutang Invoice akan disesuaikan kembali.`
     );
     if (!ok) return;
 
+    setDeletingKey(rec.id);
     try {
-      if (isValidDbId(rec.id)) {
-        await api.delete(`/sales-receipts/${rec.id}`, { timeout: 8000 });
-      }
+      await api.delete(`/sales-receipts/${rec.id}`, { timeout: 15000 });
       const updated = receipts.filter((x) => x.id !== rec.id && x.receipt_number !== rec.receipt_number);
       setReceipts(updated);
-      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updated));
+      try {
+        localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // abaikan jika kuota storage penuh
+      }
       if (selectedReceipt?.receipt_number === rec.receipt_number) setSelectedReceipt(null);
       swalToast('Sales Receipt berhasil dihapus.', 'success');
-      fetchAllData(true);
+      await fetchAllData(true);
     } catch (err) {
-      swalError('Gagal Menghapus', err.response?.data?.message || err.message);
+      const status = err.response?.status;
+      const msg = err.response?.data?.message || err.message;
+      swalError('Gagal Menghapus', `${status ? `[HTTP ${status}] ` : ''}${msg}`);
+    } finally {
+      setDeletingKey(null);
     }
   };
 
@@ -561,13 +617,13 @@ export default function SalesReceipt() {
                 type="button"
                 onClick={() => fetchAllData(false)}
                 className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
-                title="Muat ulang"
+                title="Muat ulang data dari server"
               >
                 <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               </button>
               <button
                 type="button"
-                onClick={() => { resetForm(); setIsCreating(true); }}
+                onClick={() => { resetForm(); fetchAllData(true); setIsCreating(true); }}
                 className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-semibold shadow-lg shadow-emerald-600/20 transition cursor-pointer"
               >
                 <Plus className="w-5 h-5" />
@@ -592,8 +648,12 @@ export default function SalesReceipt() {
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Sisa Piutang Belum Lunas</p>
-                <p className="text-xl font-extrabold text-amber-400 mt-1">{formatRupiah(totalOutstandingAll)}</p>
-                <p className="text-xs text-slate-500 mt-1">{unpaidInvoices.length} invoice menunggu pelunasan</p>
+                <p className="text-xl font-extrabold text-amber-400 mt-1">
+                  {receiptsLoadFailed ? '-' : formatRupiah(totalOutstandingAll)}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  {receiptsLoadFailed ? 'Menunggu sinkronisasi kwitansi' : `${unpaidInvoices.length} invoice menunggu pelunasan`}
+                </p>
               </div>
               <div className="p-3 bg-amber-500/15 text-amber-400 rounded-xl">
                 <Receipt className="w-6 h-6" />
@@ -678,6 +738,13 @@ export default function SalesReceipt() {
         </>
       )}
 
+      {loadError && (
+        <div className="bg-rose-500/15 border border-rose-500/30 text-rose-300 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
+          <XCircle className="h-4 w-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
       {isCreating ? (
         <form onSubmit={handleSubmit} className="bg-slate-900 rounded-2xl border border-slate-800 p-8 space-y-6 w-full">
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
@@ -739,9 +806,14 @@ export default function SalesReceipt() {
               <select
                 value={formData.invoice_number}
                 onChange={(e) => handleSelectInvoice(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                disabled={receiptsLoadFailed}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer disabled:opacity-60"
               >
-                <option value="">-- Pilih No. Invoice ({unpaidInvoices.length} aktif) --</option>
+                <option value="">
+                  {receiptsLoadFailed
+                    ? '-- Gagal memuat riwayat kwitansi, silakan refresh --'
+                    : `-- Pilih No. Invoice (${unpaidInvoices.length} aktif) --`}
+                </option>
                 {unpaidInvoices.map((inv) => (
                   <option key={inv.id || inv.invoice_number} value={inv.invoice_number}>
                     {inv.invoice_number} - {inv.customer_name} (Sisa: {formatRupiah(inv._remaining)})
@@ -867,10 +939,12 @@ export default function SalesReceipt() {
               </button>
               <button
                 type="button"
+                disabled={deletingKey !== null && deletingKey === selectedReceipt.id}
                 onClick={() => handleDelete(selectedReceipt)}
-                className="flex items-center gap-1.5 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 px-4 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-rose-600/20 hover:bg-rose-600 disabled:opacity-60 text-rose-300 hover:text-white border border-rose-500/30 px-4 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
               >
-                <Trash2 className="w-4 h-4" /> Hapus
+                <Trash2 className="w-4 h-4" />
+                <span>{deletingKey !== null && deletingKey === selectedReceipt.id ? 'Menghapus...' : 'Hapus'}</span>
               </button>
             </div>
           </div>
@@ -933,49 +1007,53 @@ export default function SalesReceipt() {
                 ) : filteredReceipts.length === 0 ? (
                   <tr>
                     <td colSpan="7" className="text-center p-16 text-slate-500">
-                      Belum ada bukti penerimaan pembayaran (Sales Receipt).
+                      {loadError ? 'Gagal mengambil data dari server.' : 'Belum ada bukti penerimaan pembayaran (Sales Receipt).'}
                     </td>
                   </tr>
                 ) : (
-                  pagination.paginatedItems.map((rec) => (
-                    <tr key={rec.id || rec.receipt_number} className="hover:bg-slate-800/50 transition">
-                      <td className="p-5 font-mono font-bold text-emerald-400">{rec.receipt_number}</td>
-                      <td className="p-5 text-slate-300">{rec.date}</td>
-                      <td className="p-5 font-semibold text-white">{rec.customer_name}</td>
-                      <td className="p-5 font-mono text-indigo-400">{rec.invoice_number}</td>
-                      <td className="p-5 text-slate-400 text-xs">{rec.bank_account}</td>
-                      <td className="p-5 text-right font-bold text-emerald-400">
-                        {formatRupiah(rec.amount_received || rec.amount)}
-                      </td>
-                      <td className="p-5 text-center">
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedReceipt(rec)}
-                            className="inline-flex items-center gap-1 text-indigo-300 hover:text-white text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-600 px-3 py-1.5 rounded-lg transition cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" /> Detail
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => printReceipt(rec)}
-                            title="Cetak Kwitansi"
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
-                          >
-                            <Printer className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(rec)}
-                            title="Hapus Kwitansi"
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-rose-400 hover:text-white transition cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                  pagination.paginatedItems.map((rec) => {
+                    const isDeleting = deletingKey !== null && deletingKey === rec.id;
+                    return (
+                      <tr key={rec.id || rec.receipt_number} className="hover:bg-slate-800/50 transition">
+                        <td className="p-5 font-mono font-bold text-emerald-400">{rec.receipt_number}</td>
+                        <td className="p-5 text-slate-300">{rec.date}</td>
+                        <td className="p-5 font-semibold text-white">{rec.customer_name}</td>
+                        <td className="p-5 font-mono text-indigo-400">{rec.invoice_number}</td>
+                        <td className="p-5 text-slate-400 text-xs">{rec.bank_account}</td>
+                        <td className="p-5 text-right font-bold text-emerald-400">
+                          {formatRupiah(rec.amount_received || rec.amount)}
+                        </td>
+                        <td className="p-5 text-center">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedReceipt(rec)}
+                              className="inline-flex items-center gap-1 text-indigo-300 hover:text-white text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-600 px-3 py-1.5 rounded-lg transition cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Detail
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => printReceipt(rec)}
+                              title="Cetak Kwitansi"
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                            >
+                              <Printer className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeleting}
+                              onClick={() => handleDelete(rec)}
+                              title="Hapus Kwitansi"
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 disabled:opacity-50 text-rose-400 hover:text-white transition cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1120,47 +1198,51 @@ export default function SalesReceipt() {
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-800">
-                                      {rec.items.map((item, i) => (
-                                        <tr key={item.id || item.receipt_number || i} className="hover:bg-slate-800/40">
-                                          <td className="py-2 px-3 text-slate-300 whitespace-nowrap">{extractCleanDate(item)}</td>
-                                          <td className="py-2 px-3 font-mono font-bold text-emerald-400 whitespace-nowrap">
-                                            {item.receipt_number}
-                                          </td>
-                                          <td className="py-2 px-3 text-white font-medium">{item.customer_name}</td>
-                                          <td className="py-2 px-3 font-mono text-indigo-400 text-xs">{item.invoice_number}</td>
-                                          <td className="py-2 px-3 text-slate-300 text-xs">
-                                            {item.payment_method} &bull; {item.bank_account}
-                                          </td>
-                                          <td className="py-2 px-3 text-right font-bold text-emerald-400 whitespace-nowrap">
-                                            {formatRupiah(item.amount_received || item.amount)}
-                                          </td>
-                                          <td className="py-2 px-3 text-center whitespace-nowrap">
-                                            <div className="inline-flex items-center gap-2">
-                                              <button
-                                                type="button"
-                                                onClick={() => setSelectedReceipt(item)}
-                                                className="text-indigo-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                              >
-                                                <Eye className="h-3.5 w-3.5" /> Detail
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() => printReceipt(item)}
-                                                className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                              >
-                                                <Printer className="h-3.5 w-3.5" /> Cetak
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() => handleDelete(item)}
-                                                className="text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                              >
-                                                <Trash2 className="h-3.5 w-3.5" /> Hapus
-                                              </button>
-                                            </div>
-                                          </td>
-                                        </tr>
-                                      ))}
+                                      {rec.items.map((item, i) => {
+                                        const isDeleting = deletingKey !== null && deletingKey === item.id;
+                                        return (
+                                          <tr key={item.id || item.receipt_number || i} className="hover:bg-slate-800/40">
+                                            <td className="py-2 px-3 text-slate-300 whitespace-nowrap">{extractCleanDate(item)}</td>
+                                            <td className="py-2 px-3 font-mono font-bold text-emerald-400 whitespace-nowrap">
+                                              {item.receipt_number}
+                                            </td>
+                                            <td className="py-2 px-3 text-white font-medium">{item.customer_name}</td>
+                                            <td className="py-2 px-3 font-mono text-indigo-400 text-xs">{item.invoice_number}</td>
+                                            <td className="py-2 px-3 text-slate-300 text-xs">
+                                              {item.payment_method} &bull; {item.bank_account}
+                                            </td>
+                                            <td className="py-2 px-3 text-right font-bold text-emerald-400 whitespace-nowrap">
+                                              {formatRupiah(item.amount_received || item.amount)}
+                                            </td>
+                                            <td className="py-2 px-3 text-center whitespace-nowrap">
+                                              <div className="inline-flex items-center gap-2">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setSelectedReceipt(item)}
+                                                  className="text-indigo-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                >
+                                                  <Eye className="h-3.5 w-3.5" /> Detail
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => printReceipt(item)}
+                                                  className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                >
+                                                  <Printer className="h-3.5 w-3.5" /> Cetak
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  disabled={isDeleting}
+                                                  onClick={() => handleDelete(item)}
+                                                  className="text-rose-400 hover:text-rose-300 disabled:opacity-50 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                >
+                                                  <Trash2 className="h-3.5 w-3.5" /> Hapus
+                                                </button>
+                                              </div>
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
                                     </tbody>
                                   </table>
                                 </div>

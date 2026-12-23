@@ -14,6 +14,9 @@ use Illuminate\Validation\ValidationException;
 
 class PurchaseInvoiceController extends Controller
 {
+    private const INACTIVE_INVOICE_STATUSES = ['cancelled', 'canceled', 'batal', 'void', 'rejected'];
+    private const INACTIVE_PO_STATUSES = ['cancelled', 'canceled', 'batal', 'void', 'rejected'];
+
     public function __construct(private ReceivablePayableService $rp) {}
 
     public function index(Request $request)
@@ -45,6 +48,7 @@ class PurchaseInvoiceController extends Controller
             'supplier_id'             => ['required', 'integer'], // Dihapus exists:suppliers,id untuk bypass
             'supplier_invoice_number' => ['nullable', 'string', 'max:191'],
             'purchase_order_id'       => ['nullable', 'integer'],
+            'po_reference'            => ['nullable', 'string', 'max:191'],
             'receive_item_id'         => ['nullable', 'integer'],
             'invoice_date'            => ['required', 'date'],
             'due_date'                => ['nullable', 'date', 'after_or_equal:invoice_date'],
@@ -69,6 +73,52 @@ class PurchaseInvoiceController extends Controller
         ]);
 
         return DB::transaction(function () use ($request, $data) {
+            // Cegah duplikasi nomor faktur supplier aktif
+            $supplierInvNo = trim((string) ($data['supplier_invoice_number'] ?? ''));
+            if ($supplierInvNo !== '' && $supplierInvNo !== '-') {
+                $dupInv = PurchaseInvoice::whereRaw('LOWER(TRIM(supplier_invoice_number)) = ?', [strtolower($supplierInvNo)])
+                    ->whereNotIn(DB::raw("LOWER(COALESCE(status, ''))"), self::INACTIVE_INVOICE_STATUSES)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($dupInv) {
+                    return response()->json([
+                        'message' => "Nomor Invoice {$supplierInvNo} sudah digunakan pada tagihan {$dupInv->invoice_number}.",
+                    ], 422);
+                }
+            }
+
+            $rawPoRef = $this->extractPoReference($data['po_reference'] ?? null, $data['notes'] ?? null);
+            $requestedPoId = !empty($data['purchase_order_id']) ? (int) $data['purchase_order_id'] : null;
+
+            $purchaseOrder = $this->resolvePurchaseOrder($requestedPoId, $rawPoRef);
+            if ($purchaseOrder && isset($purchaseOrder->status)) {
+                $poStatusLower = strtolower(trim((string) $purchaseOrder->status));
+                if (in_array($poStatusLower, self::INACTIVE_PO_STATUSES, true)) {
+                    $label = $rawPoRef !== '' ? $rawPoRef : ($purchaseOrder->po_number ?? $purchaseOrder->customer_po_number ?? "ID {$purchaseOrder->id}");
+                    return response()->json([
+                        'message' => "Purchase Order {$label} berstatus {$purchaseOrder->status} dan tidak dapat dibuatkan Invoice.",
+                    ], 422);
+                }
+            }
+
+            $resolvedPoId = $purchaseOrder
+                ? (int) $purchaseOrder->id
+                : $requestedPoId;
+
+            $resolvedPoRef = $rawPoRef !== ''
+                ? $rawPoRef
+                : trim((string) ($purchaseOrder->po_number ?? $purchaseOrder->customer_po_number ?? ''));
+
+            // Cegah duplikasi: 1 PO hanya boleh memiliki 1 Purchase Invoice aktif (cocokkan ID dan kode tanpa prefix "PO-")
+            $existingInvoice = $this->findActiveInvoiceForPo($resolvedPoId, $resolvedPoRef);
+            if ($existingInvoice) {
+                $label = $resolvedPoRef !== '' ? $resolvedPoRef : "PO ID {$resolvedPoId}";
+                return response()->json([
+                    'message' => "Referensi PO {$label} sudah memiliki Purchase Invoice aktif ({$existingInvoice->invoice_number}) dengan status {$existingInvoice->status}.",
+                ], 422);
+            }
+
             $subTotal = 0.0;
             $preparedItems = [];
 
@@ -94,30 +144,41 @@ class PurchaseInvoiceController extends Controller
             $taxPct = (float) ($data['tax_percentage'] ?? 0);
             $taxAmount = round($subTotal * ($taxPct / 100), 2);
             $hasDiscountColumn = Schema::hasColumn('purchase_invoice_items', 'discount');
+            $hasPoRefColumn = Schema::hasColumn('purchase_invoices', 'po_reference');
+
+            $notesToSave = !empty(trim((string) ($data['notes'] ?? '')))
+                ? $data['notes']
+                : ($resolvedPoRef !== '' ? "Reff PO. No. : {$resolvedPoRef}" : null);
+
+            $invoicePayload = [
+                'invoice_number'          => $this->rp->nomorBerikut('PI', PurchaseInvoice::class, 'invoice_number'),
+                'supplier_invoice_number' => $data['supplier_invoice_number'] ?? null,
+                'supplier_id'             => $data['supplier_id'],
+                'purchase_order_id'       => $resolvedPoId,
+                'receive_item_id'         => $data['receive_item_id'] ?? null,
+                'invoice_date'            => $data['invoice_date'],
+                'due_date'                => $data['due_date'] ?? null,
+                'sub_total'               => $subTotal,
+                'tax_percentage'          => $taxPct,
+                'tax_amount'              => $taxAmount,
+                'grand_total'             => round($subTotal + $taxAmount, 2),
+                'debit_account_id'        => is_numeric($data['debit_account_id'] ?? null) ? (int) $data['debit_account_id'] : 1,
+                'status'                  => 'UNPAID',
+                'journal_status'          => 'UNPOSTED',
+                'notes'                   => $notesToSave,
+                'created_by'              => $request->user()?->id,
+                'updated_by'              => $request->user()?->id,
+            ];
+
+            if ($hasPoRefColumn) {
+                $invoicePayload['po_reference'] = $resolvedPoRef !== '' ? $resolvedPoRef : null;
+            }
 
             // Matikan pengecekan foreign key sementara dan pastikan selalu diaktifkan kembali
             Schema::disableForeignKeyConstraints();
 
             try {
-                $invoice = PurchaseInvoice::create([
-                    'invoice_number'          => $this->rp->nomorBerikut('PI', PurchaseInvoice::class, 'invoice_number'),
-                    'supplier_invoice_number' => $data['supplier_invoice_number'] ?? null,
-                    'supplier_id'             => $data['supplier_id'],
-                    'purchase_order_id'       => $data['purchase_order_id'] ?? null,
-                    'receive_item_id'         => $data['receive_item_id'] ?? null,
-                    'invoice_date'            => $data['invoice_date'],
-                    'due_date'                => $data['due_date'] ?? null,
-                    'sub_total'               => $subTotal,
-                    'tax_percentage'          => $taxPct,
-                    'tax_amount'              => $taxAmount,
-                    'grand_total'             => round($subTotal + $taxAmount, 2),
-                    'debit_account_id'        => is_numeric($data['debit_account_id'] ?? null) ? (int) $data['debit_account_id'] : 1,
-                    'status'                  => 'UNPAID',
-                    'journal_status'          => 'UNPOSTED',
-                    'notes'                   => $data['notes'] ?? null,
-                    'created_by'              => $request->user()?->id,
-                    'updated_by'              => $request->user()?->id,
-                ]);
+                $invoice = PurchaseInvoice::create($invoicePayload);
 
                 foreach ($preparedItems as $itemRow) {
                     $payloadItem = [
@@ -149,17 +210,52 @@ class PurchaseInvoiceController extends Controller
         // Izinkan pembaruan status pelunasan (Tandai Lunas) dari halaman Purchase Invoice
         if ($request->has('status')) {
             $incomingStatus = strtoupper(trim((string) $request->input('status')));
-            $normalizedStatus = in_array($incomingStatus, ['LUNAS', 'PAID'], true) ? 'PAID' : $incomingStatus;
+            if (!in_array($incomingStatus, ['UNPAID', 'PARTIAL', 'PAID', 'LUNAS', 'CANCELLED'], true)) {
+                return response()->json(['message' => 'Status tagihan tidak valid.'], 422);
+            }
+            $normalizedStatus = $incomingStatus === 'LUNAS' ? 'PAID' : $incomingStatus;
+            $newStatusLower = strtolower($normalizedStatus);
 
-            $purchaseInvoice->update([
-                'status'     => $normalizedStatus,
-                'updated_by' => $request->user()?->id,
-            ]);
+            DB::beginTransaction();
+            try {
+                $locked = PurchaseInvoice::whereKey($purchaseInvoice->id)->lockForUpdate()->firstOrFail();
+                $oldStatus = strtolower(trim((string) ($locked->status ?? '')));
 
-            return response()->json([
-                'message' => "Status tagihan {$purchaseInvoice->invoice_number} diperbarui menjadi {$normalizedStatus}.",
-                'data'    => $purchaseInvoice->fresh()->load(['supplier', 'items']),
-            ]);
+                // Cegah reaktivasi faktur Cancelled jika PO-nya sudah diambil faktur aktif lain
+                if (
+                    in_array($oldStatus, self::INACTIVE_INVOICE_STATUSES, true) &&
+                    !in_array($newStatusLower, self::INACTIVE_INVOICE_STATUSES, true)
+                ) {
+                    $poRef = $this->extractPoReference(
+                        Schema::hasColumn('purchase_invoices', 'po_reference') ? ($locked->po_reference ?? null) : null,
+                        $locked->notes
+                    );
+                    $poId = !empty($locked->purchase_order_id) ? (int) $locked->purchase_order_id : null;
+                    $conflict = $this->findActiveInvoiceForPo($poId, $poRef, $locked->id);
+                    if ($conflict) {
+                        DB::rollBack();
+                        $label = $poRef !== '' ? $poRef : "PO ID {$poId}";
+                        return response()->json([
+                            'message' => "Referensi PO {$label} sudah memiliki Purchase Invoice aktif lain ({$conflict->invoice_number}).",
+                        ], 422);
+                    }
+                }
+
+                $locked->update([
+                    'status'     => $normalizedStatus,
+                    'updated_by' => $request->user()?->id,
+                ]);
+
+                DB::commit();
+
+                return response()->json([
+                    'message' => "Status tagihan {$locked->invoice_number} diperbarui menjadi {$normalizedStatus}.",
+                    'data'    => $locked->fresh()->load(['supplier', 'items']),
+                ]);
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                throw $e;
+            }
         }
 
         if ($purchaseInvoice->journal_status === 'POSTED') {
@@ -180,8 +276,10 @@ class PurchaseInvoiceController extends Controller
             return response()->json(['message' => 'Tagihan sudah memiliki pembayaran dan tidak dapat dihapus.'], 422);
         }
 
-        $purchaseInvoice->items()->delete();
-        $purchaseInvoice->delete();
+        DB::transaction(function () use ($purchaseInvoice) {
+            $purchaseInvoice->items()->delete();
+            $purchaseInvoice->delete();
+        });
 
         return response()->json(['message' => 'Tagihan dihapus.']);
     }
@@ -286,5 +384,145 @@ class PurchaseInvoiceController extends Controller
             DB::rollBack();
             throw $e;
         }
+    }
+
+    private function extractPoReference(?string $directRef, ?string $notes): string
+    {
+        $cleanDirect = trim((string) $directRef);
+        if ($cleanDirect !== '' && $cleanDirect !== '-') {
+            return $cleanDirect;
+        }
+
+        $cleanNotes = trim((string) $notes);
+        if ($cleanNotes === '' || $cleanNotes === '-') {
+            return '';
+        }
+
+        if (preg_match('/Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*([^|,;\n]+)/i', $cleanNotes, $matches)) {
+            $extracted = trim($matches[1]);
+            return $extracted === '-' ? '' : $extracted;
+        }
+
+        if (!preg_match('/\s/', $cleanNotes)) {
+            return $cleanNotes;
+        }
+
+        return '';
+    }
+
+    private function normalizePoCode(?string $value): string
+    {
+        $clean = trim((string) preg_replace('/^\s*Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*/i', '', (string) $value));
+        $clean = strtolower($clean);
+        if ($clean === '' || $clean === '-') {
+            return '';
+        }
+
+        return (string) preg_replace('/^po[-\/\s]+/', '', $clean);
+    }
+
+    private function resolvePurchaseOrder(?int $purchaseOrderId, string $rawPoRef): ?object
+    {
+        if (!Schema::hasTable('purchase_orders')) {
+            return null;
+        }
+
+        $hasPoNoCol = Schema::hasColumn('purchase_orders', 'po_number');
+        $hasCustPoNoCol = Schema::hasColumn('purchase_orders', 'customer_po_number');
+
+        if ($purchaseOrderId && $purchaseOrderId > 0) {
+            $po = DB::table('purchase_orders')->where('id', $purchaseOrderId)->first();
+            if ($po) {
+                return $po;
+            }
+        }
+
+        $normalizedRef = $this->normalizePoCode($rawPoRef);
+        if ($normalizedRef === '' || (!$hasPoNoCol && !$hasCustPoNoCol)) {
+            return null;
+        }
+
+        $escaped = addcslashes($normalizedRef, '%_\\');
+        $candidates = DB::table('purchase_orders')
+            ->where(function ($query) use ($escaped, $hasPoNoCol, $hasCustPoNoCol) {
+                $added = false;
+                if ($hasPoNoCol) {
+                    $query->where('po_number', 'like', "%{$escaped}%");
+                    $added = true;
+                }
+                if ($hasCustPoNoCol) {
+                    $method = $added ? 'orWhere' : 'where';
+                    $query->{$method}('customer_po_number', 'like', "%{$escaped}%");
+                }
+            })
+            ->get();
+
+        foreach ($candidates as $candidate) {
+            $poNo = $hasPoNoCol ? (string) ($candidate->po_number ?? '') : '';
+            $custPoNo = $hasCustPoNoCol ? (string) ($candidate->customer_po_number ?? '') : '';
+            if (
+                ($poNo !== '' && $this->normalizePoCode($poNo) === $normalizedRef) ||
+                ($custPoNo !== '' && $this->normalizePoCode($custPoNo) === $normalizedRef)
+            ) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private function findActiveInvoiceForPo(?int $purchaseOrderId, string $poRef, ?int $excludeId = null): ?PurchaseInvoice
+    {
+        $normalizedRef = $this->normalizePoCode($poRef);
+        $hasPoId = $purchaseOrderId !== null && $purchaseOrderId > 0;
+        $hasPoIdCol = Schema::hasColumn('purchase_invoices', 'purchase_order_id');
+        $hasPoRefCol = Schema::hasColumn('purchase_invoices', 'po_reference');
+
+        if ((!$hasPoId || !$hasPoIdCol) && $normalizedRef === '') {
+            return null;
+        }
+
+        $likePattern = null;
+        if ($normalizedRef !== '') {
+            $escaped = addcslashes($normalizedRef, '%_\\');
+            $likePattern = "%{$escaped}%";
+        }
+
+        $candidates = PurchaseInvoice::query()
+            ->when($excludeId, fn($q) => $q->where('id', '!=', $excludeId))
+            ->whereNotIn(DB::raw("LOWER(COALESCE(status, ''))"), self::INACTIVE_INVOICE_STATUSES)
+            ->where(function ($query) use ($hasPoId, $hasPoIdCol, $purchaseOrderId, $likePattern, $hasPoRefCol) {
+                $added = false;
+                if ($hasPoId && $hasPoIdCol) {
+                    $query->where('purchase_order_id', $purchaseOrderId);
+                    $added = true;
+                }
+                if ($likePattern !== null) {
+                    $method = $added ? 'orWhere' : 'where';
+                    $query->{$method}('notes', 'like', $likePattern);
+                    if ($hasPoRefCol) {
+                        $query->orWhere('po_reference', 'like', $likePattern);
+                    }
+                }
+            })
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($candidates as $candidate) {
+            if ($hasPoId && $hasPoIdCol && (int) ($candidate->purchase_order_id ?? 0) === $purchaseOrderId) {
+                return $candidate;
+            }
+            if ($normalizedRef !== '') {
+                $candRef = $this->extractPoReference(
+                    $hasPoRefCol ? ($candidate->po_reference ?? null) : null,
+                    $candidate->notes ?? null
+                );
+                if ($candRef !== '' && $this->normalizePoCode($candRef) === $normalizedRef) {
+                    return $candidate;
+                }
+            }
+        }
+
+        return null;
     }
 }

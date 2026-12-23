@@ -35,18 +35,19 @@ import {
     BookOpen,
     Scale,
     FileStack,
-    FileBarChart
+    FileBarChart,
+    Settings
 } from 'lucide-react';
 
 /**
- * Sumber tunggal daftar menu aplikasi.
- * Dipakai oleh Sidebar, kontrol akses admin (UserManagement), dan filter App.
+- Sumber tunggal daftar menu aplikasi.
+- Dipakai oleh Sidebar, kontrol akses admin (UserManagement), dan filter App.
  *
- * - `key`      : id menu yang juga digunakan sebagai `activeTab`.
- * - `label`    : teks yang ditampilkan.
- * - `icon`     : komponen ikon (lucide-react).
- * - `admin`    : true = hanya untuk role Administrator (tidak bisa dicabut).
- * - `subItems` : array berisi sub-menu (dropdown).
+- - `key`      : id menu yang juga digunakan sebagai `activeTab`.
+- - `label`    : teks yang ditampilkan.
+- - `icon`     : komponen ikon (lucide-react).
+- - `admin`    : true = hanya untuk role Administrator (tidak bisa dicabut).
+- - `subItems` : array berisi sub-menu (dropdown).
  */
 
 export const MENU_GROUPS = [
@@ -188,6 +189,7 @@ export const MENU_GROUPS = [
     {
         group: 'Settings',
         items: [
+            { key: 'pengaturan', label: 'Pengaturan', icon: Settings },
             { key: 'users', label: 'System Settings', icon: Users, admin: true },
         ],
     },
@@ -204,9 +206,9 @@ export const MENU_KEYS = MENU_GROUPS.flatMap((g) =>
 export const ALWAYS_ALLOWED = ['dashboard'];
 
 /**
- * Hitung daftar menu efektif untuk seorang user berdasarkan role & akses.
- * @param {object|null} user  Objek user { role, menu_access, is_admin }.
- * @returns {string[]} daftar key menu yang boleh diakses.
+- Hitung daftar menu efektif untuk seorang user berdasarkan role & akses.
+- @param {object|null} user  Objek user { role, menu_access, is_admin }.
+- @returns {string[]} daftar key menu yang boleh diakses.
  */
 export function getAllowedMenus(user) {
     if (!user) return ['dashboard'];

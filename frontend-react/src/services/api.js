@@ -171,6 +171,16 @@ export const updateSupplier = (id, data) => api.put(`/suppliers/${id}`, data);
 export const deleteSupplier = (id) => api.delete(`/suppliers/${id}`);
 
 // -----------------------------------------------
+// Master Settings (Pengaturan Data Transaksi)
+// -----------------------------------------------
+export const getMasterSettings = (params = {}) => api.get('/master-settings', { params });
+export const createMasterSetting = (data) => api.post('/master-settings', data);
+export const updateMasterSetting = (id, data) => api.put(`/master-settings/${id}`, data);
+export const deleteMasterSetting = (id) => api.delete(`/master-settings/${id}`);
+export const toggleMasterSettingStatus = (id) => api.patch(`/master-settings/${id}/toggle-status`);
+export const syncMasterSettings = () => api.post('/master-settings/sync');
+
+// -----------------------------------------------
 // Procurement & Production
 // -----------------------------------------------
 export const getPurchaseRequests = () => api.get('/purchase-requests');

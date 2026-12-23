@@ -7,6 +7,7 @@ use App\Models\Invoice;
 use App\Models\InvoiceItem;
 use App\Models\SalesOrder;
 use App\Models\DeliveryOrder;
+use App\Models\InventoryTransaction;
 use App\Models\Account;
 use App\Models\Customer;
 use App\Services\ReceivablePayableService;
@@ -16,6 +17,10 @@ use Illuminate\Validation\ValidationException;
 
 class InvoiceController extends Controller
 {
+    private const INACTIVE_INVOICE_STATUSES = ['cancelled', 'batal', 'void', 'rejected'];
+    private const BILLABLE_DO_STATUSES = ['ready', 'ready to ship', 'shipped', 'delivered', 'approved', 'bast signed'];
+    private const INACTIVE_DO_STATUSES = ['cancelled', 'batal', 'void', 'rejected', 'waiting production', 'in production'];
+
     public function __construct(private ReceivablePayableService $rp)
     {
     }
@@ -24,6 +29,7 @@ class InvoiceController extends Controller
     {
         $invoices = Invoice::with(['salesOrder', 'deliveryOrder', 'items'])
             ->latest()
+            ->orderByDesc('id')
             ->get();
 
         return response()->json([
@@ -39,8 +45,25 @@ class InvoiceController extends Controller
         DB::beginTransaction();
 
         try {
+            $items = $data['items'] ?? [];
+            if (!is_array($items) || count($items) === 0) {
+                DB::rollBack();
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => 'Minimal harus ada 1 barang/jasa untuk ditagih.',
+                ], 422);
+            }
+
             $invoiceNumber = trim((string) ($data['invoice_number'] ?? ''))
                 ?: ('INV-' . date('Ymd') . '-' . rand(1000, 9999));
+
+            if (Invoice::whereRaw('LOWER(TRIM(invoice_number)) = ?', [strtolower($invoiceNumber)])->exists()) {
+                DB::rollBack();
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => "Nomor Invoice {$invoiceNumber} sudah digunakan. Silakan gunakan nomor lain.",
+                ], 422);
+            }
 
             $invoiceDate = !empty($data['date'])
                 ? date('Y-m-d', strtotime($data['date']))
@@ -51,15 +74,62 @@ class InvoiceController extends Controller
                 : now()->addDays(30)->format('Y-m-d');
 
             $taxPercentage = isset($data['tax_percentage']) ? (float) $data['tax_percentage'] : 0;
-            $doRef = $data['do_reference'] ?? $data['do_number'] ?? null;
 
-            $deliveryOrder = $doRef ? DeliveryOrder::where('do_number', $doRef)->first() : null;
+            $deliveryOrderId = !empty($data['delivery_order_id']) ? (int) $data['delivery_order_id'] : null;
+            $rawDoRef = trim((string) ($data['do_reference'] ?? $data['do_number'] ?? ''));
+            if ($rawDoRef === '-') {
+                $rawDoRef = '';
+            }
+
+            $deliveryOrder = null;
+            if ($deliveryOrderId) {
+                $deliveryOrder = DeliveryOrder::lockForUpdate()->find($deliveryOrderId);
+            }
+            if (!$deliveryOrder && $rawDoRef !== '') {
+                $deliveryOrder = DeliveryOrder::whereRaw('LOWER(TRIM(do_number)) = ?', [strtolower($rawDoRef)])
+                    ->lockForUpdate()
+                    ->first();
+            }
+
+            $resolvedDoRef = trim((string) ($deliveryOrder?->do_number ?? $rawDoRef));
+
+            // Validasi status DO agar DO yang belum siap atau sudah ditagih tidak bisa dibuatkan Invoice lagi
+            if ($deliveryOrder) {
+                $doStatusLower = strtolower(trim((string) ($deliveryOrder->status ?? '')));
+                if ($doStatusLower === 'invoiced') {
+                    DB::rollBack();
+                    return response()->json([
+                        'status'  => 'error',
+                        'message' => "Delivery Order {$deliveryOrder->do_number} sudah berstatus Invoiced.",
+                    ], 422);
+                }
+                if (in_array($doStatusLower, self::INACTIVE_DO_STATUSES, true)) {
+                    DB::rollBack();
+                    return response()->json([
+                        'status'  => 'error',
+                        'message' => "Delivery Order {$deliveryOrder->do_number} berstatus {$deliveryOrder->status} dan belum/tidak dapat dibuatkan Invoice.",
+                    ], 422);
+                }
+            }
+
+            // Cegah duplikasi: 1 DO / BAST hanya boleh memiliki 1 Invoice aktif
+            $existingInvoice = $this->findActiveInvoiceForDo($deliveryOrder, $resolvedDoRef);
+            if ($existingInvoice) {
+                DB::rollBack();
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => "Referensi {$resolvedDoRef} sudah memiliki Invoice aktif ({$existingInvoice->invoice_number}) dengan status {$existingInvoice->status}.",
+                ], 422);
+            }
+
             $salesOrder = $deliveryOrder && $deliveryOrder->sales_order_id
                 ? SalesOrder::find($deliveryOrder->sales_order_id)
                 : null;
             $customer = !empty($data['customer_name'])
                 ? Customer::where('customer_name', $data['customer_name'])->first()
                 : null;
+
+            $doRefToSave = $resolvedDoRef !== '' ? $resolvedDoRef : null;
 
             $headerData = [
                 'invoice_number'   => $invoiceNumber,
@@ -81,10 +151,10 @@ class InvoiceController extends Controller
                 $headerData['invoice_date'] = $invoiceDate;
             }
             if (Schema::hasColumn('invoices', 'do_reference')) {
-                $headerData['do_reference'] = $doRef;
+                $headerData['do_reference'] = $doRefToSave;
             }
             if (Schema::hasColumn('invoices', 'do_number')) {
-                $headerData['do_number'] = $doRef;
+                $headerData['do_number'] = $doRefToSave;
             }
             if ($deliveryOrder && Schema::hasColumn('invoices', 'delivery_order_id')) {
                 $headerData['delivery_order_id'] = $deliveryOrder->id;
@@ -99,7 +169,6 @@ class InvoiceController extends Controller
             $invoice = Invoice::create($headerData);
 
             $subTotal = 0;
-            $items = $data['items'] ?? [];
             $hasPartNoCol = Schema::hasColumn('invoice_items', 'part_number');
             $hasDiscountCol = Schema::hasColumn('invoice_items', 'discount');
             $hasTotalCol = Schema::hasColumn('invoice_items', 'total');
@@ -142,7 +211,7 @@ class InvoiceController extends Controller
                 'grand_total'    => $grandTotal,
             ]);
 
-            if ($deliveryOrder && in_array($deliveryOrder->status, ['Ready', 'Ready to Ship', 'Shipped', 'Delivered', 'Approved'])) {
+            if ($deliveryOrder && in_array(strtolower(trim((string) $deliveryOrder->status)), self::BILLABLE_DO_STATUSES, true)) {
                 $deliveryOrder->update(['status' => 'Invoiced']);
             }
 
@@ -320,21 +389,144 @@ class InvoiceController extends Controller
             'status' => 'required|in:Unpaid,Partial,Paid,Cancelled',
         ]);
 
-        $invoice = Invoice::find($id);
+        DB::beginTransaction();
 
-        if (!$invoice) {
+        try {
+            $invoice = Invoice::lockForUpdate()->find($id);
+
+            if (!$invoice) {
+                DB::rollBack();
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => 'Invoice tidak ditemukan.',
+                ], 404);
+            }
+
+            $oldStatus = strtolower(trim((string) ($invoice->status ?? '')));
+            $newStatus = $validated['status'];
+            $newStatusLower = strtolower($newStatus);
+
+            $deliveryOrder = $this->findLinkedDeliveryOrder($invoice);
+            $doRef = trim((string) ($deliveryOrder?->do_number ?? $invoice->do_reference ?? $invoice->do_number ?? ''));
+
+            // Jika invoice diaktifkan kembali dari Cancelled, pastikan DO belum diambil invoice lain
+            if (
+                in_array($oldStatus, self::INACTIVE_INVOICE_STATUSES, true) &&
+                !in_array($newStatusLower, self::INACTIVE_INVOICE_STATUSES, true) &&
+                ($deliveryOrder || ($doRef !== '' && $doRef !== '-'))
+            ) {
+                $conflict = $this->findActiveInvoiceForDo($deliveryOrder, $doRef, $invoice->id);
+                if ($conflict) {
+                    DB::rollBack();
+                    return response()->json([
+                        'status'  => 'error',
+                        'message' => "Referensi {$doRef} sudah memiliki Invoice aktif lain ({$conflict->invoice_number}).",
+                    ], 422);
+                }
+
+                if ($deliveryOrder && in_array(strtolower(trim((string) $deliveryOrder->status)), self::BILLABLE_DO_STATUSES, true)) {
+                    $deliveryOrder->update(['status' => 'Invoiced']);
+                }
+            }
+
+            $invoice->update(['status' => $newStatus]);
+
+            // Jika invoice dibatalkan, kembalikan status DO agar bisa ditagih ulang
+            if (
+                $newStatusLower === 'cancelled' &&
+                $deliveryOrder &&
+                strtolower(trim((string) $deliveryOrder->status)) === 'invoiced'
+            ) {
+                $otherActive = $this->findActiveInvoiceForDo($deliveryOrder, $doRef, $invoice->id);
+                if (!$otherActive) {
+                    $hasStockDeduction = InventoryTransaction::where('reference_type', 'DO')
+                        ->where('reference_id', $deliveryOrder->id)
+                        ->exists();
+                    $deliveryOrder->update([
+                        'status' => $hasStockDeduction ? 'Approved' : 'Ready',
+                    ]);
+                }
+            }
+
+            DB::commit();
+
+            return response()->json([
+                'status'  => 'success',
+                'message' => 'Status Invoice berhasil diperbarui.',
+                'data'    => $invoice->fresh()->load('items'),
+            ], 200);
+        } catch (\Throwable $e) {
+            DB::rollBack();
             return response()->json([
                 'status'  => 'error',
-                'message' => 'Invoice tidak ditemukan.',
-            ], 404);
+                'message' => 'Gagal memperbarui status Invoice: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    private function findLinkedDeliveryOrder(Invoice $invoice): ?DeliveryOrder
+    {
+        if (Schema::hasColumn('invoices', 'delivery_order_id') && !empty($invoice->delivery_order_id)) {
+            $do = DeliveryOrder::lockForUpdate()->find($invoice->delivery_order_id);
+            if ($do) {
+                return $do;
+            }
         }
 
-        $invoice->update(['status' => $validated['status']]);
+        $doRef = trim((string) ($invoice->do_reference ?? $invoice->do_number ?? ''));
+        if ($doRef !== '' && $doRef !== '-') {
+            return DeliveryOrder::whereRaw('LOWER(TRIM(do_number)) = ?', [strtolower($doRef)])
+                ->lockForUpdate()
+                ->first();
+        }
 
-        return response()->json([
-            'status'  => 'success',
-            'message' => 'Status Invoice berhasil diperbarui.',
-            'data'    => $invoice->load('items'),
-        ], 200);
+        return null;
+    }
+
+    private function findActiveInvoiceForDo(?DeliveryOrder $deliveryOrder, string $doRef, ?int $excludeInvoiceId = null): ?Invoice
+    {
+        $normalizedRef = strtolower(trim($doRef));
+        if ($normalizedRef === '-') {
+            $normalizedRef = '';
+        }
+
+        $hasDeliveryOrderIdCol = Schema::hasColumn('invoices', 'delivery_order_id');
+        $hasDoReferenceCol = Schema::hasColumn('invoices', 'do_reference');
+        $hasDoNumberCol = Schema::hasColumn('invoices', 'do_number');
+
+        $canCheckById = $deliveryOrder !== null && $hasDeliveryOrderIdCol;
+        $canCheckByRef = $normalizedRef !== '' && ($hasDoReferenceCol || $hasDoNumberCol);
+
+        if (!$canCheckById && !$canCheckByRef) {
+            return null;
+        }
+
+        return Invoice::query()
+            ->when($excludeInvoiceId, fn ($q) => $q->where('id', '!=', $excludeInvoiceId))
+            ->where(function ($query) use (
+                $deliveryOrder,
+                $normalizedRef,
+                $canCheckById,
+                $hasDoReferenceCol,
+                $hasDoNumberCol
+            ) {
+                $added = false;
+                if ($canCheckById) {
+                    $query->where('delivery_order_id', $deliveryOrder->id);
+                    $added = true;
+                }
+                if ($normalizedRef !== '' && $hasDoReferenceCol) {
+                    $method = $added ? 'orWhereRaw' : 'whereRaw';
+                    $query->{$method}('LOWER(TRIM(do_reference)) = ?', [$normalizedRef]);
+                    $added = true;
+                }
+                if ($normalizedRef !== '' && $hasDoNumberCol) {
+                    $method = $added ? 'orWhereRaw' : 'whereRaw';
+                    $query->{$method}('LOWER(TRIM(do_number)) = ?', [$normalizedRef]);
+                }
+            })
+            ->whereNotIn(DB::raw("LOWER(COALESCE(status, ''))"), self::INACTIVE_INVOICE_STATUSES)
+            ->lockForUpdate()
+            ->first();
     }
 }

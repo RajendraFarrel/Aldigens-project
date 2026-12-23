@@ -10,7 +10,11 @@ import usePagination from '../hooks/usePagination';
 import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
 
 const PI_STORAGE_KEY = 'aldigens_purchase_invoices';
+const PO_STORAGE_KEY = 'aldigens_purchase_orders_v2';
 const SUPPLIER_STORAGE_KEY = 'aldigens_suppliers';
+
+const INACTIVE_INVOICE_STATUSES = ['cancelled', 'canceled', 'batal', 'void', 'rejected'];
+const INACTIVE_PO_STATUSES = ['cancelled', 'canceled', 'batal', 'void', 'rejected', 'invoiced', 'billed', 'closed'];
 
 const MONTHS_ID = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -44,13 +48,40 @@ const isInvoicePaid = (inv) => {
     return st === 'LUNAS' || st === 'PAID';
 };
 
-const extractPoKey = (inv) => {
-    const raw = String(inv?.po_reference || inv?.notes || '')
+const isInvoiceInactive = (inv) => {
+    const st = String(inv?.status || '').trim().toLowerCase();
+    return INACTIVE_INVOICE_STATUSES.includes(st);
+};
+
+const extractPoRaw = (inv) => {
+    const directRef = String(inv?.po_reference || inv?.purchase_order?.po_number || '').trim();
+    if (directRef && directRef !== '-') return directRef;
+
+    const notes = String(inv?.notes || '').trim();
+    if (!notes || notes === '-') return '';
+
+    const match = notes.match(/Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*([^|,;\n]+)/i);
+    if (match && match[1]) {
+        const extracted = match[1].trim();
+        return extracted === '-' ? '' : extracted;
+    }
+
+    // Fallback jika notes hanya berisi kode PO tanpa teks bebas
+    if (!/\s/.test(notes)) return notes;
+    return '';
+};
+
+// Hilangkan prefix "PO-" / "PO/" / "PO " agar "PO-26110001" dan "26110001" dianggap sama
+const normalizePoCode = (val) => {
+    const clean = String(val ?? '')
         .replace(/^\s*Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*/i, '')
         .trim()
         .toLowerCase();
-    return raw && raw !== '-' ? raw : '';
+    if (!clean || clean === '-') return '';
+    return clean.replace(/^po[-/\s]+/, '');
 };
+
+const extractPoKey = (inv) => normalizePoCode(extractPoRaw(inv));
 
 const buildInvoiceDedupeKey = (inv) => {
     const invNo = String(inv?.supplier_invoice_number || inv?.invoice_number || '').trim().toLowerCase();
@@ -66,7 +97,7 @@ const buildInvoiceDedupeKey = (inv) => {
     return `id:${inv?.id ?? ''}|no:${invNo}`;
 };
 
-const mergeAndSortInvoices = (apiList = [], localList = []) => {
+const mergeAndSortInvoices = (apiList = [], localList = [], trustApi = false) => {
     const map = new Map();
     const localPaidMap = new Map();
 
@@ -86,6 +117,9 @@ const mergeAndSortInvoices = (apiList = [], localList = []) => {
     });
 
     localList.forEach((inv) => {
+        // Saat API berhasil merespons, jangan hidupkan lagi invoice DB yang sudah dihapus di server
+        if (trustApi && isValidDbId(inv?.id)) return;
+
         const key = buildInvoiceDedupeKey(inv);
         const poKey = extractPoKey(inv);
         const dateKey = extractCleanDate(inv);
@@ -120,6 +154,12 @@ const findSupplierByName = (list, name) => {
     return key ? list.find((s) => normName(s.supplier_name) === key) : undefined;
 };
 
+const getPoSupplierLabel = (po) =>
+    po?.supplier?.supplier_name || po?.supplier_name || po?.vendor_name || po?.customer_name || 'Supplier';
+
+const getPoSupplierAddress = (po) =>
+    po?.supplier?.address || po?.supplier_address || po?.customer_address || '';
+
 const NEW_SUPPLIER = '__new__';
 
 const emptyItem = () => ({ part_number: '', description: '', qty: 1, unit_price: 0, discount: 0 });
@@ -129,6 +169,7 @@ const emptyForm = () => ({
     new_supplier_name: '',
     new_supplier_address: '',
     invoice_number: `F-${Math.floor(10000000 + Math.random() * 90000000)}/INV`,
+    purchase_order_id: '',
     po_reference: '',
     date: new Date().toISOString().split('T')[0],
     due_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
@@ -529,7 +570,7 @@ export default function PurchaseInvoice() {
     });
     const [purchaseOrders, setPurchaseOrders] = useState(() => {
         try {
-            const saved = JSON.parse(localStorage.getItem('aldigens_purchase_orders_v2') || localStorage.getItem('aldigens_purchase_orders') || '[]');
+            const saved = JSON.parse(localStorage.getItem(PO_STORAGE_KEY) || localStorage.getItem('aldigens_purchase_orders') || '[]');
             return Array.isArray(saved) ? saved : [];
         } catch {
             return [];
@@ -550,6 +591,47 @@ export default function PurchaseInvoice() {
     const [monthFilter, setMonthFilter] = useState('ALL');
     const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
     const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
+    // Filter PO yang aktif & belum punya Purchase Invoice aktif (aturan 1 PO = 1 Purchase Invoice aktif)
+    const availablePOs = useMemo(() => {
+        const usedPoIds = new Set();
+        const usedPoCodes = new Set();
+
+        invoices.forEach((inv) => {
+            if (isInvoiceInactive(inv)) return;
+
+            const poId = Number(inv?.purchase_order_id || 0);
+            if (poId > 0) usedPoIds.add(poId);
+
+            const poCode = extractPoKey(inv);
+            if (poCode) usedPoCodes.add(poCode);
+
+            const relPoCode = normalizePoCode(inv?.purchase_order?.po_number);
+            if (relPoCode) usedPoCodes.add(relPoCode);
+        });
+
+        const filtered = purchaseOrders.filter((po) => {
+            const poStatus = String(po?.status || '').trim().toLowerCase();
+            if (INACTIVE_PO_STATUSES.includes(poStatus)) return false;
+
+            const poId = Number(po?.id || 0);
+            if (poId > 0 && usedPoIds.has(poId)) return false;
+
+            const poNoCode = normalizePoCode(po?.po_number);
+            const custPoCode = normalizePoCode(po?.customer_po_number);
+            if (poNoCode && usedPoCodes.has(poNoCode)) return false;
+            if (custPoCode && usedPoCodes.has(custPoCode)) return false;
+
+            return true;
+        });
+
+        return filtered.sort((a, b) => {
+            const dateA = new Date(a?.po_date || a?.order_date || a?.date || a?.created_at || 0).getTime();
+            const dateB = new Date(b?.po_date || b?.order_date || b?.date || b?.created_at || 0).getTime();
+            if (dateB !== dateA) return dateB - dateA;
+            return Number(b?.id || 0) - Number(a?.id || 0);
+        });
+    }, [purchaseOrders, invoices]);
 
     const availableMonthOptions = useMemo(() => {
         const set = new Set();
@@ -628,60 +710,77 @@ export default function PurchaseInvoice() {
         if (invoices.length === 0) setLoading(true);
         try {
             const response = await api.get('/purchase-invoices').catch(() => null);
-            const apiData = response?.data?.data || response?.data;
+            const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
             const localData = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
             const safeLocal = Array.isArray(localData) ? localData : [];
 
-            if (Array.isArray(apiData)) {
-                const merged = mergeAndSortInvoices(apiData, safeLocal);
+            if (Array.isArray(raw)) {
+                const merged = mergeAndSortInvoices(raw, safeLocal, true);
                 setInvoices(merged);
                 localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(merged));
             } else {
-                setInvoices(mergeAndSortInvoices([], safeLocal));
+                setInvoices(mergeAndSortInvoices([], safeLocal, false));
             }
         } catch {
             const localData = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            setInvoices(mergeAndSortInvoices([], Array.isArray(localData) ? localData : []));
+            setInvoices(mergeAndSortInvoices([], Array.isArray(localData) ? localData : [], false));
         } finally {
             setLoading(false);
         }
     };
 
     const fetchPurchaseOrders = async () => {
-        let allPOs = [];
+        const dedupePOs = (list) => {
+            const map = new Map();
+            list.forEach((po) => {
+                if (!po || typeof po !== 'object') return;
+                const codeKey = normalizePoCode(po.po_number || po.customer_po_number);
+                const key = codeKey ? `po:${codeKey}` : `id:${po.id}`;
+                if (!map.has(key) || (isValidDbId(po.id) && !isValidDbId(map.get(key)?.id))) {
+                    map.set(key, po);
+                }
+            });
+            return Array.from(map.values());
+        };
+
         try {
             const response = await api.get('/purchase-orders').catch(() => null);
-            const apiData = response?.data?.data || response?.data;
-            if (Array.isArray(apiData)) {
-                allPOs = [...apiData];
-            }
-        } catch { /* abaikan */ }
+            const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
 
-        const possibleKeys = ['aldigens_purchase_orders_v2', 'aldigens_purchase_orders', 'purchase_orders', 'po_list'];
-        possibleKeys.forEach(key => {
+            // Gunakan data API sebagai sumber utama agar PO hantu/terhapus dari localStorage tidak nyangkut di dropdown
+            if (Array.isArray(raw)) {
+                const syncedPOs = dedupePOs(raw);
+                setPurchaseOrders(syncedPOs);
+                localStorage.setItem(PO_STORAGE_KEY, JSON.stringify(syncedPOs));
+                return;
+            }
+        } catch { /* abaikan, lanjut fallback lokal */ }
+
+        const possibleKeys = [PO_STORAGE_KEY, 'aldigens_purchase_orders', 'purchase_orders', 'po_list'];
+        let localPOs = [];
+        possibleKeys.forEach((key) => {
             const stored = localStorage.getItem(key);
             if (stored) {
                 try {
                     const parsed = JSON.parse(stored);
                     if (Array.isArray(parsed)) {
-                        allPOs = [...allPOs, ...parsed];
+                        localPOs = [...localPOs, ...parsed];
                     }
                 } catch { /* abaikan */ }
             }
         });
 
-        const uniquePOs = Array.from(new Map(allPOs.map(po => [po.po_number || po.customer_po_number || po.id, po])).values());
-        setPurchaseOrders(uniquePOs);
+        setPurchaseOrders(dedupePOs(localPOs));
     };
 
     const fetchSuppliers = async () => {
         try {
             const response = await api.get('/suppliers').catch(() => null);
-            const apiData = response?.data?.data || response?.data;
-            if (Array.isArray(apiData) && apiData.length > 0) {
-                setSuppliers(apiData);
-                localStorage.setItem(SUPPLIER_STORAGE_KEY, JSON.stringify(apiData));
-                return apiData;
+            const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
+            if (Array.isArray(raw) && raw.length > 0) {
+                setSuppliers(raw);
+                localStorage.setItem(SUPPLIER_STORAGE_KEY, JSON.stringify(raw));
+                return raw;
             }
         } catch { /* abaikan */ }
 
@@ -732,14 +831,16 @@ export default function PurchaseInvoice() {
 
     const handleSelectPO = (poIdentifier) => {
         if (!poIdentifier) {
-            setFormData({ ...formData, po_reference: '' });
+            setFormData((prev) => ({ ...prev, po_reference: '', purchase_order_id: '' }));
             return;
         }
 
-        const selectedPO = purchaseOrders.find(po =>
+        const targetCode = normalizePoCode(poIdentifier);
+        const selectedPO = availablePOs.find((po) =>
             String(po.po_number) === String(poIdentifier) ||
             String(po.customer_po_number) === String(poIdentifier) ||
-            String(po.id) === String(poIdentifier)
+            String(po.id) === String(poIdentifier) ||
+            (targetCode && (normalizePoCode(po.po_number) === targetCode || normalizePoCode(po.customer_po_number) === targetCode))
         );
 
         if (selectedPO) {
@@ -753,18 +854,27 @@ export default function PurchaseInvoice() {
                 discount: Number(i.discount || 0)
             })) : [emptyItem()];
 
-            const supName = selectedPO.customer_name || selectedPO.supplier_name || selectedPO.vendor_name || '';
-            const supAddress = selectedPO.customer_address || selectedPO.supplier_address || '';
-            const matchedSupplier = findSupplierByName(suppliers, supName);
+            const supName = getPoSupplierLabel(selectedPO);
+            const resolvedSupName = supName === 'Supplier' ? '' : supName;
+            const supAddress = getPoSupplierAddress(selectedPO);
 
-            setFormData({
-                ...formData,
+            let matchedSupplier = null;
+            if (selectedPO.supplier_id) {
+                matchedSupplier = suppliers.find((s) => String(s.id) === String(selectedPO.supplier_id));
+            }
+            if (!matchedSupplier) {
+                matchedSupplier = findSupplierByName(suppliers, resolvedSupName);
+            }
+
+            setFormData((prev) => ({
+                ...prev,
+                purchase_order_id: isValidDbId(selectedPO.id) ? String(selectedPO.id) : '',
                 po_reference: selectedPO.po_number || selectedPO.customer_po_number || poIdentifier,
                 supplier_id: matchedSupplier ? String(matchedSupplier.id) : '',
-                new_supplier_name: matchedSupplier ? '' : supName,
+                new_supplier_name: matchedSupplier ? '' : resolvedSupName,
                 new_supplier_address: matchedSupplier ? '' : supAddress,
                 items: formattedItems
-            });
+            }));
         }
     };
 
@@ -802,6 +912,25 @@ export default function PurchaseInvoice() {
                 return;
             }
 
+            const matchedPO =
+                (formData.purchase_order_id && purchaseOrders.find((po) => String(po.id) === String(formData.purchase_order_id))) ||
+                (formData.po_reference && purchaseOrders.find((po) => {
+                    const target = normalizePoCode(formData.po_reference);
+                    return (
+                        target &&
+                        (normalizePoCode(po.po_number) === target || normalizePoCode(po.customer_po_number) === target)
+                    );
+                })) ||
+                null;
+
+            const resolvedPoId =
+                (formData.purchase_order_id && isValidDbId(formData.purchase_order_id) ? Number(formData.purchase_order_id) : null) ||
+                (matchedPO && isValidDbId(matchedPO.id) ? Number(matchedPO.id) : null);
+
+            const resolvedPoRef = String(
+                formData.po_reference || matchedPO?.po_number || matchedPO?.customer_po_number || ''
+            ).trim();
+
             const matchedSupplierObj = suppliers.find((s) => Number(s.id) === supplierId);
             const subTotal = formData.items.reduce((sum, item) => {
                 const qty = Number(item.qty || 0);
@@ -815,11 +944,13 @@ export default function PurchaseInvoice() {
             const payload = {
                 supplier_id: supplierId,
                 supplier_invoice_number: formData.invoice_number,
+                purchase_order_id: resolvedPoId,
+                po_reference: resolvedPoRef || null,
                 invoice_date: formData.date,
                 due_date: formData.due_date,
                 tax_percentage: 11,
                 debit_account_id: 1,
-                notes: `Reff PO. No. : ${formData.po_reference || '-'}`,
+                notes: `Reff PO. No. : ${resolvedPoRef || '-'}`,
                 items: formData.items.map(item => ({
                     part_number: item.part_number || null,
                     description: item.description,
@@ -853,6 +984,7 @@ export default function PurchaseInvoice() {
                     recordToSave = {
                         ...fallbackRecord,
                         ...createdApi,
+                        purchase_order_id: createdApi.purchase_order_id ?? fallbackRecord.purchase_order_id,
                         supplier: createdApi.supplier || fallbackRecord.supplier,
                         supplier_name: createdApi.supplier?.supplier_name || createdApi.supplier_name || fallbackRecord.supplier_name,
                         grand_total: createdApi.grand_total ?? fallbackRecord.grand_total,
@@ -870,7 +1002,8 @@ export default function PurchaseInvoice() {
             const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
             const updatedList = mergeAndSortInvoices(
                 [recordToSave],
-                Array.isArray(existingLocal) ? existingLocal : []
+                Array.isArray(existingLocal) ? existingLocal : [],
+                false
             );
 
             localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedList));
@@ -887,8 +1020,13 @@ export default function PurchaseInvoice() {
             }
 
             await fetchInvoices();
+            await fetchPurchaseOrders();
         } catch (error) {
             console.error(error);
+            if (error?.response?.status === 422) {
+                fetchInvoices();
+                fetchPurchaseOrders();
+            }
             const validationErrors = error?.response?.data?.errors;
             const detailMsg = validationErrors
                 ? Object.values(validationErrors).flat().join(', ')
@@ -946,6 +1084,7 @@ export default function PurchaseInvoice() {
             const updated = invoices.filter((item) => item.id !== inv.id);
             setInvoices(updated);
             localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updated));
+            fetchPurchaseOrders();
             swalSuccess('Terhapus', 'Purchase Invoice berhasil dihapus.');
         } catch (error) {
             swalError('Gagal Menghapus', error?.response?.data?.message || 'Invoice tidak dapat dihapus.');
@@ -1021,7 +1160,13 @@ export default function PurchaseInvoice() {
 
                     <button
                         type="button"
-                        onClick={() => setIsModalOpen(true)}
+                        onClick={() => {
+                            resetForm();
+                            fetchInvoices();
+                            fetchPurchaseOrders();
+                            fetchSuppliers();
+                            setIsModalOpen(true);
+                        }}
                         className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
                     >
                         <PlusCircle className="h-4 w-4"/>
@@ -1340,12 +1485,21 @@ export default function PurchaseInvoice() {
                                     onChange={(e) => handleSelectPO(e.target.value)}
                                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm"
                                 >
-                                    <option value="">-- Pilih PO untuk Tarik Otomatis --</option>
-                                    {purchaseOrders.map((po, idx) => (
-                                        <option key={idx} value={po.po_number || po.customer_po_number || po.id}>
-                                            {po.po_number || po.customer_po_number || `PO ID: ${po.id}`} — {po.customer_name || po.supplier_name || 'Supplier'}
-                                        </option>
-                                    ))}
+                                    <option value="">
+                                        {availablePOs.length === 0
+                                            ? '-- Semua PO sudah dibuatkan Invoice --'
+                                            : '-- Pilih PO untuk Tarik Otomatis --'}
+                                    </option>
+                                    {availablePOs.map((po) => {
+                                        const poNo = po.po_number || po.customer_po_number || `PO ID: ${po.id}`;
+                                        const supLabel = getPoSupplierLabel(po);
+                                        const statusLabel = po.status ? ` (${po.status})` : '';
+                                        return (
+                                            <option key={po.id || poNo} value={po.po_number || po.customer_po_number || po.id}>
+                                                {poNo} — {supLabel}{statusLabel}
+                                            </option>
+                                        );
+                                    })}
                                 </select>
                             </div>
 

@@ -1,22 +1,133 @@
-﻿import React, { useState, useEffect, useCallback, useMemo } from 'react';
+﻿import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   FileText, Plus, ArrowLeft, Save, Trash2, Printer, CheckCircle2,
-  RefreshCw, Calendar, DollarSign, List, History, ChevronRight, BookOpen
+  RefreshCw, Calendar, DollarSign, List, History, ChevronRight, BookOpen, Landmark
 } from 'lucide-react';
-import api from '../services/api';
+import api, { getMasterSettings } from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
 import { swalError, swalConfirm, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 
 const INVOICE_STORAGE_KEY = 'aldigens_invoices';
+const INVOICE_BANK_CACHE_KEY = 'aldigens_invoice_bank_cache';
+const MASTER_SETTINGS_CACHE_KEY = 'aldigens_master_settings';
 const DO_STORAGE_KEY = 'aldigens_delivery_orders';
 const SO_STORAGE_KEY = 'aldigens_sales_orders';
+
+const INACTIVE_INVOICE_STATUSES = ['cancelled', 'batal', 'void', 'rejected'];
+const BILLABLE_DO_STATUSES = [
+  'ready', 'ready to ship', 'shipped', 'delivered', 'approved', 'bast signed'
+];
+
+const normKey = (val) => String(val ?? '').trim().toLowerCase();
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
 ];
+
+const readCache = (keys) => {
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // abaikan
+    }
+  }
+  return [];
+};
+
+const cleanSettingText = (val) => {
+  if (val === null || val === undefined) return '';
+  const text = String(val).trim();
+  return text === '-' ? '' : text;
+};
+
+const parseMetaObject = (raw) => {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+};
+
+const pickFirstText = (sources, keys) => {
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const k of keys) {
+      const val = cleanSettingText(src[k]);
+      if (val) return val;
+    }
+  }
+  return '';
+};
+
+const looksLikeAccountNumber = (val) => {
+  const s = cleanSettingText(val);
+  if (!s) return false;
+  return /\d/.test(s) && /^[\d.\-\s/]+$/.test(s);
+};
+
+const parseNumericValue = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (v === null || v === undefined) return 0;
+  let s = String(v).trim();
+  if (!s) return 0;
+  s = s.replace(/^rp\.?\s*/i, '').trim();
+  if (/^-?\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(s)) {
+    const n = Number(s.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) {
+    const n = Number(s.replace(/,/g, ''));
+    return Number.isFinite(n) ? n : 0;
+  }
+  const n = Number(s.replace(/[^\d.-]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+};
+
+const getItemsArray = (obj) => {
+  if (!obj || typeof obj !== 'object') return [];
+  const candidates = [
+    obj.items,
+    obj.details,
+    obj.sales_order_items,
+    obj.salesOrderItems,
+    obj.delivery_order_items,
+    obj.deliveryOrderItems,
+    obj.lines,
+  ];
+  return (
+    candidates.find((arr) => Array.isArray(arr) && arr.length > 0) ||
+    candidates.find((arr) => Array.isArray(arr)) ||
+    []
+  );
+};
+
+const pickPositivePrice = (obj) => {
+  if (!obj || typeof obj !== 'object') return 0;
+  const keys = ['unit_price', 'price', 'harga', 'harga_satuan', 'selling_price', 'rate', 'amount_per_unit'];
+  for (const k of keys) {
+    const n = parseNumericValue(obj[k]);
+    if (n > 0) return n;
+  }
+  return 0;
+};
 
 const isValidDbId = (id) => {
   const num = Number(id);
@@ -47,8 +158,236 @@ const PRINT_COMPANY = {
 const PRINT_DOC_TITLE = 'INVOICE';
 const PRINT_PARTY_LABEL = 'Pelanggan';
 const PRINT_SHOW_PAYMENT_INFO = true;
-const PRINT_PAYMENT_INFO = { accountName: 'PT. ALDIGENS PUTERA PERSADA', bankName: 'BANK PERMATA', accountNo: '070.224.339-4' };
+const PRINT_PAYMENT_INFO = {
+  accountName: 'PT. ALDIGENS PUTERA PERSADA',
+  bankName: 'BANK PERMATA',
+  accountNo: '070.224.339-4',
+};
 const PRINT_SIGNER = { name: 'KHAFID YUSUF', title: 'Direktur' };
+
+// Fallback jika data bank_accounts di Master Settings belum dimuat / kosong
+const DEFAULT_BANK_ACCOUNT_OPTIONS = [
+  {
+    key: 'BANK PERMATA',
+    code: 'PERMATA',
+    label: 'BANK PERMATA',
+    bankName: 'BANK PERMATA',
+    accountNo: '070.224.339-4',
+    accountName: 'PT. ALDIGENS PUTERA PERSADA',
+  },
+  {
+    key: 'MAYBANK',
+    code: 'MAYBANK',
+    label: 'MAYBANK',
+    bankName: 'MAYBANK',
+    accountNo: '',
+    accountName: 'PT. ALDIGENS PUTERA PERSADA',
+  },
+  {
+    key: 'BCA',
+    code: 'BCA',
+    label: 'BCA',
+    bankName: 'BCA',
+    accountNo: '',
+    accountName: 'PT. ALDIGENS PUTERA PERSADA',
+  },
+  {
+    key: 'MANDIRI',
+    code: 'MANDIRI',
+    label: 'MANDIRI',
+    bankName: 'MANDIRI',
+    accountNo: '',
+    accountName: 'PT. ALDIGENS PUTERA PERSADA',
+  },
+  {
+    key: 'BNI',
+    code: 'BNI',
+    label: 'BNI',
+    bankName: 'BNI',
+    accountNo: '',
+    accountName: 'PT. ALDIGENS PUTERA PERSADA',
+  },
+  {
+    key: 'BRI',
+    code: 'BRI',
+    label: 'BRI',
+    bankName: 'BRI',
+    accountNo: '',
+    accountName: 'PT. ALDIGENS PUTERA PERSADA',
+  },
+];
+
+const buildBankAccountOptions = (rows, fallbackOptions = []) => {
+  const categoryList = [
+    'bank_accounts', 'bank_account', 'banks', 'bank', 'rekening_bank', 'rekening', 'bank_rekening'
+  ];
+
+  const activeRows = (Array.isArray(rows) ? rows : []).filter((item) => {
+    const cat = normKey(item?.category);
+    if (!categoryList.includes(cat)) return false;
+    if (item?.is_active === undefined || item?.is_active === null) return true;
+    return item.is_active === true || item.is_active === 1 || item.is_active === '1';
+  });
+
+  const seenKeys = new Set();
+  const seenBankNo = new Set();
+  const options = [];
+
+  activeRows.forEach((item, idx) => {
+    const meta = {
+      ...parseMetaObject(item?.config),
+      ...parseMetaObject(item?.detail),
+      ...parseMetaObject(item?.details),
+      ...parseMetaObject(item?.extra),
+      ...parseMetaObject(item?.extra_data),
+      ...parseMetaObject(item?.metadata),
+      ...parseMetaObject(item?.meta),
+    };
+    const sources = [item, meta];
+
+    const code = pickFirstText(sources, ['code', 'bank_code', 'kode_bank', 'kode']);
+    const bankName =
+      pickFirstText(sources, ['name', 'bank_name', 'nama_bank', 'label']) ||
+      code ||
+      cleanSettingText(item?.value);
+
+    if (!bankName) return;
+
+    let accountNo = pickFirstText(sources, [
+      'account_no', 'account_number', 'accountNo', 'bank_account_no', 'bank_account_number',
+      'no_rekening', 'nomor_rekening', 'rekening', 'no_rek', 'rek_no', 'number'
+    ]);
+
+    if (!accountNo) {
+      const candidateValue = pickFirstText(sources, ['value', 'secondary_value', 'sub_value']);
+      if (
+        candidateValue &&
+        normKey(candidateValue) !== normKey(bankName) &&
+        normKey(candidateValue) !== normKey(code) &&
+        /\d/.test(candidateValue)
+      ) {
+        accountNo = candidateValue;
+      }
+    }
+
+    if (!accountNo) {
+      const candidateDesc = pickFirstText(sources, ['description', 'notes', 'note']);
+      if (looksLikeAccountNumber(candidateDesc)) {
+        accountNo = candidateDesc;
+      }
+    }
+
+    let accountName = pickFirstText(sources, [
+      'account_name', 'accountName', 'bank_account_name', 'atas_nama',
+      'owner_name', 'owner', 'holder_name', 'holder', 'nama_rekening', 'account_holder'
+    ]);
+
+    if (!accountName) {
+      const candidateDesc = pickFirstText(sources, ['description', 'notes', 'note']);
+      if (candidateDesc && candidateDesc !== accountNo && !looksLikeAccountNumber(candidateDesc)) {
+        accountName = candidateDesc;
+      }
+    }
+
+    const dedupeKey = `${normKey(bankName)}|${normKey(accountNo)}`;
+    if (seenBankNo.has(dedupeKey)) return;
+    seenBankNo.add(dedupeKey);
+
+    let key = bankName;
+    if (seenKeys.has(normKey(key))) {
+      key = accountNo ? `${bankName} - ${accountNo}` : `${bankName} #${idx + 1}`;
+    }
+    seenKeys.add(normKey(key));
+
+    options.push({
+      key,
+      code,
+      label: bankName,
+      bankName,
+      accountNo,
+      accountName: accountName || PRINT_PAYMENT_INFO.accountName,
+    });
+  });
+
+  if (options.length === 0) {
+    return fallbackOptions;
+  }
+
+  return options;
+};
+
+const formatBankPayloadString = ({ bankName = '', accountNo = '', accountName = '' } = {}) => {
+  const bName = String(bankName || '').trim();
+  const bNo = String(accountNo || '').trim();
+  const bOwner = String(accountName || '').trim();
+  if (!bName && !bNo) return '';
+  let text = bName;
+  if (bNo) text = text ? `${text} - ${bNo}` : bNo;
+  if (bOwner) text = `${text} a.n. ${bOwner}`;
+  return text;
+};
+
+const resolveBankInfo = (inv = {}) => {
+  const objBank = inv.bank_account && typeof inv.bank_account === 'object' ? inv.bank_account : null;
+  let bankName = String(inv.bank_name ?? objBank?.bank_name ?? objBank?.bankName ?? '').trim();
+  let accountNo = String(
+    inv.bank_account_no ?? inv.bank_account_number ?? objBank?.account_no ?? objBank?.accountNo ?? objBank?.number ?? ''
+  ).trim();
+  let accountName = String(
+    inv.bank_account_name ?? objBank?.account_name ?? objBank?.accountName ?? ''
+  ).trim();
+
+  if (!bankName && !accountNo && typeof inv.bank_account === 'string') {
+    const rawStr = inv.bank_account.trim();
+    if (rawStr) {
+      const [beforeAn, afterAn] = rawStr.split(/\s+a\.n\.\s*/i);
+      const dashIdx = beforeAn.indexOf(' - ');
+      if (dashIdx > -1) {
+        bankName = beforeAn.slice(0, dashIdx).trim();
+        accountNo = beforeAn.slice(dashIdx + 3).trim();
+      } else {
+        bankName = beforeAn.trim();
+      }
+      if (afterAn && !accountName) accountName = afterAn.trim();
+    }
+  }
+
+  const hasExplicitBank = Boolean(bankName || accountNo || accountName);
+  if (!hasExplicitBank) {
+    return { ...PRINT_PAYMENT_INFO };
+  }
+
+  return {
+    bankName: bankName || '-',
+    accountNo,
+    accountName: accountName || PRINT_PAYMENT_INFO.accountName,
+  };
+};
+
+const loadBankCache = () => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(INVOICE_BANK_CACHE_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveBankCacheEntry = (invoiceNumber, bankInfo) => {
+  const key = normKey(invoiceNumber);
+  if (!key || !bankInfo) return;
+  try {
+    const cache = loadBankCache();
+    cache[key] = {
+      bankName: String(bankInfo.bankName || '').trim(),
+      accountNo: String(bankInfo.accountNo || '').trim(),
+      accountName: String(bankInfo.accountName || PRINT_PAYMENT_INFO.accountName).trim(),
+    };
+    localStorage.setItem(INVOICE_BANK_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Abaikan error penyimpanan lokal
+  }
+};
 
 const P_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 const P_ONES = [
@@ -160,6 +499,7 @@ const normalizeInvoiceForPrint = (inv = {}) => {
     refPo: inv.do_reference || inv.do_number || '-',
     partyName: inv.customer_name || '-',
     partyAddress: inv.customer_address || '',
+    payment: resolveBankInfo(inv),
     items,
     subTotal: Number(subTotal),
     tax: Number(tax),
@@ -240,9 +580,9 @@ function buildInvoiceHtml(rawInvoice, { autoPrint = false, logoUrl = '' } = {}) 
     ? `<div class="pay script">
         Mohon Pembayaran dilakukan ke Account kami sbb :
         <table class="script">
-          <tr><td>Nama Account</td><td>: ${pEsc(PRINT_PAYMENT_INFO.accountName)}</td></tr>
-          <tr><td>Nama Bank</td><td>: ${pEsc(PRINT_PAYMENT_INFO.bankName)}</td></tr>
-          <tr><td>Account No</td><td>: ${pEsc(PRINT_PAYMENT_INFO.accountNo || '......................')}</td></tr>
+          <tr><td>Nama Account</td><td>: ${pEsc(d.payment.accountName)}</td></tr>
+          <tr><td>Nama Bank</td><td>: ${pEsc(d.payment.bankName)}</td></tr>
+          <tr><td>Account No</td><td>: ${pEsc(d.payment.accountNo || '......................')}</td></tr>
         </table>
       </div>`
     : '';
@@ -321,34 +661,18 @@ export default function Invoice() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
 
-  const [invoices, setInvoices] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(INVOICE_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
-  const [deliveryOrders, setDeliveryOrders] = useState(() => {
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem(DO_STORAGE_KEY) || localStorage.getItem('delivery_orders') || '[]'
-      );
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
-  const [salesOrders, setSalesOrders] = useState(() => {
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem(SO_STORAGE_KEY) || localStorage.getItem('sales_orders') || '[]'
-      );
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  // Guard agar StrictMode dev, klik refresh beruntun, & ganti dropdown DO tidak memicu HTTP 429 / race condition
+  const didInitialFetchRef = useRef(false);
+  const isFetchingInvoicesRef = useRef(false);
+  const isFetchingRefDataRef = useRef(false);
+  const isFetchingSettingsRef = useRef(false);
+  const doSelectSeqRef = useRef(0);
+
+  // Data transaksi wajib bersumber dari API server agar sinkron di semua perangkat LAN
+  const [invoices, setInvoices] = useState([]);
+  const [deliveryOrders, setDeliveryOrders] = useState([]);
+  const [salesOrders, setSalesOrders] = useState([]);
+  const [masterSettings, setMasterSettings] = useState(() => readCache([MASTER_SETTINGS_CACHE_KEY]));
   const [loading, setLoading] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
@@ -356,12 +680,56 @@ export default function Invoice() {
   const [postingId, setPostingId] = useState(null);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [bankPreset, setBankPreset] = useState(PRINT_PAYMENT_INFO.bankName);
+  const [bankManuallyEdited, setBankManuallyEdited] = useState(false);
 
   // Tab & Filter Bulan
   const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
   const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
+  const bankAccountOptions = useMemo(
+    () => buildBankAccountOptions(masterSettings, DEFAULT_BANK_ACCOUNT_OPTIONS),
+    [masterSettings]
+  );
+
+  // Filter DO yang layak ditagih & belum punya Invoice aktif (aturan 1 DO = 1 Invoice aktif)
+  const availableDOs = useMemo(() => {
+    const usedDoNumbers = new Set();
+    const usedDoIds = new Set();
+
+    invoices.forEach((inv) => {
+      const invStatus = normKey(inv.status);
+      if (INACTIVE_INVOICE_STATUSES.includes(invStatus)) return;
+
+      const doNum = normKey(inv.do_reference || inv.do_number);
+      if (doNum && doNum !== '-') usedDoNumbers.add(doNum);
+
+      const doId = Number(inv.delivery_order_id || 0);
+      if (doId > 0) usedDoIds.add(doId);
+    });
+
+    const filtered = deliveryOrders.filter((doItem) => {
+      const doStatus = normKey(doItem.status);
+      if (!BILLABLE_DO_STATUSES.includes(doStatus)) return false;
+
+      const doNum = normKey(doItem.do_number);
+      const doId = Number(doItem.id || 0);
+
+      if (doId > 0 && usedDoIds.has(doId)) return false;
+      if (doNum && usedDoNumbers.has(doNum)) return false;
+
+      return true;
+    });
+
+    return filtered.sort((a, b) => {
+      const dateA = new Date(a.do_date || a.date || a.created_at || 0).getTime();
+      const dateB = new Date(b.do_date || b.date || b.created_at || 0).getTime();
+      if (dateB !== dateA) return dateB - dateA;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+  }, [deliveryOrders, invoices]);
 
   const availableMonthOptions = useMemo(() => {
     const set = new Set();
@@ -434,6 +802,9 @@ export default function Invoice() {
     do_reference: '',
     customer_name: '',
     customer_address: '',
+    bank_name: PRINT_PAYMENT_INFO.bankName,
+    bank_account_no: PRINT_PAYMENT_INFO.accountNo,
+    bank_account_name: PRINT_PAYMENT_INFO.accountName,
     tax_percentage: 0,
     notes: 'Pembayaran ditransfer ke rekening PT. Aldigens Putera Persada',
     items: [],
@@ -444,90 +815,189 @@ export default function Invoice() {
   const formTaxAmount = Math.round(formSubTotal * (taxPct / 100));
   const formGrandTotal = formSubTotal + formTaxAmount;
 
-  const fetchInvoices = useCallback(async (isInitial = false) => {
-    if (!isInitial) setLoading(true);
+  const fetchMasterSettings = useCallback(async () => {
+    if (isFetchingSettingsRef.current) return;
+    isFetchingSettingsRef.current = true;
     try {
-      const res = await api.get('/invoices', { timeout: 8000 });
-      const raw = res.data?.data || res.data || [];
-      const apiInvoices = Array.isArray(raw) ? raw : [];
-      const localInvoices = JSON.parse(localStorage.getItem(INVOICE_STORAGE_KEY) || '[]');
-      const localMap = new Map(
-        (Array.isArray(localInvoices) ? localInvoices : []).map((inv) => [inv.invoice_number, inv])
-      );
+      const res = await getMasterSettings({ active_only: true });
+      const rows = res.data?.data?.data ?? res.data?.data ?? res.data ?? [];
+      if (Array.isArray(rows)) {
+        setMasterSettings(rows);
+        try {
+          localStorage.setItem(MASTER_SETTINGS_CACHE_KEY, JSON.stringify(rows));
+        } catch {
+          // abaikan kuota penuh
+        }
+      }
+    } catch {
+      // gunakan cache atau nilai default jika gagal memuat pengaturan
+    } finally {
+      isFetchingSettingsRef.current = false;
+    }
+  }, []);
 
-      const mergedList = apiInvoices.map((apiInv) => {
-        const localMatch = localMap.get(apiInv.invoice_number);
-        const mergedItems = (apiInv.items || []).map((it, idx) => ({
-          ...(localMatch?.items?.[idx] || {}),
-          ...it,
-          part_number: it.part_number || localMatch?.items?.[idx]?.part_number || '',
-          discount: it.discount ?? localMatch?.items?.[idx]?.discount ?? 0,
-        }));
+  const fetchInvoices = useCallback(async (silent = false) => {
+    if (isFetchingInvoicesRef.current) return;
+    isFetchingInvoicesRef.current = true;
+    if (!silent) setLoading(true);
+    setError('');
+    try {
+      const res = await api.get('/invoices', { timeout: 15000 });
+      const raw = res.data?.data?.data ?? res.data?.data ?? res.data;
+      if (!Array.isArray(raw)) {
+        throw new Error('Format respons /invoices tidak berupa array.');
+      }
+
+      const bankCache = loadBankCache();
+      const merged = raw.map((inv) => {
+        const hasServerBank = Boolean(
+          inv.bank_name || inv.bank_account_no || inv.bank_account_number || inv.bank_account
+        );
+        if (hasServerBank) return inv;
+        const cached = bankCache[normKey(inv.invoice_number)];
+        if (!cached) return inv;
         return {
-          ...(localMatch || {}),
-          ...apiInv,
-          items: mergedItems.length ? mergedItems : localMatch?.items || [],
+          ...inv,
+          bank_name: cached.bankName,
+          bank_account_no: cached.accountNo,
+          bank_account_name: cached.accountName,
+          bank_account: formatBankPayloadString(cached),
         };
       });
 
-      setInvoices(mergedList);
-      localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(mergedList));
+      setInvoices(merged);
+      localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(merged));
 
       setSelectedInvoice((prev) => {
         if (!prev) return null;
-        return mergedList.find((x) => x.id === prev.id || x.invoice_number === prev.invoice_number) || prev;
+        return merged.find((x) => x.id === prev.id || x.invoice_number === prev.invoice_number) || null;
       });
-    } catch {
-      const localInvoices = JSON.parse(localStorage.getItem(INVOICE_STORAGE_KEY) || '[]');
-      setInvoices(Array.isArray(localInvoices) ? localInvoices : []);
+    } catch (err) {
+      const status = err.response?.status;
+      const msg = err.response?.data?.message || err.message;
+      const isRateLimit = status === 429;
+      const fullMsg = isRateLimit
+        ? 'Server sedang membatasi permintaan [HTTP 429]. Tunggu sekitar 1 menit lalu tekan tombol Refresh.'
+        : `Gagal memuat Invoice${status ? ` [HTTP ${status}]` : ''}: ${msg}`;
+      console.error(fullMsg, err.response?.data || err);
+      setError(fullMsg);
+      if (!silent && !isRateLimit) {
+        swalError('Gagal Memuat Invoice', `${status ? `[HTTP ${status}] ` : ''}${msg}`);
+      }
+      if (!isRateLimit) {
+        setInvoices([]);
+      }
     } finally {
       setLoading(false);
+      isFetchingInvoicesRef.current = false;
     }
   }, []);
 
   const fetchDOsAndSOs = useCallback(async () => {
+    if (isFetchingRefDataRef.current) return;
+    isFetchingRefDataRef.current = true;
     try {
-      let apiDOs = [];
-      let apiSOs = [];
-
       const [doRes, soRes] = await Promise.allSettled([
-        api.get('/delivery-orders', { timeout: 8000 }),
-        api.get('/sales-orders', { timeout: 8000 }),
+        api.get('/delivery-orders', { timeout: 15000 }),
+        api.get('/sales-orders', { timeout: 15000 }),
       ]);
 
       if (doRes.status === 'fulfilled') {
-        apiDOs = doRes.value.data?.data || doRes.value.data || [];
+        const rawDO = doRes.value.data?.data?.data ?? doRes.value.data?.data ?? doRes.value.data;
+        if (Array.isArray(rawDO)) {
+          const syncedDOs = rawDO.map((apiDo) => ({
+            ...apiDo,
+            customer_address: apiDo.customer_address || apiDo.sales_order?.customer_address || '',
+            warehouse: apiDo.warehouse || 'GUDANG ELECTRICAL',
+            tax_percentage: apiDo.tax_percentage ?? 0,
+            items: getItemsArray(apiDo),
+          }));
+          setDeliveryOrders(syncedDOs);
+          localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(syncedDOs));
+        } else {
+          console.error('Format respons /delivery-orders tidak berupa array.');
+          setDeliveryOrders([]);
+        }
+      } else {
+        const status = doRes.reason?.response?.status;
+        const msg = doRes.reason?.response?.data?.message || doRes.reason?.message;
+        const isRateLimit = status === 429;
+        console.error(`Gagal memuat Delivery Order${status ? ` [HTTP ${status}]` : ''}:`, msg);
+        if (!isRateLimit) {
+          setDeliveryOrders([]);
+        }
+        setError((prev) =>
+          prev ||
+          (isRateLimit
+            ? 'Server sedang membatasi permintaan [HTTP 429]. Tunggu sekitar 1 menit lalu tekan tombol Refresh.'
+            : `Gagal memuat Delivery Order${status ? ` [HTTP ${status}]` : ''}: ${msg}`)
+        );
       }
+
       if (soRes.status === 'fulfilled') {
-        apiSOs = soRes.value.data?.data || soRes.value.data || [];
+        const rawSO = soRes.value.data?.data?.data ?? soRes.value.data?.data ?? soRes.value.data;
+        if (Array.isArray(rawSO)) {
+          setSalesOrders(rawSO);
+          localStorage.setItem(SO_STORAGE_KEY, JSON.stringify(rawSO));
+        } else {
+          console.error('Format respons /sales-orders tidak berupa array.');
+          setSalesOrders([]);
+        }
+      } else {
+        const status = soRes.reason?.response?.status;
+        const msg = soRes.reason?.response?.data?.message || soRes.reason?.message;
+        const isRateLimit = status === 429;
+        console.error(`Gagal memuat Sales Order${status ? ` [HTTP ${status}]` : ''}:`, msg);
+        if (!isRateLimit) {
+          setSalesOrders([]);
+        }
       }
-
-      const localDOs = JSON.parse(localStorage.getItem(DO_STORAGE_KEY) || localStorage.getItem('delivery_orders') || '[]');
-      const localSOs = JSON.parse(localStorage.getItem(SO_STORAGE_KEY) || localStorage.getItem('sales_orders') || '[]');
-
-      const mergedDOs = [...(Array.isArray(localDOs) ? localDOs : []), ...(Array.isArray(apiDOs) ? apiDOs : [])];
-      const uniqueDOs = Array.from(new Map(mergedDOs.map((d) => [d.do_number || d.id, d])).values());
-
-      const mergedSOs = [...(Array.isArray(localSOs) ? localSOs : []), ...(Array.isArray(apiSOs) ? apiSOs : [])];
-      const uniqueSOs = Array.from(new Map(mergedSOs.map((s) => [s.so_number || s.soNo || s.id, s])).values());
-
-      setDeliveryOrders(uniqueDOs);
-      setSalesOrders(uniqueSOs);
-    } catch {
-      // abaikan
+    } finally {
+      isFetchingRefDataRef.current = false;
     }
   }, []);
 
   useEffect(() => {
-    fetchInvoices(true);
+    if (didInitialFetchRef.current) return;
+    didInitialFetchRef.current = true;
+    fetchInvoices(false);
     fetchDOsAndSOs();
-  }, [fetchInvoices, fetchDOsAndSOs]);
+    fetchMasterSettings();
+  }, [fetchInvoices, fetchDOsAndSOs, fetchMasterSettings]);
 
-  const availableDOs = deliveryOrders.filter(
-    (doItem) =>
-      doItem.status !== 'Cancelled' &&
-      !invoices.some((inv) => inv.do_reference === doItem.do_number || inv.do_number === doItem.do_number)
-  );
+  // Sinkronkan field bank terpilih saat Master Settings selesai dimuat (kecuali user mengedit manual / pilih CUSTOM)
+  useEffect(() => {
+    if (!isCreating || bankPreset === 'CUSTOM' || bankManuallyEdited) return;
+    if (bankAccountOptions.length === 0) return;
+
+    const matched =
+      bankAccountOptions.find((b) => normKey(b.key) === normKey(bankPreset)) ||
+      bankAccountOptions.find((b) => normKey(b.bankName) === normKey(bankPreset)) ||
+      bankAccountOptions.find((b) => b.code && normKey(b.code) === normKey(bankPreset)) ||
+      bankAccountOptions[0];
+
+    if (!matched) return;
+
+    setBankPreset((prev) => (prev === matched.key ? prev : matched.key));
+    setFormData((prev) => {
+      const nextName = matched.bankName;
+      const nextNo = matched.accountNo || '';
+      const nextOwner = matched.accountName || PRINT_PAYMENT_INFO.accountName;
+      if (
+        prev.bank_name === nextName &&
+        prev.bank_account_no === nextNo &&
+        prev.bank_account_name === nextOwner
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        bank_name: nextName,
+        bank_account_no: nextNo,
+        bank_account_name: nextOwner,
+      };
+    });
+  }, [isCreating, bankAccountOptions, bankPreset, bankManuallyEdited]);
 
   useEffect(() => {
     const activeRef = localStorage.getItem('active_invoice_ref');
@@ -559,71 +1029,160 @@ export default function Invoice() {
     }
   }, []);
 
-  const handleSelectDO = (doNumber) => {
+  const handleBankPresetChange = (key) => {
+    setBankPreset(key);
+    if (key === 'CUSTOM') {
+      setBankManuallyEdited(true);
+      setFormData((prev) => ({
+        ...prev,
+        bank_name: '',
+        bank_account_no: '',
+        bank_account_name: prev.bank_account_name || PRINT_PAYMENT_INFO.accountName,
+      }));
+      return;
+    }
+
+    setBankManuallyEdited(false);
+    const found = bankAccountOptions.find((b) => b.key === key);
+    if (found) {
+      setFormData((prev) => ({
+        ...prev,
+        bank_name: found.bankName,
+        bank_account_no: found.accountNo || '',
+        bank_account_name: found.accountName || PRINT_PAYMENT_INFO.accountName,
+      }));
+    }
+  };
+
+  const handleSelectDO = async (doNumber) => {
+    const seq = ++doSelectSeqRef.current;
     setFormData((prev) => ({ ...prev, do_reference: doNumber, items: [] }));
     if (!doNumber) return;
 
-    const selDO = deliveryOrders.find((d) => d.do_number === doNumber);
+    const selDO = availableDOs.find((d) => normKey(d.do_number) === normKey(doNumber));
     if (!selDO) return;
 
-    const normalizeText = (v) => String(v || '').trim().toLowerCase();
+    const doSoNum = normKey(
+      selDO.so_number ||
+      selDO.soNo ||
+      selDO.so_reference ||
+      selDO.ref_so ||
+      selDO.no_so ||
+      selDO.so_no ||
+      selDO.sales_order?.so_number ||
+      selDO.sales_order?.soNo ||
+      selDO.sales_order?.no_so
+    );
+    const doSoId = selDO.sales_order_id || selDO.sales_order?.id || '';
 
-    const relatedSO =
-      selDO.sales_order ||
-      salesOrders.find(
-        (so) =>
-          (selDO.so_number && (normalizeText(so.so_number) === normalizeText(selDO.so_number) || normalizeText(so.soNo) === normalizeText(selDO.so_number))) ||
-          (selDO.sales_order_id && String(so.id) === String(selDO.sales_order_id))
-      );
+    const embeddedSO = selDO.sales_order && typeof selDO.sales_order === 'object' ? selDO.sales_order : null;
+    const matchedSOFromList = salesOrders.find(
+      (so) =>
+        (doSoNum &&
+          [so.so_number, so.soNo, so.no_so, so.so_no, so.so_reference, so.ref_so].some(
+            (c) => normKey(c) === doSoNum
+          )) ||
+        (doSoId && String(so.id) === String(doSoId))
+    );
 
-    const soItems = relatedSO?.items || relatedSO?.details || [];
-    const doItems = selDO.items || selDO.details || [];
+    let relatedSO =
+      getItemsArray(embeddedSO).length > 0
+        ? embeddedSO
+        : getItemsArray(matchedSOFromList).length > 0
+          ? matchedSOFromList
+          : matchedSOFromList || embeddedSO || null;
+
+    const targetSoId = relatedSO?.id || doSoId;
+    if (getItemsArray(relatedSO).length === 0 && isValidDbId(targetSoId)) {
+      try {
+        const res = await api.get(`/sales-orders/${targetSoId}`, { timeout: 15000 });
+        const detailSO = res.data?.data ?? res.data;
+        if (detailSO && typeof detailSO === 'object' && !Array.isArray(detailSO)) {
+          relatedSO = detailSO;
+          setSalesOrders((prev) => {
+            const next = prev.some((x) => String(x.id) === String(detailSO.id))
+              ? prev.map((x) => (String(x.id) === String(detailSO.id) ? { ...x, ...detailSO } : x))
+              : [detailSO, ...prev];
+            try {
+              localStorage.setItem(SO_STORAGE_KEY, JSON.stringify(next));
+            } catch {
+              // abaikan kuota penuh
+            }
+            return next;
+          });
+        }
+      } catch (err) {
+        console.error('Gagal tarik detail SO:', err);
+      }
+    }
+
+    if (seq !== doSelectSeqRef.current) return;
+
+    const soItems = getItemsArray(relatedSO);
+    const doItems = getItemsArray(selDO);
 
     const mappedItems = doItems.map((it, idx) => {
-      const doCode = normalizeText(it.part_number || it.code || it.product?.part_number);
-      const doDesc = normalizeText(it.description || it.name || it.product?.name);
+      const doCode = normKey(
+        it.part_number || it.code || it.sku || it.item_code || it.kode_barang || it.product?.part_number || it.product?.code
+      );
+      const doDesc = normKey(
+        it.description || it.name || it.product_name || it.product?.name
+      );
 
       const matchedSoItem =
         soItems.find(
           (soItem) =>
-            (doCode && [soItem.part_number, soItem.code, soItem.product?.part_number].some((c) => normalizeText(c) === doCode)) ||
-            (doDesc && [soItem.description, soItem.name, soItem.product?.name].some((d) => normalizeText(d) === doDesc))
+            (doCode &&
+              [
+                soItem.part_number,
+                soItem.code,
+                soItem.sku,
+                soItem.item_code,
+                soItem.kode_barang,
+                soItem.product?.part_number,
+                soItem.product?.code,
+                soItem.product?.sku,
+              ].some((c) => normKey(c) === doCode)) ||
+            (doDesc &&
+              [soItem.description, soItem.name, soItem.product_name, soItem.product?.name].some(
+                (d) => normKey(d) === doDesc
+              ))
         ) || soItems[idx];
 
-      const soPrice = Number(
-        matchedSoItem?.unit_price ?? matchedSoItem?.price ?? matchedSoItem?.harga ?? matchedSoItem?.selling_price ?? 0
-      );
-      const doPrice = Number(it.unit_price ?? it.price ?? it.harga ?? 0);
+      const soPrice = pickPositivePrice(matchedSoItem) || pickPositivePrice(matchedSoItem?.product);
+      const doPrice = pickPositivePrice(it) || pickPositivePrice(it?.product);
       const finalPrice = soPrice > 0 ? soPrice : doPrice;
 
-      const finalDisc = Number(
+      const finalDisc = parseNumericValue(
         matchedSoItem?.discount ?? matchedSoItem?.discount_percent ?? matchedSoItem?.disc_percent ?? it.discount ?? 0
       );
 
-      const itemTaxCode = String(matchedSoItem?.tax_code ?? it.tax_code ?? '').toUpperCase();
+      const itemTaxCode = String(
+        matchedSoItem?.tax_code ?? matchedSoItem?.tax ?? matchedSoItem?.pajak ?? it.tax_code ?? it.tax ?? it.pajak ?? ''
+      )
+        .trim()
+        .toUpperCase();
 
       return {
-        part_number: it.part_number || it.code || matchedSoItem?.part_number || matchedSoItem?.code || '',
+        part_number: it.part_number || it.code || it.item_code || matchedSoItem?.part_number || matchedSoItem?.code || '',
         description: it.description || it.name || matchedSoItem?.description || matchedSoItem?.name || it.part_number || '-',
-        qty: Number(it.qty_sent ?? it.qty ?? it.quantity ?? 1),
+        qty: parseNumericValue(it.qty_sent ?? it.qty ?? it.quantity ?? 1) || 1,
         unit_price: finalPrice,
         discount: finalDisc,
         tax_code: itemTaxCode,
       };
     });
 
-    const hasTaxableItem = mappedItems.some((m) => m.tax_code === 'T');
+    const hasTaxableItem = mappedItems.some((m) => m.tax_code === 'T' || m.tax_code === 'PPN');
     let resolvedTax = 0;
 
     if (relatedSO) {
-      const soHasTaxAmount = Number(relatedSO.tax_amount || 0) > 0;
+      const soHasTaxAmount = parseNumericValue(relatedSO.tax_amount ?? relatedSO.ppn_amount) > 0;
       if (soHasTaxAmount || hasTaxableItem) {
-        resolvedTax = Number(relatedSO.tax_percentage || 11);
-      } else {
-        resolvedTax = 0;
+        resolvedTax = parseNumericValue(relatedSO.tax_percentage ?? relatedSO.ppn_percentage) || 11;
       }
     } else if (selDO.tax_percentage !== undefined && selDO.tax_percentage !== null) {
-      resolvedTax = Number(selDO.tax_percentage);
+      resolvedTax = parseNumericValue(selDO.tax_percentage);
     } else {
       resolvedTax = hasTaxableItem ? 11 : 0;
     }
@@ -636,6 +1195,7 @@ export default function Invoice() {
         selDO.customer_address ||
         relatedSO?.billing_address ||
         relatedSO?.customer_address ||
+        relatedSO?.shipping_address ||
         '',
       tax_percentage: Number.isNaN(resolvedTax) ? 0 : resolvedTax,
       items: mappedItems,
@@ -660,6 +1220,14 @@ export default function Invoice() {
   };
 
   const resetForm = () => {
+    doSelectSeqRef.current += 1;
+    const defaultBank =
+      bankAccountOptions.find((b) => normKey(b.bankName) === normKey(PRINT_PAYMENT_INFO.bankName)) ||
+      bankAccountOptions[0] ||
+      PRINT_PAYMENT_INFO;
+
+    setBankManuallyEdited(false);
+    setBankPreset(defaultBank.key || defaultBank.bankName);
     setFormData({
       invoice_number: `INV-${Math.floor(1000 + Math.random() * 9000)}`,
       date: new Date().toISOString().split('T')[0],
@@ -667,6 +1235,9 @@ export default function Invoice() {
       do_reference: '',
       customer_name: '',
       customer_address: '',
+      bank_name: defaultBank.bankName,
+      bank_account_no: defaultBank.accountNo || '',
+      bank_account_name: defaultBank.accountName || PRINT_PAYMENT_INFO.accountName,
       tax_percentage: 0,
       notes: 'Pembayaran ditransfer ke rekening PT. Aldigens Putera Persada',
       items: [],
@@ -680,41 +1251,91 @@ export default function Invoice() {
       setError('Minimal ada 1 barang untuk ditagih.');
       return;
     }
+
+    const cleanBankName = String(formData.bank_name || '').trim();
+    if (!cleanBankName) {
+      setError('Pilih atau isi nama Bank Account terlebih dahulu.');
+      return;
+    }
+
+    const bankInfo = {
+      bankName: cleanBankName,
+      accountNo: String(formData.bank_account_no || '').trim(),
+      accountName: String(formData.bank_account_name || '').trim() || PRINT_PAYMENT_INFO.accountName,
+    };
+
     setSaving(true);
     setError('');
+
+    const matchedDO = formData.do_reference
+      ? deliveryOrders.find((d) => normKey(d.do_number) === normKey(formData.do_reference))
+      : null;
 
     try {
       const payload = {
         ...formData,
+        bank_name: bankInfo.bankName,
+        bank_account_no: bankInfo.accountNo || null,
+        bank_account_name: bankInfo.accountName,
+        bank_account: formatBankPayloadString(bankInfo),
+        delivery_order_id: matchedDO && isValidDbId(matchedDO.id) ? Number(matchedDO.id) : null,
+        do_number: formData.do_reference || null,
         status: 'Unpaid',
         sub_total: formSubTotal,
         tax_amount: formTaxAmount,
         grand_total: formGrandTotal,
       };
-      const res = await api.post('/invoices', payload, { timeout: 10000 });
+      const res = await api.post('/invoices', payload, { timeout: 15000 });
+      const rawCreated = res.data?.data ?? res.data;
+      const apiCreated = rawCreated && typeof rawCreated === 'object' && !Array.isArray(rawCreated) ? rawCreated : {};
+
       const savedRecord = {
         ...payload,
-        ...(res.data?.data || {}),
-        items: formData.items,
+        ...apiCreated,
+        bank_name: apiCreated.bank_name || payload.bank_name,
+        bank_account_no: apiCreated.bank_account_no ?? apiCreated.bank_account_number ?? payload.bank_account_no,
+        bank_account_name: apiCreated.bank_account_name || payload.bank_account_name,
+        bank_account: apiCreated.bank_account || payload.bank_account,
+        items: (Array.isArray(apiCreated.items) && apiCreated.items.length ? apiCreated.items : formData.items).map((it, idx) => ({
+          ...(formData.items[idx] || {}),
+          ...it,
+          part_number: it.part_number || formData.items[idx]?.part_number || '',
+          discount: it.discount ?? formData.items[idx]?.discount ?? 0,
+        })),
       };
 
-      const existing = JSON.parse(localStorage.getItem(INVOICE_STORAGE_KEY) || '[]').filter(
-        (x) => x.invoice_number !== savedRecord.invoice_number
-      );
-      const updatedList = [savedRecord, ...existing];
-      localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(updatedList));
+      saveBankCacheEntry(savedRecord.invoice_number, bankInfo);
+
+      const updatedList = [savedRecord, ...invoices.filter((x) => x.invoice_number !== savedRecord.invoice_number)];
       setInvoices(updatedList);
+      localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(updatedList));
+
+      if (matchedDO || formData.do_reference) {
+        const targetDoNum = normKey(matchedDO?.do_number || formData.do_reference);
+        const updatedDOs = deliveryOrders.map((d) =>
+          (matchedDO?.id && d.id === matchedDO.id) || (targetDoNum && normKey(d.do_number) === targetDoNum)
+            ? { ...d, status: 'Invoiced' }
+            : d
+        );
+        setDeliveryOrders(updatedDOs);
+        localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(updatedDOs));
+      }
 
       swalToast('Invoice berhasil diterbitkan!', 'success');
       setSuccessMsg('Invoice berhasil dibuat!');
       setIsCreating(false);
       resetForm();
-      fetchInvoices(true);
+      await Promise.all([fetchInvoices(true), fetchDOsAndSOs()]);
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err) {
       const errorMsg = err.response?.data?.message || err.message;
       swalError('Gagal Menerbitkan Invoice', errorMsg);
       setError('Gagal: ' + errorMsg);
+
+      if (err.response?.status === 422) {
+        fetchInvoices(true);
+        fetchDOsAndSOs();
+      }
     } finally {
       setSaving(false);
     }
@@ -724,14 +1345,25 @@ export default function Invoice() {
     if (!selectedInvoice) return;
 
     if (!isValidDbId(selectedInvoice.id)) {
-      swalError('Data Lokal', 'Invoice ini belum tersinkron dengan ID database.');
+      swalError('Data Belum Tersinkron', 'ID Invoice tidak valid di database. Silakan refresh halaman terlebih dahulu.');
       return;
     }
 
     try {
-      await api.patch(`/invoices/${selectedInvoice.id}/status`, { status: newStatus }, { timeout: 8000 });
+      const res = await api.patch(`/invoices/${selectedInvoice.id}/status`, { status: newStatus }, { timeout: 15000 });
+      const rawUpdated = res.data?.data ?? res.data;
+      const updatedInvoice =
+        rawUpdated && typeof rawUpdated === 'object' && !Array.isArray(rawUpdated) && rawUpdated.status
+          ? {
+              ...selectedInvoice,
+              ...rawUpdated,
+              bank_name: rawUpdated.bank_name || selectedInvoice.bank_name,
+              bank_account_no: rawUpdated.bank_account_no ?? rawUpdated.bank_account_number ?? selectedInvoice.bank_account_no,
+              bank_account_name: rawUpdated.bank_account_name || selectedInvoice.bank_account_name,
+              bank_account: rawUpdated.bank_account || selectedInvoice.bank_account,
+            }
+          : { ...selectedInvoice, status: newStatus };
 
-      const updatedInvoice = { ...selectedInvoice, status: newStatus };
       setSelectedInvoice(updatedInvoice);
 
       const updatedList = invoices.map((inv) =>
@@ -744,7 +1376,7 @@ export default function Invoice() {
 
       swalToast(`Status invoice diubah menjadi ${newStatus}`, 'success');
       setSuccessMsg(`Status invoice berhasil diubah menjadi ${newStatus}!`);
-      fetchInvoices(true);
+      await Promise.all([fetchInvoices(true), fetchDOsAndSOs()]);
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err) {
       swalError('Gagal Mengubah Status', err.response?.data?.message || err.message);
@@ -766,9 +1398,9 @@ export default function Invoice() {
 
     setPostingId(inv.id);
     try {
-      const res = await api.post(`/invoices/${inv.id}/post-jurnal`, {}, { timeout: 10000 });
+      const res = await api.post(`/invoices/${inv.id}/post-jurnal`, {}, { timeout: 15000 });
       swalToast(res.data?.message || 'Invoice berhasil diposting ke jurnal!', 'success');
-      fetchInvoices(true);
+      await fetchInvoices(true);
     } catch (err) {
       swalError('Gagal Posting Jurnal', err.response?.data?.message || err.message);
     } finally {
@@ -784,6 +1416,7 @@ export default function Invoice() {
       Unpaid: 'bg-rose-500/15 text-rose-600 border-rose-500/30',
       Partial: 'bg-amber-500/15 text-amber-600 border-amber-500/30',
       Paid: 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30',
+      Cancelled: 'bg-slate-800 text-slate-300 border-slate-700',
     };
     return map[status] || 'bg-slate-800 text-slate-300 border-slate-700';
   };
@@ -837,6 +1470,7 @@ export default function Invoice() {
     }
   };
 
+  const selectedBankInfo = selectedInvoice ? resolveBankInfo(selectedInvoice) : null;
   const selectedSubTotal = (selectedInvoice?.items || []).reduce((acc, curr) => acc + calcLineTotal(curr), 0);
   const selectedTaxPct = Number(selectedInvoice?.tax_percentage ?? 0);
   const selectedTaxAmount = Math.round(selectedSubTotal * (selectedTaxPct / 100));
@@ -859,15 +1493,24 @@ export default function Invoice() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => fetchInvoices(false)}
+                disabled={loading}
+                onClick={() => {
+                  if (loading) return;
+                  fetchInvoices(false);
+                  fetchDOsAndSOs();
+                  fetchMasterSettings();
+                }}
                 title="Refresh data dari server"
-                className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer"
+                className="p-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-700 rounded-xl transition cursor-pointer"
               >
                 <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
               </button>
               <button
                 type="button"
-                onClick={() => { resetForm(); setIsCreating(true); }}
+                onClick={() => {
+                  resetForm();
+                  setIsCreating(true);
+                }}
                 className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-indigo-500/25 transition-all cursor-pointer"
               >
                 <Plus className="w-5 h-5" />
@@ -942,11 +1585,24 @@ export default function Invoice() {
         </div>
       )}
 
+      {error && (
+        <div className="bg-red-50 border border-red-500/30 text-red-600 text-sm px-4 py-3 rounded-xl">
+          {error}
+        </div>
+      )}
+
       {isCreating ? (
         <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
             <div className="flex items-center gap-4">
-              <button type="button" onClick={() => setIsCreating(false)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  doSelectSeqRef.current += 1;
+                  setIsCreating(false);
+                }}
+                className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer"
+              >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div>
@@ -960,8 +1616,6 @@ export default function Invoice() {
             </button>
           </div>
 
-          {error && <div className="bg-red-50 border border-red-500/30 text-red-600 text-sm px-4 py-3 rounded-xl">{error}</div>}
-
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             <div className="space-y-1.5 lg:col-span-1">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Referensi D.O / BAST</label>
@@ -970,10 +1624,14 @@ export default function Invoice() {
                 onChange={(e) => handleSelectDO(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 transition cursor-pointer"
               >
-                <option value="">-- Pilih D.O --</option>
+                <option value="">
+                  {availableDOs.length === 0
+                    ? '-- Semua D.O sudah dibuatkan Invoice --'
+                    : '-- Pilih D.O --'}
+                </option>
                 {availableDOs.map((d) => (
                   <option key={d.id || d.do_number} value={d.do_number}>
-                    {d.do_number} - {d.customer_name}
+                    {d.do_number} - {d.customer_name}{d.status ? ` (${d.status})` : ''}
                   </option>
                 ))}
               </select>
@@ -1000,6 +1658,88 @@ export default function Invoice() {
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Alamat Penagihan <span className="text-red-500">*</span></label>
               <input type="text" required className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 transition" value={formData.customer_address} onChange={(e) => setFormData({ ...formData, customer_address: e.target.value })} />
+            </div>
+          </div>
+
+          {/* Bank Account / Tujuan Pembayaran */}
+          <div className="bg-slate-50 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <Landmark className="w-4 h-4 text-indigo-500" />
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+                Bank Account (Tujuan Pembayaran)
+              </h3>
+            </div>
+
+            <div className={`grid grid-cols-1 gap-4 ${bankPreset === 'CUSTOM' ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}>
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Pilih Bank <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={bankPreset}
+                  onChange={(e) => handleBankPresetChange(e.target.value)}
+                  className="w-full bg-white border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500 transition cursor-pointer"
+                >
+                  {bankAccountOptions.map((bank) => (
+                    <option key={bank.key} value={bank.key}>
+                      {bank.label}{bank.accountNo ? ` (${bank.accountNo})` : ''}
+                    </option>
+                  ))}
+                  <option value="CUSTOM">Bank Lainnya (Input Manual)</option>
+                </select>
+              </div>
+
+              {bankPreset === 'CUSTOM' && (
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Nama Bank <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Contoh: BANK DANAMON"
+                    value={formData.bank_name}
+                    onChange={(e) => {
+                      setBankManuallyEdited(true);
+                      setFormData({ ...formData, bank_name: e.target.value });
+                    }}
+                    className="w-full bg-white border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  No. Rekening
+                </label>
+                <input
+                  type="text"
+                  placeholder="Isi nomor rekening..."
+                  value={formData.bank_account_no}
+                  onChange={(e) => {
+                    setBankManuallyEdited(true);
+                    setFormData({ ...formData, bank_account_no: e.target.value });
+                  }}
+                  className="w-full bg-white border border-slate-700 rounded-xl px-4 py-3 text-sm font-mono outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Atas Nama Account <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="PT. ALDIGENS PUTERA PERSADA"
+                  value={formData.bank_account_name}
+                  onChange={(e) => {
+                    setBankManuallyEdited(true);
+                    setFormData({ ...formData, bank_account_name: e.target.value });
+                  }}
+                  className="w-full bg-white border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500 transition"
+                />
+              </div>
             </div>
           </div>
 
@@ -1167,21 +1907,39 @@ export default function Invoice() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6 bg-slate-50 p-6 rounded-2xl border border-slate-800">
-            <div className="col-span-2">
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Bill To</p>
-              <p className="font-bold text-slate-800 text-base">{selectedInvoice.customer_name}</p>
-              <p className="font-medium text-slate-600 text-sm mt-1">{selectedInvoice.customer_address || '-'}</p>
+          <div className="bg-slate-50 p-6 rounded-2xl border border-slate-800 space-y-5">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+              <div className="col-span-2">
+                <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Bill To</p>
+                <p className="font-bold text-slate-800 text-base">{selectedInvoice.customer_name}</p>
+                <p className="font-medium text-slate-600 text-sm mt-1">{selectedInvoice.customer_address || '-'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Jatuh Tempo</p>
+                <p className="font-semibold text-slate-800">
+                  {selectedInvoice.due_date ? String(selectedInvoice.due_date).slice(0, 10) : '-'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Ref D.O / BAST</p>
+                <p className="font-semibold text-slate-800">{selectedInvoice.do_reference || selectedInvoice.do_number || '-'}</p>
+              </div>
             </div>
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Jatuh Tempo</p>
-              <p className="font-semibold text-slate-800">
-                {selectedInvoice.due_date ? String(selectedInvoice.due_date).slice(0, 10) : '-'}
-              </p>
-            </div>
-            <div>
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Ref D.O / BAST</p>
-              <p className="font-semibold text-slate-800">{selectedInvoice.do_reference || selectedInvoice.do_number || '-'}</p>
+
+            <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="flex items-center gap-2 text-indigo-500">
+                <Landmark className="w-4 h-4" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Bank Account :</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">
+                <span className="font-bold text-slate-800">{selectedBankInfo.bankName}</span>
+                <span className="font-mono text-slate-600">
+                  No. Rek: <strong className="text-slate-800">{selectedBankInfo.accountNo || '-'}</strong>
+                </span>
+                <span className="text-slate-600">
+                  a.n. <strong className="text-slate-800">{selectedBankInfo.accountName}</strong>
+                </span>
+              </div>
             </div>
           </div>
 
@@ -1254,6 +2012,7 @@ export default function Invoice() {
                   <th className="p-5 font-bold">Customer</th>
                   <th className="p-5 font-bold">Tanggal</th>
                   <th className="p-5 font-bold">Jatuh Tempo</th>
+                  <th className="p-5 font-bold">Bank Account</th>
                   <th className="p-5 font-bold text-right">Total</th>
                   <th className="p-5 font-bold text-center">Status</th>
                   <th className="p-5 font-bold text-center">Aksi</th>
@@ -1261,38 +2020,47 @@ export default function Invoice() {
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {loading && invoices.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center p-12 text-slate-400 text-sm">
+                  <tr><td colSpan="8" className="text-center p-12 text-slate-400 text-sm">
                     <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data...
                   </td></tr>
                 ) : filteredInvoices.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center p-16 text-slate-400 text-sm">
+                  <tr><td colSpan="8" className="text-center p-16 text-slate-400 text-sm">
                     <div className="flex flex-col items-center justify-center space-y-3">
                       <FileText className="w-12 h-12 text-slate-500" />
-                      <p className="font-medium">Belum ada Invoice yang diterbitkan.</p>
+                      <p className="font-medium">
+                        {error ? 'Gagal mengambil data dari server.' : 'Belum ada Invoice yang diterbitkan.'}
+                      </p>
                     </div>
                   </td></tr>
-                ) : pagination.paginatedItems.map((inv) => (
-                  <tr key={inv.id || inv.invoice_number} className="hover:bg-slate-50/80 transition text-sm">
-                    <td className="p-5 font-bold text-slate-800">
-                      <div>{inv.invoice_number}</div>
-                      {inv.journal_voucher_id && (
-                        <span className="text-[10px] font-semibold text-indigo-600">Jurnal Terposting</span>
-                      )}
-                    </td>
-                    <td className="p-5 text-slate-700 font-medium">{inv.customer_name}</td>
-                    <td className="p-5 text-slate-500">{extractCleanDate(inv)}</td>
-                    <td className="p-5 text-slate-500">{inv.due_date ? String(inv.due_date).slice(0, 10) : '-'}</td>
-                    <td className="p-5 text-right font-semibold text-slate-800">{formatRupiah(calcInvoiceGrandTotal(inv))}</td>
-                    <td className="p-5 text-center">
-                      <span className={`px-3 py-1 rounded-full text-xs font-bold border ${statusBadge(inv.status || 'Unpaid')}`}>{inv.status || 'Unpaid'}</span>
-                    </td>
-                    <td className="p-5 text-center">
-                      <button type="button" onClick={() => setSelectedInvoice(inv)} className="text-indigo-600 hover:text-white font-semibold text-xs bg-indigo-50 hover:bg-indigo-600 px-4 py-2 rounded-xl transition-all cursor-pointer">
-                        Lihat Detail
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                ) : pagination.paginatedItems.map((inv) => {
+                  const bankInfo = resolveBankInfo(inv);
+                  return (
+                    <tr key={inv.id || inv.invoice_number} className="hover:bg-slate-50/80 transition text-sm">
+                      <td className="p-5 font-bold text-slate-800">
+                        <div>{inv.invoice_number}</div>
+                        {inv.journal_voucher_id && (
+                          <span className="text-[10px] font-semibold text-indigo-600">Jurnal Terposting</span>
+                        )}
+                      </td>
+                      <td className="p-5 text-slate-700 font-medium">{inv.customer_name}</td>
+                      <td className="p-5 text-slate-500 whitespace-nowrap">{extractCleanDate(inv)}</td>
+                      <td className="p-5 text-slate-500 whitespace-nowrap">{inv.due_date ? String(inv.due_date).slice(0, 10) : '-'}</td>
+                      <td className="p-5 whitespace-nowrap">
+                        <div className="text-slate-700 font-semibold text-xs">{bankInfo.bankName}</div>
+                        <div className="text-[11px] font-mono text-slate-400">{bankInfo.accountNo || '-'}</div>
+                      </td>
+                      <td className="p-5 text-right font-semibold text-slate-800 whitespace-nowrap">{formatRupiah(calcInvoiceGrandTotal(inv))}</td>
+                      <td className="p-5 text-center">
+                        <span className={`px-3 py-1 rounded-full text-xs font-bold border ${statusBadge(inv.status || 'Unpaid')}`}>{inv.status || 'Unpaid'}</span>
+                      </td>
+                      <td className="p-5 text-center">
+                        <button type="button" onClick={() => setSelectedInvoice(inv)} className="text-indigo-600 hover:text-white font-semibold text-xs bg-indigo-50 hover:bg-indigo-600 px-4 py-2 rounded-xl transition-all cursor-pointer">
+                          Lihat Detail
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1436,46 +2204,54 @@ export default function Invoice() {
                                         <th className="py-2 px-3">No. Invoice</th>
                                         <th className="py-2 px-3">Customer</th>
                                         <th className="py-2 px-3">Ref D.O</th>
+                                        <th className="py-2 px-3">Bank Account</th>
                                         <th className="py-2 px-3 text-right">Total</th>
                                         <th className="py-2 px-3 text-center">Status</th>
                                         <th className="py-2 px-3 text-center">Aksi</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-800">
-                                      {rec.items.map((invItem, i) => (
-                                        <tr key={invItem.id || invItem.invoice_number || i} className="hover:bg-slate-50">
-                                          <td className="py-2 px-3 text-slate-500 whitespace-nowrap">{extractCleanDate(invItem)}</td>
-                                          <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">
-                                            {invItem.invoice_number}
-                                          </td>
-                                          <td className="py-2 px-3 text-slate-700 font-medium">{invItem.customer_name}</td>
-                                          <td className="py-2 px-3 text-slate-500 text-xs">{invItem.do_reference || invItem.do_number || '-'}</td>
-                                          <td className="py-2 px-3 text-right font-semibold text-slate-800 whitespace-nowrap">
-                                            {formatRupiah(calcInvoiceGrandTotal(invItem))}
-                                          </td>
-                                          <td className="py-2 px-3 text-center whitespace-nowrap">
-                                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${statusBadge(invItem.status || 'Unpaid')}`}>
-                                              {invItem.status || 'Unpaid'}
-                                            </span>
-                                          </td>
-                                          <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
-                                            <button
-                                              type="button"
-                                              onClick={() => setSelectedInvoice(invItem)}
-                                              className="text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                            >
-                                              Detail
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => printInvoice(invItem)}
-                                              className="text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                            >
-                                              <Printer className="h-3.5 w-3.5" /> Cetak
-                                            </button>
-                                          </td>
-                                        </tr>
-                                      ))}
+                                      {rec.items.map((invItem, i) => {
+                                        const itemBank = resolveBankInfo(invItem);
+                                        return (
+                                          <tr key={invItem.id || invItem.invoice_number || i} className="hover:bg-slate-50">
+                                            <td className="py-2 px-3 text-slate-500 whitespace-nowrap">{extractCleanDate(invItem)}</td>
+                                            <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">
+                                              {invItem.invoice_number}
+                                            </td>
+                                            <td className="py-2 px-3 text-slate-700 font-medium">{invItem.customer_name}</td>
+                                            <td className="py-2 px-3 text-slate-500 text-xs">{invItem.do_reference || invItem.do_number || '-'}</td>
+                                            <td className="py-2 px-3 text-xs whitespace-nowrap">
+                                              <div className="text-slate-700 font-semibold">{itemBank.bankName}</div>
+                                              <div className="text-[11px] font-mono text-slate-400">{itemBank.accountNo || '-'}</div>
+                                            </td>
+                                            <td className="py-2 px-3 text-right font-semibold text-slate-800 whitespace-nowrap">
+                                              {formatRupiah(calcInvoiceGrandTotal(invItem))}
+                                            </td>
+                                            <td className="py-2 px-3 text-center whitespace-nowrap">
+                                              <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${statusBadge(invItem.status || 'Unpaid')}`}>
+                                                {invItem.status || 'Unpaid'}
+                                              </span>
+                                            </td>
+                                            <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => setSelectedInvoice(invItem)}
+                                                className="text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                Detail
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => printInvoice(invItem)}
+                                                className="text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Printer className="h-3.5 w-3.5" /> Cetak
+                                              </button>
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
                                     </tbody>
                                   </table>
                                 </div>

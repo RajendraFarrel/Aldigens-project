@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback, useMemo } from 'react';
+﻿import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Truck, Plus, ArrowLeft, Save, Trash2, Printer, Package, RefreshCw,
   Calendar, CheckCircle2, BadgeCheck, Factory, AlertTriangle, Wrench,
@@ -12,6 +12,14 @@ import usePagination from '../hooks/usePagination';
 
 const DO_STORAGE_KEY = 'aldigens_delivery_orders';
 const SO_STORAGE_KEY = 'aldigens_sales_orders';
+
+const INACTIVE_DO_STATUSES = ['cancelled', 'batal', 'void', 'rejected'];
+const CLOSED_SO_STATUSES = [
+  'diproses do', 'terkirim', 'closed', 'selesai', 'shipped',
+  'delivered', 'invoiced', 'batal', 'cancelled', 'do created'
+];
+
+const normKey = (val) => String(val ?? '').trim().toLowerCase();
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -81,6 +89,30 @@ const formatShipToHtml = (rawShipTo, fallbackName, fallbackAddr) => {
 const isValidDbId = (id) => {
   const num = Number(id);
   return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const generateNextDoNumber = (existingDOs = [], dateValue = '') => {
+  const dateMatch = String(dateValue || '').match(/^(\d{4})-(\d{2})/);
+  const now = new Date();
+  const yy = dateMatch ? dateMatch[1].slice(-2) : String(now.getFullYear()).slice(-2);
+  const mm = dateMatch ? dateMatch[2] : String(now.getMonth() + 1).padStart(2, '0');
+  const prefix = `${yy}${mm}`;
+  const pattern = new RegExp(`^${prefix}(\\d{4})$`);
+
+  let maxSeq = 0;
+  (existingDOs || []).forEach((d) => {
+    const raw = String(d?.do_number || d?.doNo || '')
+      .trim()
+      .replace(/^DO-?/i, '')
+      .replace(/-/g, '');
+    const match = raw.match(pattern);
+    if (match) {
+      const seq = parseInt(match[1], 10);
+      if (!Number.isNaN(seq) && seq > maxSeq) maxSeq = seq;
+    }
+  });
+
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
 };
 
 const PRINT_DO_STYLE = `
@@ -272,11 +304,44 @@ export default function DeliveryOrder() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  // Menandai apakah nomor DO diubah manual agar tidak tertimpa sinkronisasi otomatis
+  const isDoNoEditedRef = useRef(false);
+
   // Tab & Filter Bulan
   const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
   const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
+  // Filter SO yang belum dibuatkan DO aktif (aturan 1 SO = 1 DO)
+  const availableSalesOrders = useMemo(() => {
+    const usedSoNumbers = new Set();
+    const usedSoIds = new Set();
+
+    deliveryOrders.forEach((d) => {
+      const doStatus = normKey(d.status);
+      if (INACTIVE_DO_STATUSES.includes(doStatus)) return;
+
+      const soNum = normKey(d.so_number || d.ref_so || d.soNo);
+      if (soNum && soNum !== '-') usedSoNumbers.add(soNum);
+
+      const soId = Number(d.sales_order_id || 0);
+      if (soId > 0) usedSoIds.add(soId);
+    });
+
+    return salesOrders.filter((so) => {
+      const soStatus = normKey(so.status);
+      if (CLOSED_SO_STATUSES.includes(soStatus)) return false;
+
+      const soNum = normKey(so.so_number || so.soNo);
+      const soId = Number(so.id || 0);
+
+      if (soId > 0 && usedSoIds.has(soId)) return false;
+      if (soNum && usedSoNumbers.has(soNum)) return false;
+
+      return true;
+    });
+  }, [salesOrders, deliveryOrders]);
 
   const availableMonthOptions = useMemo(() => {
     const set = new Set();
@@ -343,20 +408,30 @@ export default function DeliveryOrder() {
     return records;
   }, [deliveryOrders, selectedHistoryYear, currentYear, currentMonth]);
 
-  const [formData, setFormData] = useState({
-    sales_order_id: '',
-    do_number: `DO-${Math.floor(10000000 + Math.random() * 90000000)}`,
-    do_date: new Date().toISOString().split('T')[0],
-    ref_po: '',
-    vehicle_number: '',
-    warehouse: 'GUDANG ELECTRICAL',
-    customer_name: '',
-    customer_address: '',
-    delivery_address: '',
-    notes: '',
-    tax_percentage: 0,
-    items: [],
+  const [formData, setFormData] = useState(() => {
+    const today = new Date().toISOString().split('T')[0];
+    return {
+      sales_order_id: '',
+      do_number: generateNextDoNumber(deliveryOrders, today),
+      do_date: today,
+      ref_po: '',
+      vehicle_number: '',
+      warehouse: 'GUDANG ELECTRICAL',
+      customer_name: '',
+      customer_address: '',
+      delivery_address: '',
+      notes: '',
+      tax_percentage: 0,
+      items: [],
+    };
   });
+
+  // Sinkronkan nomor DO otomatis saat daftar DO dari API selesai dimuat atau tanggal berubah
+  useEffect(() => {
+    if (!isCreating || isDoNoEditedRef.current) return;
+    const nextNo = generateNextDoNumber(deliveryOrders, formData.do_date);
+    setFormData((prev) => (prev.do_number === nextNo ? prev : { ...prev, do_number: nextNo }));
+  }, [isCreating, deliveryOrders, formData.do_date]);
 
   const formatDate = (val) => {
     if (!val) return '-';
@@ -432,7 +507,7 @@ export default function DeliveryOrder() {
     setFormData((prev) => ({ ...prev, sales_order_id: soId, ref_po: '', items: [] }));
     if (!soId) return;
 
-    const so = salesOrders.find(
+    const so = availableSalesOrders.find(
       (s) =>
         String(s.id) === String(soId) ||
         String(s.soNo) === String(soId) ||
@@ -491,11 +566,13 @@ export default function DeliveryOrder() {
     setFormData({ ...formData, items: formData.items.filter((_, i) => i !== index) });
   };
 
-  const resetForm = () => {
+  const resetForm = (sourceDOs = deliveryOrders) => {
+    isDoNoEditedRef.current = false;
+    const today = new Date().toISOString().split('T')[0];
     setFormData({
       sales_order_id: '',
-      do_number: `DO-${Math.floor(10000000 + Math.random() * 90000000)}`,
-      do_date: new Date().toISOString().split('T')[0],
+      do_number: generateNextDoNumber(sourceDOs, today),
+      do_date: today,
       ref_po: '',
       vehicle_number: '',
       warehouse: 'GUDANG ELECTRICAL',
@@ -541,10 +618,12 @@ export default function DeliveryOrder() {
         String(s.so_number) === String(formData.sales_order_id)
     );
 
+    const cleanDoNumber = formData.do_number.trim() || generateNextDoNumber(deliveryOrders, formData.do_date);
+
     const payload = {
       sales_order_id: matchedSO && isValidDbId(matchedSO.id) ? Number(matchedSO.id) : null,
       so_number: matchedSO?.so_number || matchedSO?.soNo || String(formData.sales_order_id),
-      do_number: formData.do_number,
+      do_number: cleanDoNumber,
       do_date: formData.do_date,
       ref_po: formData.ref_po,
       vehicle_number: formData.vehicle_number,
@@ -584,11 +663,24 @@ export default function DeliveryOrder() {
       localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(updatedList));
       setDeliveryOrders(updatedList);
 
+      // Sinkronkan status SO secara lokal agar langsung ter-filter di dropdown
+      if (matchedSO) {
+        const targetSoNum = normKey(matchedSO.so_number || matchedSO.soNo);
+        const updatedSOs = salesOrders.map((so) =>
+          (matchedSO.id && so.id === matchedSO.id) || (targetSoNum && normKey(so.so_number || so.soNo) === targetSoNum)
+            ? { ...so, status: 'Diproses DO' }
+            : so
+        );
+        setSalesOrders(updatedSOs);
+        localStorage.setItem(SO_STORAGE_KEY, JSON.stringify(updatedSOs));
+      }
+
       setSuccessMsg(serverMessage);
       swalToast(serverMessage, createdDO.status === 'Waiting Production' ? 'warning' : 'success');
       setIsCreating(false);
-      resetForm();
+      resetForm(updatedList);
       fetchDOs(true);
+      fetchSOs();
       setTimeout(() => setSuccessMsg(''), 4000);
     } catch (err) {
       console.error('GAGAL SIMPAN DO:', err.response?.data || err.message);
@@ -598,6 +690,11 @@ export default function DeliveryOrder() {
         err.message;
       setError('Gagal menyimpan Delivery Order ke server: ' + serverMsg);
       swalError('Gagal Menyimpan DO', serverMsg);
+
+      if (err.response?.status === 422) {
+        fetchDOs(true);
+        fetchSOs();
+      }
     } finally {
       setSaving(false);
     }
@@ -716,6 +813,7 @@ export default function DeliveryOrder() {
 
       updateDoStatusLocally(doData.do_number, 'Approved');
       fetchDOs(true);
+      fetchSOs();
     } catch (err) {
       console.error('GAGAL APPROVE DO:', err.response?.data || err.message);
       const serverMsg = err.response?.data?.message || err.message;
@@ -791,7 +889,7 @@ export default function DeliveryOrder() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => fetchDOs(false)}
+                onClick={() => { fetchDOs(false); fetchSOs(); }}
                 title="Refresh data dari server"
                 className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer"
               >
@@ -799,7 +897,7 @@ export default function DeliveryOrder() {
               </button>
               <button
                 type="button"
-                onClick={() => { resetForm(); setIsCreating(true); }}
+                onClick={() => { resetForm(deliveryOrders); fetchDOs(true); fetchSOs(); setIsCreating(true); }}
                 className="flex items-center gap-2 bg-orange-600 hover:bg-orange-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-orange-500/20 transition-all cursor-pointer"
               >
                 <Plus className="w-5 h-5" />
@@ -904,8 +1002,12 @@ export default function DeliveryOrder() {
                 onChange={(e) => handleSelectSO(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition cursor-pointer"
               >
-                <option value="">-- Pilih SO --</option>
-                {salesOrders.map((so) => {
+                <option value="">
+                  {availableSalesOrders.length === 0
+                    ? '-- Semua SO sudah dibuatkan DO --'
+                    : '-- Pilih SO --'}
+                </option>
+                {availableSalesOrders.map((so) => {
                   const soNum = so.so_number || so.soNo || so.id;
                   const custName = so.customer_name || so.customer || '';
                   return (
@@ -921,10 +1023,13 @@ export default function DeliveryOrder() {
               <input
                 type="text"
                 required
-                placeholder="DO-26090012"
+                placeholder="26120001"
                 className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.do_number}
-                onChange={(e) => setFormData({ ...formData, do_number: e.target.value })}
+                onChange={(e) => {
+                  isDoNoEditedRef.current = true;
+                  setFormData((prev) => ({ ...prev, do_number: e.target.value }));
+                }}
               />
             </div>
             <div className="space-y-1.5">
@@ -934,7 +1039,16 @@ export default function DeliveryOrder() {
                 required
                 className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
                 value={formData.do_date}
-                onChange={(e) => setFormData({ ...formData, do_date: e.target.value })}
+                onChange={(e) => {
+                  const newDate = e.target.value;
+                  setFormData((prev) => ({
+                    ...prev,
+                    do_date: newDate,
+                    ...(isDoNoEditedRef.current
+                      ? {}
+                      : { do_number: generateNextDoNumber(deliveryOrders, newDate) }),
+                  }));
+                }}
               />
             </div>
           </div>

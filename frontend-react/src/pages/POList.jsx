@@ -3,12 +3,13 @@ import api, { getProducts } from '../services/api';
 import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
 import {
     PlusCircle, X, Trash2, Plus, Printer, Edit3,
-    Calendar, History, List, ChevronRight, FileText,
+    Calendar, History, List, ChevronRight, FileText, FileSpreadsheet,
     Search, Eye, CheckCircle2, Clock, RefreshCw
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import Select from 'react-select';
+import * as XLSX from 'xlsx';
 
 // ============================================================
 // TEMPLATE CETAK PURCHASE ORDER (meniru layout form PO fisik)
@@ -198,10 +199,7 @@ const numberToWordsEn = (value) => {
     return text.charAt(0).toUpperCase() + text.slice(1);
 };
 
-const getPoGrandTotal = (po) => {
-    if (po?.grand_total !== undefined && po?.grand_total !== null && Number(po.grand_total) > 0) {
-        return Number(po.grand_total);
-    }
+const getPoFinancials = (po = {}) => {
     const items = Array.isArray(po?.items) ? po.items : [];
     const subTotal = Number(
         po?.sub_total ?? items.reduce((s, i) => s + Number(i.qty || i.quantity || 0) * Number(i.unit_price || 0), 0)
@@ -216,8 +214,15 @@ const getPoGrandTotal = (po) => {
             }, 0)
     );
     const freight = Number(po?.estimated_freight ?? po?.freight ?? 0);
-    return Math.max(0, subTotal - discount + taxAmount + freight);
+    const grandTotal =
+        po?.grand_total !== undefined && po?.grand_total !== null && Number(po.grand_total) > 0
+            ? Number(po.grand_total)
+            : Math.max(0, subTotal - discount + taxAmount + freight);
+
+    return { subTotal, discount, taxPct, taxAmount, freight, grandTotal };
 };
+
+const getPoGrandTotal = (po) => getPoFinancials(po).grandTotal;
 
 const PO_PRINT_STYLE = `
     @media screen {
@@ -303,17 +308,7 @@ const PO_PRINT_STYLE = `
 function buildPurchaseOrderInnerHtml(po = {}, { logoUrl = '' } = {}) {
     const items = Array.isArray(po.items) ? po.items : [];
 
-    const subTotal = Number(po.sub_total ?? items.reduce((s, i) => s + Number(i.qty || i.quantity || 0) * Number(i.unit_price || 0), 0));
-    const discount = Number(po.discount ?? po.discount_amount ?? 0);
-    const taxPct = Number(po.tax_percentage || 0);
-    const taxAmount = Number(
-        po.tax_amount ??
-            items.reduce((sum, it) => {
-                const base = Number(it.qty || it.quantity || 0) * Number(it.unit_price || 0);
-                return String(it.tax_code || '').toUpperCase() === 'T' ? sum + base * ((taxPct || 11) / 100) : sum;
-            }, 0)
-    );
-    const freight = Number(po.estimated_freight ?? po.freight ?? 0);
+    const { subTotal, discount, taxPct, taxAmount, freight } = getPoFinancials(po);
     const total = Number(po.grand_total ?? subTotal - discount + taxAmount + freight);
     const taxLabel = taxPct ? `PPN (${taxPct}%) :` : 'PPN :';
 
@@ -555,6 +550,133 @@ const isPoAlreadyReceived = (po, receivedSet) => {
     return keys.some((k) => receivedSet.has(String(k).trim().toLowerCase()));
 };
 
+function exportPoExcelFile({
+    fileName,
+    recapSheetName,
+    detailSheetName,
+    itemSheetName,
+    recapRows,
+    monthRecords,
+    emptyText,
+}) {
+    const wb = XLSX.utils.book_new();
+
+    const wsRecap = XLSX.utils.json_to_sheet(recapRows);
+    wsRecap['!cols'] = [
+        { wch: 20 },
+        { wch: 18 },
+        { wch: 12 },
+        { wch: 16 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 22 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsRecap, recapSheetName);
+
+    const detailRows = monthRecords
+        .flatMap((rec) =>
+            (rec.orders || []).map((po) => {
+                const fin = getPoFinancials(po);
+                const statusLabel = isPoReceivedStatus(po) ? 'Received (RI)' : (po.status || 'Pending');
+                return {
+                    'Periode Bulan': rec.label,
+                    'PO Date': extractCleanDate(po) || '-',
+                    'Expected Date': po.expected_date ? String(po.expected_date).slice(0, 10) : '-',
+                    'No. PO': po.po_number || '-',
+                    Supplier: po.customer_name || po.supplier_name || '-',
+                    'Subjek / Proyek': po.subject || '-',
+                    Terms: po.terms || po.payment_terms || '-',
+                    'Jumlah Item': Array.isArray(po.items) ? po.items.length : 0,
+                    'Sub Total (Rp)': fin.subTotal,
+                    'Diskon (Rp)': fin.discount,
+                    'PPN (Rp)': fin.taxAmount,
+                    'Ongkir / Freight (Rp)': fin.freight,
+                    'Grand Total (Rp)': fin.grandTotal,
+                    Status: statusLabel,
+                };
+            })
+        )
+        .map((row, idx) => ({ No: idx + 1, ...row }));
+
+    const wsDetail = XLSX.utils.json_to_sheet(
+        detailRows.length > 0 ? detailRows : [{ Info: emptyText }]
+    );
+    wsDetail['!cols'] = detailRows.length > 0
+        ? [
+            { wch: 6 },
+            { wch: 18 },
+            { wch: 14 },
+            { wch: 14 },
+            { wch: 18 },
+            { wch: 28 },
+            { wch: 28 },
+            { wch: 10 },
+            { wch: 12 },
+            { wch: 18 },
+            { wch: 14 },
+            { wch: 16 },
+            { wch: 18 },
+            { wch: 18 },
+            { wch: 16 },
+        ]
+        : [{ wch: 48 }];
+    XLSX.utils.book_append_sheet(wb, wsDetail, detailSheetName);
+
+    const itemRows = monthRecords
+        .flatMap((rec) =>
+            (rec.orders || []).flatMap((po) => {
+                const statusLabel = isPoReceivedStatus(po) ? 'Received (RI)' : (po.status || 'Pending');
+                return (po.items || []).map((it) => {
+                    const qty = Number(it.qty ?? it.quantity ?? 0);
+                    const price = Number(it.unit_price || 0);
+                    const disc = Number(it.discount_percent ?? it.disc_percent ?? 0);
+                    const subtotal = qty * price * (1 - disc / 100);
+                    return {
+                        'Periode Bulan': rec.label,
+                        'PO Date': extractCleanDate(po) || '-',
+                        'No. PO': po.po_number || '-',
+                        Supplier: po.customer_name || po.supplier_name || '-',
+                        'Part Number': it.part_number || '-',
+                        Deskripsi: it.description || '-',
+                        Qty: qty,
+                        Satuan: it.unit || 'PCS',
+                        'Harga Satuan (Rp)': price,
+                        'Disc (%)': disc,
+                        Pajak: it.tax_code ? String(it.tax_code).toUpperCase() : '-',
+                        'Subtotal (Rp)': subtotal,
+                        'Status PO': statusLabel,
+                    };
+                });
+            })
+        )
+        .map((row, idx) => ({ No: idx + 1, ...row }));
+
+    const wsItems = XLSX.utils.json_to_sheet(
+        itemRows.length > 0 ? itemRows : [{ Info: emptyText }]
+    );
+    wsItems['!cols'] = itemRows.length > 0
+        ? [
+            { wch: 6 },
+            { wch: 18 },
+            { wch: 14 },
+            { wch: 18 },
+            { wch: 26 },
+            { wch: 20 },
+            { wch: 34 },
+            { wch: 10 },
+            { wch: 10 },
+            { wch: 18 },
+            { wch: 10 },
+            { wch: 8 },
+            { wch: 18 },
+            { wch: 16 },
+        ]
+        : [{ wch: 48 }];
+    XLSX.utils.book_append_sheet(wb, wsItems, itemSheetName);
+
+    XLSX.writeFile(wb, fileName);
+}
+
 const createEmptyForm = (poList = [], targetDate = '') => {
     const date = String(targetDate || '').trim() || getTodayLocalDate();
     return {
@@ -701,6 +823,82 @@ export default function POList() {
         }
         return records;
     }, [purchaseOrders, selectedHistoryYear, currentYear, currentMonth]);
+
+    const handleExportYearlyExcel = () => {
+        try {
+            const recapRows = monthlyHistoryRecords.map((rec) => ({
+                'Periode Bulan': rec.label,
+                'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+                'Total PO': rec.totalPo,
+                'Sudah Diterima': rec.receivedCount,
+                Pending: rec.pendingCount,
+                'Total Item': rec.totalItems,
+                'Total Nominal PO (Rp)': rec.totalAmount,
+            }));
+
+            const totalPo = monthlyHistoryRecords.reduce((sum, r) => sum + r.totalPo, 0);
+            const totalReceived = monthlyHistoryRecords.reduce((sum, r) => sum + r.receivedCount, 0);
+            const totalPending = monthlyHistoryRecords.reduce((sum, r) => sum + r.pendingCount, 0);
+            const totalItems = monthlyHistoryRecords.reduce((sum, r) => sum + r.totalItems, 0);
+            const totalAmount = monthlyHistoryRecords.reduce((sum, r) => sum + r.totalAmount, 0);
+
+            recapRows.push({
+                'Periode Bulan': `TOTAL ${selectedHistoryYear}`,
+                'Status Periode': '-',
+                'Total PO': totalPo,
+                'Sudah Diterima': totalReceived,
+                Pending: totalPending,
+                'Total Item': totalItems,
+                'Total Nominal PO (Rp)': totalAmount,
+            });
+
+            exportPoExcelFile({
+                fileName: `Rekap_Purchase_Order_${selectedHistoryYear}.xlsx`,
+                recapSheetName: `Rekap ${selectedHistoryYear}`,
+                detailSheetName: `Rincian PO ${selectedHistoryYear}`,
+                itemSheetName: `Detail Item ${selectedHistoryYear}`,
+                recapRows,
+                monthRecords: monthlyHistoryRecords,
+                emptyText: `Belum ada data Purchase Order di tahun ${selectedHistoryYear}.`,
+            });
+
+            swalSuccess('Berhasil', `Rekap Excel tahun ${selectedHistoryYear} berhasil diunduh!`);
+        } catch (err) {
+            console.error('Gagal export Excel PO:', err);
+            swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+        }
+    };
+
+    const handleExportMonthExcel = (rec) => {
+        if (!rec) return;
+        try {
+            const recapRows = [{
+                'Periode Bulan': rec.label,
+                'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+                'Total PO': rec.totalPo,
+                'Sudah Diterima': rec.receivedCount,
+                Pending: rec.pendingCount,
+                'Total Item': rec.totalItems,
+                'Total Nominal PO (Rp)': rec.totalAmount,
+            }];
+
+            const safeLabel = String(rec.label).replace(/\s+/g, '_');
+            exportPoExcelFile({
+                fileName: `Purchase_Order_${safeLabel}.xlsx`,
+                recapSheetName: 'Rekap',
+                detailSheetName: 'Rincian PO',
+                itemSheetName: 'Detail Item',
+                recapRows,
+                monthRecords: [rec],
+                emptyText: `Belum ada data Purchase Order pada bulan ${rec.label}.`,
+            });
+
+            swalSuccess('Berhasil', `Excel ${rec.label} berhasil diunduh!`);
+        } catch (err) {
+            console.error('Gagal export Excel PO bulanan:', err);
+            swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+        }
+    };
 
     useEffect(() => {
         cleanupBlockingOverlays();
@@ -1453,7 +1651,7 @@ export default function POList() {
                             </p>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
                             <select
                                 value={selectedHistoryYear}
@@ -1461,7 +1659,7 @@ export default function POList() {
                                     setSelectedHistoryYear(Number(e.target.value));
                                     setSelectedHistoryMonthKey(null);
                                 }}
-                                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
+                                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
                             >
                                 {availableYears.map((yr) => (
                                     <option key={yr} value={yr}>
@@ -1469,6 +1667,16 @@ export default function POList() {
                                     </option>
                                 ))}
                             </select>
+
+                            <button
+                                type="button"
+                                onClick={handleExportYearlyExcel}
+                                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold transition cursor-pointer"
+                                title={`Export rekap Excel tahun ${selectedHistoryYear}`}
+                            >
+                                <FileSpreadsheet className="h-4 w-4" />
+                                <span>Export Excel</span>
+                            </button>
                         </div>
                     </div>
 
@@ -1525,22 +1733,38 @@ export default function POList() {
                                                     Rp {rec.totalAmount.toLocaleString('id-ID')}
                                                 </td>
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setSelectedHistoryMonthKey(isSelected ? null : rec.key);
-                                                        }}
-                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
-                                                    >
-                                                        <FileText className="h-3.5 w-3.5" />
-                                                        <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
-                                                        <ChevronRight
-                                                            className={`h-3.5 w-3.5 transition-transform ${
-                                                                isSelected ? 'rotate-90' : ''
-                                                            }`}
-                                                        />
-                                                    </button>
+                                                    <div className="inline-flex items-center gap-2">
+                                                        <button
+                                                            type="button"
+                                                            disabled={rec.totalPo === 0}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                handleExportMonthExcel(rec);
+                                                            }}
+                                                            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+                                                            title={`Export Excel ${rec.label}`}
+                                                        >
+                                                            <FileSpreadsheet className="h-3.5 w-3.5" />
+                                                            <span>Excel</span>
+                                                        </button>
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setSelectedHistoryMonthKey(isSelected ? null : rec.key);
+                                                            }}
+                                                            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                                                        >
+                                                            <FileText className="h-3.5 w-3.5" />
+                                                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                                                            <ChevronRight
+                                                                className={`h-3.5 w-3.5 transition-transform ${
+                                                                    isSelected ? 'rotate-90' : ''
+                                                                }`}
+                                                            />
+                                                        </button>
+                                                    </div>
                                                 </td>
                                             </tr>
 
@@ -1557,13 +1781,24 @@ export default function POList() {
                                                                         Total {rec.totalPo} dokumen PO ({rec.totalItems} item) • Nilai Keseluruhan: Rp {rec.totalAmount.toLocaleString('id-ID')}
                                                                     </p>
                                                                 </div>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setSelectedHistoryMonthKey(null)}
-                                                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
-                                                                >
-                                                                    Tutup
-                                                                </button>
+                                                                <div className="flex items-center gap-2">
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={rec.totalPo === 0}
+                                                                        onClick={() => handleExportMonthExcel(rec)}
+                                                                        className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-2.5 py-1 rounded transition cursor-pointer"
+                                                                    >
+                                                                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                                                                        <span>Export Bulan Ini</span>
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setSelectedHistoryMonthKey(null)}
+                                                                        className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
+                                                                    >
+                                                                        Tutup
+                                                                    </button>
+                                                                </div>
                                                             </div>
 
                                                             {rec.orders.length === 0 ? (

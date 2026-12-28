@@ -1,9 +1,10 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import api from '../services/api';
 import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
 import {
     PlusCircle, X, Trash2, Plus, Printer,
-    List, History, Calendar, ChevronRight, FileText,
+    List, History, Calendar, ChevronRight, FileText, FileSpreadsheet,
     Eye, Pencil, Search, Clock, CheckCircle2, ChevronDown, AlertCircle
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
@@ -370,6 +371,126 @@ const normalizeInvoiceForPrint = (inv = {}) => {
         grand: Number(grand),
     };
 };
+
+function exportPiExcelFile({
+    fileName,
+    recapSheetName,
+    detailSheetName,
+    itemSheetName,
+    recapRows,
+    monthRecords,
+    emptyText,
+}) {
+    const wb = XLSX.utils.book_new();
+
+    const wsRecap = XLSX.utils.json_to_sheet(recapRows);
+    wsRecap['!cols'] = [
+        { wch: 20 },
+        { wch: 18 },
+        { wch: 14 },
+        { wch: 10 },
+        { wch: 14 },
+        { wch: 20 },
+        { wch: 22 },
+        { wch: 20 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsRecap, recapSheetName);
+
+    const detailRows = monthRecords
+        .flatMap((rec) =>
+            (rec.items || []).map((inv) => {
+                const norm = normalizeInvoiceForPrint(inv);
+                const cleanDueDate = String(inv?.due_date || '').slice(0, 10) || '-';
+                return {
+                    'Periode Bulan': rec.label,
+                    'Tanggal Invoice': extractCleanDate(inv) || '-',
+                    'Jatuh Tempo': cleanDueDate,
+                    'No. Invoice': norm.number,
+                    Supplier: norm.partyName,
+                    'Ref. PO': norm.refPo,
+                    'Sub Total (Rp)': Math.round(norm.subTotal),
+                    'PPN (%)': norm.taxPct,
+                    'PPN (Rp)': Math.round(norm.tax),
+                    'Grand Total (Rp)': Math.round(norm.grand),
+                    Status: inv.status || 'UNPAID',
+                    Catatan: inv.notes || '-',
+                };
+            })
+        )
+        .map((row, idx) => ({ No: idx + 1, ...row }));
+
+    const wsDetail = XLSX.utils.json_to_sheet(
+        detailRows.length > 0 ? detailRows : [{ Info: emptyText }]
+    );
+    wsDetail['!cols'] = detailRows.length > 0
+        ? [
+            { wch: 6 },
+            { wch: 18 },
+            { wch: 15 },
+            { wch: 14 },
+            { wch: 18 },
+            { wch: 26 },
+            { wch: 18 },
+            { wch: 18 },
+            { wch: 10 },
+            { wch: 16 },
+            { wch: 18 },
+            { wch: 14 },
+            { wch: 30 },
+        ]
+        : [{ wch: 48 }];
+    XLSX.utils.book_append_sheet(wb, wsDetail, detailSheetName);
+
+    const itemRows = monthRecords
+        .flatMap((rec) =>
+            (rec.items || []).flatMap((inv) => {
+                const norm = normalizeInvoiceForPrint(inv);
+                const cleanDate = extractCleanDate(inv) || '-';
+                const statusLabel = inv.status || 'UNPAID';
+                return norm.items.map((it) => ({
+                    'Periode Bulan': rec.label,
+                    'Tanggal Invoice': cleanDate,
+                    'No. Invoice': norm.number,
+                    Supplier: norm.partyName,
+                    'Ref. PO': norm.refPo,
+                    'Part Number': it.code || '-',
+                    'Deskripsi Barang': it.name || '-',
+                    Qty: it.qty,
+                    Satuan: it.unit || 'PCS',
+                    'Harga Satuan (Rp)': Math.round(it.price),
+                    'Disc (%)': it.disc,
+                    'Total (Rp)': Math.round(it.total),
+                    'Status Invoice': statusLabel,
+                }));
+            })
+        )
+        .map((row, idx) => ({ No: idx + 1, ...row }));
+
+    const wsItems = XLSX.utils.json_to_sheet(
+        itemRows.length > 0 ? itemRows : [{ Info: emptyText }]
+    );
+    wsItems['!cols'] = itemRows.length > 0
+        ? [
+            { wch: 6 },
+            { wch: 18 },
+            { wch: 15 },
+            { wch: 18 },
+            { wch: 26 },
+            { wch: 18 },
+            { wch: 20 },
+            { wch: 34 },
+            { wch: 10 },
+            { wch: 10 },
+            { wch: 18 },
+            { wch: 10 },
+            { wch: 18 },
+            { wch: 14 },
+        ]
+        : [{ wch: 48 }];
+    XLSX.utils.book_append_sheet(wb, wsItems, itemSheetName);
+
+    XLSX.writeFile(wb, fileName);
+}
 
 const PRINT_INVOICE_STYLE = `
     @media screen {
@@ -752,6 +873,7 @@ export default function PurchaseInvoice() {
         }
     });
     const [loading, setLoading] = useState(false);
+    const [exporting, setExporting] = useState(false);
 
     const [activeTab, setActiveTab] = useState('list');
     const [monthFilter, setMonthFilter] = useState('ALL');
@@ -962,8 +1084,11 @@ export default function PurchaseInvoice() {
         for (let m = maxMonth; m >= 1; m -= 1) {
             const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
             const list = grouped.get(key) || [];
-            const paidCount = list.filter((inv) => isInvoicePaid(inv)).length;
+            const paidItems = list.filter(isInvoicePaid);
+            const paidCount = paidItems.length;
             const totalAmount = list.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
+            const paidAmount = paidItems.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
+            const unpaidAmount = totalAmount - paidAmount;
 
             records.push({
                 key,
@@ -975,6 +1100,8 @@ export default function PurchaseInvoice() {
                 totalInv: list.length,
                 paidCount,
                 unpaidCount: list.length - paidCount,
+                paidAmount,
+                unpaidAmount,
                 totalAmount,
             });
         }
@@ -1186,6 +1313,108 @@ export default function PurchaseInvoice() {
             }
         }
         return inv;
+    };
+
+    const hydrateInvoicesForExport = async (monthRecords) => {
+        return Promise.all(
+            monthRecords.map(async (rec) => {
+                const hydratedItems = await Promise.all(
+                    (rec.items || []).map((inv) => hydrateInvoiceRecord(inv))
+                );
+                return { ...rec, items: hydratedItems };
+            })
+        );
+    };
+
+    const handleExportYearlyExcel = async () => {
+        if (exporting) return;
+        setExporting(true);
+        try {
+            const hydratedRecords = await hydrateInvoicesForExport(monthlyHistoryRecords);
+
+            const recapRows = hydratedRecords.map((rec) => ({
+                'Periode Bulan': rec.label,
+                'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+                'Total Invoice': rec.totalInv,
+                Lunas: rec.paidCount,
+                'Belum Lunas': rec.unpaidCount,
+                'Total Lunas (Rp)': Math.round(rec.paidAmount),
+                'Total Belum Lunas (Rp)': Math.round(rec.unpaidAmount),
+                'Total Tagihan (Rp)': Math.round(rec.totalAmount),
+            }));
+
+            const totalInv = hydratedRecords.reduce((sum, r) => sum + r.totalInv, 0);
+            const totalPaidCount = hydratedRecords.reduce((sum, r) => sum + r.paidCount, 0);
+            const totalUnpaidCount = hydratedRecords.reduce((sum, r) => sum + r.unpaidCount, 0);
+            const totalPaidAmount = hydratedRecords.reduce((sum, r) => sum + r.paidAmount, 0);
+            const totalUnpaidAmount = hydratedRecords.reduce((sum, r) => sum + r.unpaidAmount, 0);
+            const totalAmount = hydratedRecords.reduce((sum, r) => sum + r.totalAmount, 0);
+
+            recapRows.push({
+                'Periode Bulan': `TOTAL ${selectedHistoryYear}`,
+                'Status Periode': '-',
+                'Total Invoice': totalInv,
+                Lunas: totalPaidCount,
+                'Belum Lunas': totalUnpaidCount,
+                'Total Lunas (Rp)': Math.round(totalPaidAmount),
+                'Total Belum Lunas (Rp)': Math.round(totalUnpaidAmount),
+                'Total Tagihan (Rp)': Math.round(totalAmount),
+            });
+
+            exportPiExcelFile({
+                fileName: `Rekap_Purchase_Invoice_${selectedHistoryYear}.xlsx`,
+                recapSheetName: `Rekap ${selectedHistoryYear}`,
+                detailSheetName: `Rincian PI ${selectedHistoryYear}`,
+                itemSheetName: `Detail Item ${selectedHistoryYear}`,
+                recapRows,
+                monthRecords: hydratedRecords,
+                emptyText: `Belum ada data Purchase Invoice di tahun ${selectedHistoryYear}.`,
+            });
+
+            swalSuccess('Berhasil', `Rekap Excel tahun ${selectedHistoryYear} berhasil diunduh!`);
+        } catch (err) {
+            console.error('Gagal export Excel PI:', err);
+            swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+        } finally {
+            setExporting(false);
+        }
+    };
+
+    const handleExportMonthExcel = async (rec) => {
+        if (!rec || exporting) return;
+        setExporting(true);
+        try {
+            const [hydratedRec] = await hydrateInvoicesForExport([rec]);
+
+            const recapRows = [{
+                'Periode Bulan': hydratedRec.label,
+                'Status Periode': hydratedRec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+                'Total Invoice': hydratedRec.totalInv,
+                Lunas: hydratedRec.paidCount,
+                'Belum Lunas': hydratedRec.unpaidCount,
+                'Total Lunas (Rp)': Math.round(hydratedRec.paidAmount),
+                'Total Belum Lunas (Rp)': Math.round(hydratedRec.unpaidAmount),
+                'Total Tagihan (Rp)': Math.round(hydratedRec.totalAmount),
+            }];
+
+            const safeLabel = String(hydratedRec.label).replace(/\s+/g, '_');
+            exportPiExcelFile({
+                fileName: `Purchase_Invoice_${safeLabel}.xlsx`,
+                recapSheetName: 'Rekap',
+                detailSheetName: 'Rincian PI',
+                itemSheetName: 'Detail Item',
+                recapRows,
+                monthRecords: [hydratedRec],
+                emptyText: `Belum ada data Purchase Invoice pada bulan ${hydratedRec.label}.`,
+            });
+
+            swalSuccess('Berhasil', `Excel ${hydratedRec.label} berhasil diunduh!`);
+        } catch (err) {
+            console.error('Gagal export Excel PI bulanan:', err);
+            swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+        } finally {
+            setExporting(false);
+        }
     };
 
     const openCreateModal = () => {
@@ -1896,7 +2125,7 @@ export default function PurchaseInvoice() {
                             </p>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
                             <select
                                 value={selectedHistoryYear}
@@ -1904,12 +2133,23 @@ export default function PurchaseInvoice() {
                                     setSelectedHistoryYear(Number(e.target.value));
                                     setExpandedHistoryMonthKey(null);
                                 }}
-                                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
+                                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
                             >
                                 {availableYears.map((yr) => (
                                     <option key={yr} value={yr}>{yr}</option>
                                 ))}
                             </select>
+
+                            <button
+                                type="button"
+                                onClick={handleExportYearlyExcel}
+                                disabled={exporting}
+                                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-semibold transition cursor-pointer"
+                                title={`Export rekap Excel tahun ${selectedHistoryYear}`}
+                            >
+                                <FileSpreadsheet className="h-4 w-4" />
+                                <span>{exporting ? 'Menyiapkan...' : 'Export Excel'}</span>
+                            </button>
                         </div>
                     </div>
 
@@ -1966,18 +2206,34 @@ export default function PurchaseInvoice() {
                                                     {formatRupiah(rec.totalAmount)}
                                                 </td>
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setExpandedHistoryMonthKey(isSelected ? null : rec.key);
-                                                        }}
-                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
-                                                    >
-                                                        <FileText className="h-3.5 w-3.5" />
-                                                        <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
-                                                        <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
-                                                    </button>
+                                                    <div className="inline-flex items-center gap-2">
+                                                        <button
+                                                            type="button"
+                                                            disabled={rec.totalInv === 0 || exporting}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                handleExportMonthExcel(rec);
+                                                            }}
+                                                            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+                                                            title={`Export Excel ${rec.label}`}
+                                                        >
+                                                            <FileSpreadsheet className="h-3.5 w-3.5" />
+                                                            <span>Excel</span>
+                                                        </button>
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                                                            }}
+                                                            className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                                                        >
+                                                            <FileText className="h-3.5 w-3.5" />
+                                                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                                                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                                                        </button>
+                                                    </div>
                                                 </td>
                                             </tr>
 
@@ -1994,13 +2250,24 @@ export default function PurchaseInvoice() {
                                                                         Total {rec.totalInv} faktur • Nilai Tagihan: {formatRupiah(rec.totalAmount)}
                                                                     </p>
                                                                 </div>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setExpandedHistoryMonthKey(null)}
-                                                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
-                                                                >
-                                                                    Tutup
-                                                                </button>
+                                                                <div className="flex items-center gap-2">
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={rec.totalInv === 0 || exporting}
+                                                                        onClick={() => handleExportMonthExcel(rec)}
+                                                                        className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-2.5 py-1 rounded transition cursor-pointer"
+                                                                    >
+                                                                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                                                                        <span>Export Bulan Ini</span>
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setExpandedHistoryMonthKey(null)}
+                                                                        className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
+                                                                    >
+                                                                        Tutup
+                                                                    </button>
+                                                                </div>
                                                             </div>
 
                                                             {rec.items.length === 0 ? (

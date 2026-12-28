@@ -1,12 +1,13 @@
 ﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Search, Plus, MoreVertical, ArrowLeft, Save, Trash2, Printer, CheckCircle2, Box,
-  Calendar, List, History, ChevronRight, FileText, RefreshCw, Send,
+  Calendar, List, History, ChevronRight, FileSpreadsheet, FileText, RefreshCw, Send,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import api from '../services/api';
-import { swalConfirm, swalError, swalToast } from '../utils/swal';
+import { swalConfirm, swalError, swalSuccess, swalToast } from '../utils/swal';
 
 const MR_STORAGE_KEY = 'aldigens_material_release';
 const WO_STORAGE_KEY = 'aldigens_wo';
@@ -94,6 +95,138 @@ const readLocalList = (key) => {
 const newMrNumber = () =>
   `MR-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
+function exportMrExcelFile({
+  fileName,
+  recapSheetName,
+  detailSheetName,
+  materialSheetName,
+  recapRows,
+  monthRecords,
+  emptyText,
+}) {
+  const wb = XLSX.utils.book_new();
+
+  const wsRecap = XLSX.utils.json_to_sheet(recapRows);
+  wsRecap['!cols'] = [
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 15 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 22 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsRecap, recapSheetName);
+
+  const detailRows = monthRecords
+    .flatMap((rec) =>
+      (rec.items || []).flatMap((mr) => {
+        const mats = mr.materials || [];
+        if (mats.length === 0) {
+          return [{
+            'Periode Bulan': rec.label,
+            Tanggal: extractCleanDate(mr) || '-',
+            'No. Pengeluaran': mr.mrNo || '-',
+            'Ref. WO': mr.refWO || '-',
+            PIC: mr.pic || '-',
+            Status: mr.status || 'Draft',
+            'Part Number': '-',
+            'Deskripsi Komponen': '-',
+            Kuantitas: 0,
+            Satuan: '-',
+          }];
+        }
+        return mats.map((m) => ({
+          'Periode Bulan': rec.label,
+          Tanggal: extractCleanDate(mr) || '-',
+          'No. Pengeluaran': mr.mrNo || '-',
+          'Ref. WO': mr.refWO || '-',
+          PIC: mr.pic || '-',
+          Status: mr.status || 'Draft',
+          'Part Number': m.part_number || '-',
+          'Deskripsi Komponen': m.desc || '-',
+          Kuantitas: Number(m.qty || 0),
+          Satuan: m.unit || 'PCS',
+        }));
+      })
+    )
+    .map((row, idx) => ({ No: idx + 1, ...row }));
+
+  const wsDetail = XLSX.utils.json_to_sheet(
+    detailRows.length > 0 ? detailRows : [{ Info: emptyText }]
+  );
+  wsDetail['!cols'] = detailRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 30 },
+      { wch: 12 },
+      { wch: 10 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsDetail, detailSheetName);
+
+  const matMap = new Map();
+  monthRecords.forEach((rec) => {
+    (rec.items || []).forEach((mr) => {
+      (mr.materials || []).forEach((m) => {
+        const partNo = String(m.part_number || '-').trim();
+        const desc = String(m.desc || 'Material').trim();
+        const unit = String(m.unit || 'PCS').trim();
+        const key = `${partNo.toLowerCase()}::${desc.toLowerCase()}::${unit.toLowerCase()}`;
+        const prev = matMap.get(key) || {
+          partNo,
+          desc,
+          unit,
+          docCount: 0,
+          totalQty: 0,
+          lastDate: '',
+        };
+        prev.docCount += 1;
+        prev.totalQty += Number(m.qty || 0);
+        const d = extractCleanDate(mr);
+        if (d >= prev.lastDate) prev.lastDate = d;
+        matMap.set(key, prev);
+      });
+    });
+  });
+
+  const matRows = Array.from(matMap.values())
+    .sort((a, b) => b.totalQty - a.totalQty)
+    .map((m, idx) => ({
+      No: idx + 1,
+      'Part Number': m.partNo,
+      'Deskripsi Komponen': m.desc,
+      Satuan: m.unit,
+      'Jumlah Dokumen MR': m.docCount,
+      'Total Kuantitas Keluar': m.totalQty,
+      'Tanggal Terakhir': m.lastDate || '-',
+    }));
+
+  const wsMat = XLSX.utils.json_to_sheet(
+    matRows.length > 0 ? matRows : [{ Info: emptyText }]
+  );
+  wsMat['!cols'] = matRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 18 },
+      { wch: 30 },
+      { wch: 10 },
+      { wch: 18 },
+      { wch: 22 },
+      { wch: 16 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsMat, materialSheetName);
+
+  XLSX.writeFile(wb, fileName);
+}
+
 export default function MaterialRelease() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
@@ -107,6 +240,7 @@ export default function MaterialRelease() {
   const [workOrders, setWorkOrders] = useState(() => readLocalList(WO_STORAGE_KEY));
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [formError, setFormError] = useState(null);
 
   // Tab & Filter Bulan
@@ -283,6 +417,80 @@ export default function MaterialRelease() {
     }
     return records;
   }, [materialReleases, selectedHistoryYear, currentYear, currentMonth]);
+
+  const handleExportYearlyExcel = () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = monthlyHistoryRecords.map((rec) => ({
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Total Dokumen': rec.totalDocs,
+        Dikeluarkan: rec.issuedCount,
+        Draft: rec.draftCount,
+        'Total Qty Komponen': `${rec.totalQtyOut} Item (${rec.totalItemLines} baris)`,
+      }));
+
+      recapRows.push({
+        'Periode Bulan': `TOTAL ${selectedHistoryYear}`,
+        'Status Periode': '-',
+        'Total Dokumen': monthlyHistoryRecords.reduce((s, r) => s + r.totalDocs, 0),
+        Dikeluarkan: monthlyHistoryRecords.reduce((s, r) => s + r.issuedCount, 0),
+        Draft: monthlyHistoryRecords.reduce((s, r) => s + r.draftCount, 0),
+        'Total Qty Komponen': `${monthlyHistoryRecords.reduce((s, r) => s + r.totalQtyOut, 0)} Item (${monthlyHistoryRecords.reduce((s, r) => s + r.totalItemLines, 0)} baris)`,
+      });
+
+      exportMrExcelFile({
+        fileName: `Rekap_MaterialRelease_${selectedHistoryYear}.xlsx`,
+        recapSheetName: `Rekap ${selectedHistoryYear}`,
+        detailSheetName: `Rincian MR ${selectedHistoryYear}`,
+        materialSheetName: `Per Komponen ${selectedHistoryYear}`,
+        recapRows,
+        monthRecords: monthlyHistoryRecords,
+        emptyText: `Belum ada data Material Release di tahun ${selectedHistoryYear}.`,
+      });
+
+      swalSuccess('Berhasil', `Rekap Excel tahun ${selectedHistoryYear} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel MR:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportMonthExcel = (rec) => {
+    if (!rec || exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = [{
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Total Dokumen': rec.totalDocs,
+        Dikeluarkan: rec.issuedCount,
+        Draft: rec.draftCount,
+        'Total Qty Komponen': `${rec.totalQtyOut} Item (${rec.totalItemLines} baris)`,
+      }];
+
+      const safeLabel = String(rec.label).replace(/\s+/g, '_');
+      exportMrExcelFile({
+        fileName: `MaterialRelease_${safeLabel}.xlsx`,
+        recapSheetName: 'Rekap',
+        detailSheetName: 'Rincian MR',
+        materialSheetName: 'Per Komponen',
+        recapRows,
+        monthRecords: [rec],
+        emptyText: `Belum ada data Material Release pada bulan ${rec.label}.`,
+      });
+
+      swalSuccess('Berhasil', `Excel ${rec.label} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel bulanan MR:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const getStatusBadge = (status) => {
     switch (status) {
@@ -529,7 +737,7 @@ export default function MaterialRelease() {
           <meta charset="utf-8" />
           <title>Material Release - ${escHtml(item.mrNo)}</title>
           <style>
-            * { box-sizing: border-box; }
+- { box-sizing: border-box; }
             body { font-family: Arial, sans-serif; font-size: 11px; padding: 20px; color: #000; }
             h2, h3 { text-align: center; margin: 2px; }
             table { width: 100%; border-collapse: collapse; margin-top: 15px; }
@@ -931,7 +1139,7 @@ export default function MaterialRelease() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <span className="text-xs font-semibold text-slate-500 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
@@ -945,6 +1153,17 @@ export default function MaterialRelease() {
                   <option key={yr} value={yr}>{yr}</option>
                 ))}
               </select>
+
+              <button
+                type="button"
+                onClick={handleExportYearlyExcel}
+                disabled={exporting}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-semibold transition cursor-pointer"
+                title={`Export rekap Excel tahun ${selectedHistoryYear}`}
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>{exporting ? 'Menyiapkan...' : 'Export Excel'}</span>
+              </button>
             </div>
           </div>
 
@@ -1001,18 +1220,34 @@ export default function MaterialRelease() {
                           {rec.totalQtyOut} Item ({rec.totalItemLines} baris)
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-600 dark:text-blue-300 transition cursor-pointer"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
-                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
-                          </button>
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={rec.totalDocs === 0 || exporting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleExportMonthExcel(rec);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+                              title={`Export Excel ${rec.label}`}
+                            >
+                              <FileSpreadsheet className="h-3.5 w-3.5" />
+                              <span>Excel</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-3 py-1 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 text-blue-600 dark:text-blue-300 transition cursor-pointer"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                              <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
@@ -1029,13 +1264,24 @@ export default function MaterialRelease() {
                                     Total {rec.totalDocs} dokumen MR • Dikeluarkan: {rec.issuedCount} • Total Kuantitas Keluar: {rec.totalQtyOut}
                                   </p>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 cursor-pointer"
-                                >
-                                  Tutup
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={rec.totalDocs === 0 || exporting}
+                                    onClick={() => handleExportMonthExcel(rec)}
+                                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-2.5 py-1 rounded transition cursor-pointer"
+                                  >
+                                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                                    <span>Export Bulan Ini</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedHistoryMonthKey(null)}
+                                    className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                                  >
+                                    Tutup
+                                  </button>
+                                </div>
                               </div>
 
                               {rec.items.length === 0 ? (

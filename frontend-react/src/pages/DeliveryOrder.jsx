@@ -1,12 +1,13 @@
 ﻿import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Truck, Plus, PlusCircle, ArrowLeft, Save, Trash2, Printer, Package, RefreshCw,
   Calendar, CheckCircle2, BadgeCheck, Factory, AlertTriangle, Wrench,
-  List, History, ChevronRight, FileText, Search, Eye, X, Clock,
+  List, History, ChevronRight, FileText, FileSpreadsheet, Search, Eye, X, Clock,
 } from 'lucide-react';
 import api, { approveDeliveryOrder } from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
-import { swalConfirm, swalError, swalToast } from '../utils/swal';
+import { swalConfirm, swalError, swalSuccess, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 
@@ -161,7 +162,7 @@ const statusBadgeClass = (status) => {
 
 const PRINT_DO_STYLE = `
   @page { size: A4 portrait; margin: 0; }
-  * { box-sizing: border-box; }
+- { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
   body { font-family: Arial, Helvetica, sans-serif; font-size: 10px; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .page { padding: 10mm 14mm; }
@@ -316,6 +317,118 @@ ${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(
 </html>`;
 }
 
+function exportDeliveryOrderExcelFile({
+  fileName,
+  recapSheetName,
+  detailSheetName,
+  customerSheetName,
+  recapRows,
+  monthRecords,
+  emptyText,
+}) {
+  const wb = XLSX.utils.book_new();
+
+  const wsRecap = XLSX.utils.json_to_sheet(recapRows);
+  wsRecap['!cols'] = [
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 20 },
+    { wch: 20 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsRecap, recapSheetName);
+
+  const detailRows = monthRecords
+    .flatMap((rec) =>
+      (rec.items || []).map((dItem) => ({
+        'Periode Bulan': rec.label,
+        Tanggal: extractCleanDate(dItem) || '-',
+        'No. DO': dItem.do_number || '-',
+        'Ref. SO': dItem.so_number || '-',
+        'Reff PO No': dItem.ref_po || '-',
+        Pelanggan: dItem.customer_name || '-',
+        Gudang: dItem.warehouse || '-',
+        'Dikirim Oleh': dItem.vehicle_number || dItem.driver_name || '-',
+        Status: dItem.status || '-',
+        'Total Qty Dikirim': sumDoQty(dItem),
+        Keterangan: dItem.notes || '-',
+      }))
+    )
+    .map((row, idx) => ({ No: idx + 1, ...row }));
+
+  const wsDetail = XLSX.utils.json_to_sheet(
+    detailRows.length > 0 ? detailRows : [{ Info: emptyText }]
+  );
+  wsDetail['!cols'] = detailRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 28 },
+      { wch: 20 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 30 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsDetail, detailSheetName);
+
+  const customerMap = new Map();
+  monthRecords.forEach((rec) => {
+    (rec.items || []).forEach((dItem) => {
+      const name = String(dItem.customer_name || 'Tanpa Nama Pelanggan').trim();
+      const key = name.toLowerCase();
+      const prev = customerMap.get(key) || {
+        customerName: name,
+        totalDO: 0,
+        approvedDO: 0,
+        totalQty: 0,
+        lastDate: '',
+      };
+      const doDate = extractCleanDate(dItem);
+      prev.totalDO += 1;
+      if (['approved', 'delivered', 'invoiced'].includes(normKey(dItem.status))) {
+        prev.approvedDO += 1;
+      }
+      prev.totalQty += sumDoQty(dItem);
+      if (doDate >= prev.lastDate) prev.lastDate = doDate;
+      customerMap.set(key, prev);
+    });
+  });
+
+  const customerRows = Array.from(customerMap.values())
+    .sort((a, b) => b.totalQty - a.totalQty)
+    .map((c, idx) => ({
+      No: idx + 1,
+      'Nama Pelanggan': c.customerName,
+      'Jumlah DO': c.totalDO,
+      'Approved / Invoiced': c.approvedDO,
+      'Total Qty Dikirim': c.totalQty,
+      'Tanggal Terakhir': c.lastDate || '-',
+    }));
+
+  const wsCustomer = XLSX.utils.json_to_sheet(
+    customerRows.length > 0 ? customerRows : [{ Info: emptyText }]
+  );
+  wsCustomer['!cols'] = customerRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 30 },
+      { wch: 12 },
+      { wch: 20 },
+      { wch: 18 },
+      { wch: 16 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsCustomer, customerSheetName);
+
+  XLSX.writeFile(wb, fileName);
+}
+
 export default function DeliveryOrder() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
@@ -331,6 +444,7 @@ export default function DeliveryOrder() {
   const [selectedDO, setSelectedDO] = useState(null);
   const [saving, setSaving] = useState(false);
   const [approving, setApproving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -462,6 +576,77 @@ export default function DeliveryOrder() {
     }
     return records;
   }, [deliveryOrders, selectedHistoryYear, currentYear, currentMonth]);
+
+  const handleExportYearlyExcel = () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = monthlyHistoryRecords.map((rec) => ({
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Jumlah DO': rec.totalDO,
+        'Approved / Invoiced': rec.approvedCount,
+        'Total Qty Dikirim': rec.totalQtySent,
+      }));
+
+      recapRows.push({
+        'Periode Bulan': `TOTAL ${selectedHistoryYear}`,
+        'Status Periode': '-',
+        'Jumlah DO': monthlyHistoryRecords.reduce((s, r) => s + r.totalDO, 0),
+        'Approved / Invoiced': monthlyHistoryRecords.reduce((s, r) => s + r.approvedCount, 0),
+        'Total Qty Dikirim': monthlyHistoryRecords.reduce((s, r) => s + r.totalQtySent, 0),
+      });
+
+      exportDeliveryOrderExcelFile({
+        fileName: `Rekap_Delivery_Order_${selectedHistoryYear}.xlsx`,
+        recapSheetName: `Rekap ${selectedHistoryYear}`,
+        detailSheetName: `Rincian DO ${selectedHistoryYear}`,
+        customerSheetName: `Per Pelanggan ${selectedHistoryYear}`,
+        recapRows,
+        monthRecords: monthlyHistoryRecords,
+        emptyText: `Belum ada data Delivery Order di tahun ${selectedHistoryYear}.`,
+      });
+
+      swalSuccess('Berhasil', `Rekap Excel tahun ${selectedHistoryYear} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel Delivery Order:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportMonthExcel = (rec) => {
+    if (!rec || exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = [{
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Jumlah DO': rec.totalDO,
+        'Approved / Invoiced': rec.approvedCount,
+        'Total Qty Dikirim': rec.totalQtySent,
+      }];
+
+      const safeLabel = String(rec.label).replace(/\s+/g, '_');
+      exportDeliveryOrderExcelFile({
+        fileName: `Delivery_Order_${safeLabel}.xlsx`,
+        recapSheetName: 'Rekap',
+        detailSheetName: 'Rincian DO',
+        customerSheetName: 'Per Pelanggan',
+        recapRows,
+        monthRecords: [rec],
+        emptyText: `Belum ada data Delivery Order pada bulan ${rec.label}.`,
+      });
+
+      swalSuccess('Berhasil', `Excel ${rec.label} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel bulanan Delivery Order:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const [formData, setFormData] = useState(() => {
     const today = new Date().toISOString().split('T')[0];
@@ -1778,7 +1963,7 @@ export default function DeliveryOrder() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
@@ -1786,12 +1971,23 @@ export default function DeliveryOrder() {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
                 ))}
               </select>
+
+              <button
+                type="button"
+                onClick={handleExportYearlyExcel}
+                disabled={exporting}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-semibold transition cursor-pointer"
+                title={`Export rekap Excel tahun ${selectedHistoryYear}`}
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>{exporting ? 'Menyiapkan...' : 'Export Excel'}</span>
+              </button>
             </div>
           </div>
 
@@ -1844,18 +2040,34 @@ export default function DeliveryOrder() {
                           {rec.totalQtySent.toLocaleString('id-ID')} Unit/Pcs
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
-                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
-                          </button>
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={rec.totalDO === 0 || exporting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleExportMonthExcel(rec);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+                              title={`Export Excel ${rec.label}`}
+                            >
+                              <FileSpreadsheet className="h-3.5 w-3.5" />
+                              <span>Excel</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                              <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
@@ -1872,13 +2084,24 @@ export default function DeliveryOrder() {
                                     Total {rec.totalDO} surat jalan • Total Qty Dikirim: {rec.totalQtySent.toLocaleString('id-ID')} Unit/Pcs
                                   </p>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
-                                >
-                                  Tutup
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={rec.totalDO === 0 || exporting}
+                                    onClick={() => handleExportMonthExcel(rec)}
+                                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-2.5 py-1 rounded transition cursor-pointer"
+                                  >
+                                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                                    <span>Export Bulan Ini</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedHistoryMonthKey(null)}
+                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
+                                  >
+                                    Tutup
+                                  </button>
+                                </div>
                               </div>
 
                               {rec.items.length === 0 ? (

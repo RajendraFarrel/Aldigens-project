@@ -1,12 +1,13 @@
 ﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Receipt, PlusCircle, ArrowLeft, Save, Edit3, Trash2, Printer,
   RefreshCw, Search, Eye, Wallet, Calendar, CheckCircle2,
-  List, History, ChevronRight, FileText, X,
+  List, History, ChevronRight, FileText, FileSpreadsheet, X,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
-import {
+import api, {
   getPurchasePayments,
   getPurchaseInvoices,
   createPurchasePayment,
@@ -18,15 +19,48 @@ import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
 
 const PP_STORAGE_KEY = 'aldigens_purchase_payments';
 const PI_STORAGE_KEY = 'aldigens_purchase_invoices';
+const SUPPLIER_STORAGE_KEY = 'aldigens_suppliers';
+
+const INACTIVE_INVOICE_STATUSES = ['cancelled', 'canceled', 'batal', 'void', 'rejected'];
+
+const PAYMENT_METHOD_OPTIONS = [
+  'Bank Permata (070.224.339-4)',
+  'Kas Kecil (Petty Cash)',
+  'Transfer Bank (BCA)',
+  'Transfer Bank (Mandiri)',
+  'Cek / Giro',
+];
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
+const safeReadStorage = (key, fallback = []) => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+    return Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const safeWriteStorage = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // abaikan jika kuota storage penuh / tidak tersedia
+  }
+};
+
 const isValidDbId = (id) => {
   const num = Number(id);
   return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const isInvoiceInactive = (inv) => {
+  const st = String(inv?.status || '').trim().toLowerCase();
+  return INACTIVE_INVOICE_STATUSES.includes(st);
 };
 
 const extractCleanDate = (item) => {
@@ -34,13 +68,102 @@ const extractCleanDate = (item) => {
   return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
 };
 
+const normalizePaymentRecord = (item = {}) => {
+  const paymentNo = String(item.paymentNo || item.payment_no || '').trim();
+  const vendorName = String(item.vendorName || item.vendor_name || item.supplier_name || item.supplier?.supplier_name || '').trim();
+  const paymentMethod = String(item.paymentMethod || item.payment_method || PAYMENT_METHOD_OPTIONS[0]).trim();
+  const invoiceRef = String(item.invoice_reference || item.invoice_no || item.invoice_number || '').trim();
+  const cleanDate = extractCleanDate(item);
+
+  return {
+    ...item,
+    paymentNo,
+    payment_no: paymentNo,
+    vendorName,
+    vendor_name: vendorName,
+    paymentMethod,
+    payment_method: paymentMethod,
+    invoice_reference: invoiceRef,
+    date: cleanDate,
+    amount: Number(item.amount || 0),
+    notes: item.notes ?? item.description ?? '',
+  };
+};
+
 const sortPaymentsLatest = (list = []) =>
   [...list].sort((a, b) => {
     const dateA = extractCleanDate(a);
     const dateB = extractCleanDate(b);
     if (dateA !== dateB) return dateB.localeCompare(dateA);
-    return Number(b?.id || 0) - Number(a?.id || 0);
+    const idA = isValidDbId(a?.id) ? Number(a.id) : 0;
+    const idB = isValidDbId(b?.id) ? Number(b.id) : 0;
+    if (idB !== idA) return idB - idA;
+    return String(b?.paymentNo || b?.payment_no || '').localeCompare(String(a?.paymentNo || a?.payment_no || ''));
   });
+
+const mergeAndSortPayments = (apiList = [], localList = [], trustApi = false) => {
+  const map = new Map();
+  const localByKey = new Map();
+
+  localList.forEach((raw) => {
+    const p = normalizePaymentRecord(raw);
+    const key = String(p.paymentNo || p.id || '').trim().toLowerCase();
+    if (key) localByKey.set(key, p);
+  });
+
+  apiList.forEach((raw) => {
+    const p = normalizePaymentRecord(raw);
+    const key = String(p.paymentNo || p.id || '').trim().toLowerCase();
+    if (!key) return;
+    const localMatch = localByKey.get(key);
+    map.set(key, {
+      ...(localMatch || {}),
+      ...p,
+    });
+  });
+
+  localList.forEach((raw) => {
+    const p = normalizePaymentRecord(raw);
+    if (trustApi && isValidDbId(p?.id)) return;
+    const key = String(p.paymentNo || p.id || '').trim().toLowerCase();
+    if (key && !map.has(key)) {
+      map.set(key, p);
+    }
+  });
+
+  return sortPaymentsLatest(Array.from(map.values()));
+};
+
+const mergeInvoices = (apiList = [], localList = [], trustApi = false) => {
+  const map = new Map();
+  const localByKey = new Map();
+
+  localList.forEach((inv) => {
+    const key = String(inv?.invoice_number || inv?.supplier_invoice_number || inv?.id || '').trim().toLowerCase();
+    if (key) localByKey.set(key, inv);
+  });
+
+  apiList.forEach((inv) => {
+    const key = String(inv?.invoice_number || inv?.supplier_invoice_number || inv?.id || '').trim().toLowerCase();
+    if (!key) return;
+    const localMatch = localByKey.get(key);
+    const apiItems = inv.items || inv.details || inv.lines || [];
+    const localItems = localMatch?.items || localMatch?.details || localMatch?.lines || [];
+    map.set(key, {
+      ...(localMatch || {}),
+      ...inv,
+      items: Array.isArray(apiItems) && apiItems.length > 0 ? apiItems : localItems,
+    });
+  });
+
+  localList.forEach((inv) => {
+    if (trustApi && isValidDbId(inv?.id)) return;
+    const key = String(inv?.invoice_number || inv?.supplier_invoice_number || inv?.id || '').trim().toLowerCase();
+    if (key && !map.has(key)) map.set(key, inv);
+  });
+
+  return Array.from(map.values());
+};
 
 const extractYearMonth = (value) => {
   const m = String(value || '').match(/^(\d{4})-(\d{2})/);
@@ -54,6 +177,106 @@ const formatMonthLabel = (ymKey) => {
   return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
 };
 
+const formatRupiah = (n) =>
+  `Rp ${Math.round(Number(n || 0)).toLocaleString('id-ID')}`;
+
+const getInvoiceTotal = (inv) =>
+  Number(inv?.grand_total ?? inv?.total_amount ?? inv?.amount ?? 0);
+
+const getInvoiceNumber = (inv) =>
+  String(inv?.invoice_number || inv?.supplier_invoice_number || '').trim();
+
+const getInvoiceSupplierName = (inv) =>
+  String(inv?.supplier?.supplier_name || inv?.supplier_name || 'Supplier').trim();
+
+const matchesInvoiceRef = (inv, ref) => {
+  const cleanRef = String(ref || '').trim().toLowerCase();
+  if (!cleanRef) return false;
+  const invNo = String(inv?.invoice_number || '').trim().toLowerCase();
+  const supNo = String(inv?.supplier_invoice_number || '').trim().toLowerCase();
+  return invNo === cleanRef || supNo === cleanRef;
+};
+
+const buildPaidByInvoiceMap = (payments = [], excludeId = null) => {
+  const map = new Map();
+  payments.forEach((raw) => {
+    const p = normalizePaymentRecord(raw);
+    if (excludeId != null && String(p.id) === String(excludeId)) return;
+    const refKey = String(p.invoice_reference || '').trim().toLowerCase();
+    if (!refKey) return;
+    map.set(refKey, (map.get(refKey) || 0) + Number(p.amount || 0));
+  });
+  return map;
+};
+
+const getPaidForInvoiceFromMap = (inv, paidMap) => {
+  const invKey = String(inv?.invoice_number || '').trim().toLowerCase();
+  const supKey = String(inv?.supplier_invoice_number || '').trim().toLowerCase();
+  const primary = invKey ? (paidMap.get(invKey) || 0) : 0;
+  const alt = supKey && supKey !== invKey ? (paidMap.get(supKey) || 0) : 0;
+  const hasMappedEntry = (invKey && paidMap.has(invKey)) || (supKey && paidMap.has(supKey));
+  return { mappedPaid: primary + alt, hasMappedEntry };
+};
+
+const generatePaymentNumber = (dateStr, existingPayments = []) => {
+  const fallbackDate = new Date().toISOString().split('T')[0];
+  const match = String(dateStr || fallbackDate).match(/^(\d{4})-(\d{2})/);
+  const now = new Date();
+  const yy = match ? match[1].slice(2) : String(now.getFullYear()).slice(2);
+  const mm = match ? match[2] : String(now.getMonth() + 1).padStart(2, '0');
+  const prefix = `PP-${yy}${mm}`;
+
+  let maxSeq = 0;
+  existingPayments.forEach((p) => {
+    const text = String(p?.paymentNo || p?.payment_no || '').trim().toUpperCase();
+    if (text.startsWith(prefix)) {
+      const seqPart = text.slice(prefix.length).replace(/^[-/\s]+/, '');
+      if (/^\d+$/.test(seqPart)) {
+        maxSeq = Math.max(maxSeq, Number(seqPart));
+      }
+    }
+  });
+
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+};
+
+const createEmptyForm = (existingPayments = []) => {
+  const today = new Date().toISOString().split('T')[0];
+  return {
+    paymentNo: generatePaymentNumber(today, existingPayments),
+    date: today,
+    invoice_id: '',
+    invoice_reference: '',
+    vendorName: '',
+    paymentMethod: PAYMENT_METHOD_OPTIONS[0],
+    invoiceTotal: 0,
+    alreadyPaid: 0,
+    remainingBalance: 0,
+    amount: '',
+    notes: '',
+  };
+};
+
+function terbilang(nilai) {
+  const angka = Math.round(Math.abs(Number(nilai) || 0));
+  if (angka === 0) return 'Nol Rupiah';
+  const huruf = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
+  const bagi = (n) => {
+    if (n < 12) return ' ' + huruf[n];
+    if (n < 20) return bagi(n - 10) + ' Belas';
+    if (n < 100) return bagi(Math.floor(n / 10)) + ' Puluh' + bagi(n % 10);
+    if (n < 200) return ' Seratus' + bagi(n - 100);
+    if (n < 1000) return bagi(Math.floor(n / 100)) + ' Ratus' + bagi(n % 100);
+    if (n < 2000) return ' Seribu' + bagi(n - 1000);
+    if (n < 1000000) return bagi(Math.floor(n / 1000)) + ' Ribu' + bagi(n % 1000);
+    if (n < 1000000000) return bagi(Math.floor(n / 1000000)) + ' Juta' + bagi(n % 1000000);
+    if (n < 1000000000000) return bagi(Math.floor(n / 1000000000)) + ' Miliar' + bagi(n % 1000000000);
+    if (n < 1000000000000000) return bagi(Math.floor(n / 1000000000000)) + ' Triliun' + bagi(n % 1000000000000);
+    return '';
+  };
+  return bagi(angka).trim() + ' Rupiah';
+}
+
 const PRINT_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
   address: ['Ruko Bekasi Mas Blok C-25', 'Jl. Jend Ahmad Yani, Margajaya', 'Bekasi Selatan - 17141'],
@@ -62,48 +285,95 @@ const PRINT_SIGNER = { name: 'KHAFID YUSUF', title: 'Direktur' };
 
 const pEsc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const pFmt = (n) => Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 0 });
+const pFmtRp = (n) => Math.round(Number(n || 0)).toLocaleString('id-ID');
 
-function buildPaymentVoucherHtml(item, { autoPrint = false, logoUrl = '' } = {}) {
-  const pNo = item.paymentNo || item.payment_no || '-';
-  const vName = item.vendorName || item.vendor_name || '-';
-  const pMethod = item.paymentMethod || item.payment_method || '-';
-  const invRef = item.invoice_reference || '-';
+const PRINT_PAYMENT_STYLE = `
+  @media screen {
+    #aldigens-print-root { display: none !important; }
+  }
+  @media print {
+    @page { size: A4 portrait; margin: 12mm 15mm; }
+    body > *:not(#aldigens-print-root) { display: none !important; }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #fff !important;
+      visibility: visible !important;
+      height: auto !important;
+      overflow: visible !important;
+    }
+    #aldigens-print-root,
+    #aldigens-print-root * {
+      visibility: visible !important;
+      opacity: 1 !important;
+      box-sizing: border-box;
+    }
+    #aldigens-print-root {
+      display: block !important;
+      position: static !important;
+      width: 100% !important;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11px;
+      color: #000;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    #aldigens-print-root .head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 2px solid #000;
+      padding-bottom: 10px;
+    }
+    #aldigens-print-root .logo { width: 58mm; height: auto; display: block; margin-bottom: 4px; }
+    #aldigens-print-root .co-name { font-weight: 700; font-size: 12px; }
+    #aldigens-print-root .co-addr { line-height: 1.4; font-size: 10px; }
+    #aldigens-print-root .head-right { text-align: right; padding-top: 6mm; }
+    #aldigens-print-root .doc-title { font-size: 16px; font-weight: 700; text-decoration: underline; }
+    #aldigens-print-root .doc-no { font-size: 12px; font-weight: 700; margin-top: 3px; }
+    #aldigens-print-root .box { margin-top: 14px; border: 1px solid #000; padding: 12px; }
+    #aldigens-print-root .row { display: flex; padding: 5px 0; border-bottom: 1px dashed #ccc; }
+    #aldigens-print-root .row:last-child { border-bottom: none; }
+    #aldigens-print-root .lbl { width: 185px; font-weight: 700; }
+    #aldigens-print-root .val { flex: 1; }
+    #aldigens-print-root .amount-box {
+      margin-top: 14px;
+      border: 2px solid #000;
+      background: #f3f4f6;
+      padding: 10px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    #aldigens-print-root .terbilang {
+      margin-top: 6px;
+      font-size: 10.5px;
+      font-style: italic;
+    }
+    #aldigens-print-root .sign-wrap {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 28px;
+      text-align: center;
+      page-break-inside: avoid;
+    }
+    #aldigens-print-root .sign-col { width: 45%; }
+    #aldigens-print-root .space { height: 20mm; }
+    #aldigens-print-root .line { border-top: 1px dashed #000; width: 52mm; margin: 2px auto; }
+  }
+`;
+
+function buildPaymentVoucherHtml(rawItem, { logoUrl = '' } = {}) {
+  const item = normalizePaymentRecord(rawItem);
   const amount = Number(item.amount || 0);
 
   const logoTag = logoUrl
     ? `<img class="logo" src="${pEsc(logoUrl)}" alt="PT. Aldigens Putera Persada" onerror="this.style.display='none'" />`
     : '';
 
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Purchase Payment ${pEsc(pNo)}</title>
-  <style>
-    @page { size: A4 portrait; margin: 12mm 15mm; }
-    * { box-sizing: border-box; }
-    body { font-family: Arial, Helvetica, sans-serif; font-size: 11px; color: #000; margin: 0; }
-    .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #000; padding-bottom: 10px; }
-    .logo { width: 58mm; height: auto; display: block; margin-bottom: 4px; }
-    .co-name { font-weight: 700; font-size: 12px; }
-    .co-addr { line-height: 1.4; font-size: 10px; }
-    .head-right { text-align: right; padding-top: 6mm; }
-    .doc-title { font-size: 16px; font-weight: 700; text-decoration: underline; }
-    .doc-no { font-size: 12px; font-weight: 700; margin-top: 3px; }
-    .box { margin-top: 14px; border: 1px solid #000; padding: 12px; }
-    .row { display: flex; padding: 5px 0; border-bottom: 1px dashed #ccc; }
-    .row:last-child { border-bottom: none; }
-    .lbl { width: 185px; font-weight: 700; }
-    .val { flex: 1; }
-    .amount-box { margin-top: 14px; border: 2px solid #000; background: #f3f4f6; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 700; }
-    .sign-wrap { display: flex; justify-content: space-between; margin-top: 28px; text-align: center; }
-    .sign-col { width: 45%; }
-    .space { height: 20mm; }
-    .line { border-top: 1px dashed #000; width: 52mm; margin: 2px auto; }
-  </style>
-</head>
-<body>
+  return `
   <div class="head">
     <div>
       ${logoTag}
@@ -112,29 +382,30 @@ function buildPaymentVoucherHtml(item, { autoPrint = false, logoUrl = '' } = {})
     </div>
     <div class="head-right">
       <div class="doc-title">BUKTI PENGELUARAN KAS / BANK</div>
-      <div class="doc-no">No. ${pEsc(pNo)}</div>
+      <div class="doc-no">No. ${pEsc(item.paymentNo || '-')}</div>
     </div>
   </div>
 
   <div class="box">
-    <div class="row"><div class="lbl">Tanggal Pembayaran</div><div class="val">: ${pEsc(extractCleanDate(item))}</div></div>
-    <div class="row"><div class="lbl">Dibayarkan Kepada (Supplier)</div><div class="val">: <strong>${pEsc(vName)}</strong></div></div>
-    <div class="row"><div class="lbl">Referensi Purchase Invoice</div><div class="val">: ${pEsc(invRef)}</div></div>
-    <div class="row"><div class="lbl">Akun Kas / Bank Keluar</div><div class="val">: ${pEsc(pMethod)}</div></div>
+    <div class="row"><div class="lbl">Tanggal Pembayaran</div><div class="val">: ${pEsc(extractCleanDate(item) || '-')}</div></div>
+    <div class="row"><div class="lbl">Dibayarkan Kepada (Supplier)</div><div class="val">: <strong>${pEsc(item.vendorName || '-')}</strong></div></div>
+    <div class="row"><div class="lbl">Referensi Purchase Invoice</div><div class="val">: ${pEsc(item.invoice_reference || '-')}</div></div>
+    <div class="row"><div class="lbl">Akun Kas / Bank Keluar</div><div class="val">: ${pEsc(item.paymentMethod || '-')}</div></div>
     <div class="row"><div class="lbl">Keterangan</div><div class="val">: ${pEsc(item.notes || '-')}</div></div>
   </div>
 
   <div class="amount-box">
     <span>TOTAL DIBAYARKAN :</span>
-    <span>Rp ${pFmt(amount)}</span>
+    <span>Rp ${pFmtRp(amount)}</span>
   </div>
+  <div class="terbilang">Terbilang: ${pEsc(terbilang(amount))}</div>
 
   <div class="sign-wrap">
     <div class="sign-col">
       <div>Penerima / Supplier,</div>
       <div class="space"></div>
       <div class="line"></div>
-      <div>${pEsc(vName)}</div>
+      <div>${pEsc(item.vendorName || '-')}</div>
     </div>
     <div class="sign-col">
       <div>${pEsc(PRINT_COMPANY.name)}</div>
@@ -143,10 +414,192 @@ function buildPaymentVoucherHtml(item, { autoPrint = false, logoUrl = '' } = {})
       <div class="line"></div>
       <div>${pEsc(PRINT_SIGNER.title)}</div>
     </div>
-  </div>
-  ${autoPrint ? '<script>window.onload = function () { window.focus(); setTimeout(function () { window.print(); }, 400); };</script>' : ''}
-</body>
-</html>`;
+  </div>`;
+}
+
+function cleanupBlockingOverlays() {
+  document.querySelectorAll('.swal2-container').forEach((el) => el.remove());
+  document.body.classList.remove('swal2-shown', 'swal2-height-auto', 'swal2-no-backdrop');
+  document.body.style.overflow = '';
+  document.body.style.paddingRight = '';
+}
+
+function printPaymentDocument(item, logoUrl) {
+  cleanupBlockingOverlays();
+
+  let printRoot = document.getElementById('aldigens-print-root');
+  if (!printRoot) {
+    printRoot = document.createElement('div');
+    printRoot.id = 'aldigens-print-root';
+    printRoot.setAttribute('data-gramm', 'false');
+    printRoot.setAttribute('data-gramm_editor', 'false');
+    document.body.appendChild(printRoot);
+  }
+
+  printRoot.innerHTML = buildPaymentVoucherHtml(item, { logoUrl });
+
+  const disabledRules = [];
+  const disablePrintRules = (rules) => {
+    for (const rule of Array.from(rules || [])) {
+      if (rule.type === CSSRule.MEDIA_RULE && rule.conditionText?.includes('print')) {
+        disabledRules.push({ rule, media: rule.media.mediaText });
+        rule.media.mediaText = 'not all';
+      } else if (rule.cssRules) {
+        disablePrintRules(rule.cssRules);
+      }
+    }
+  };
+
+  for (const sheet of Array.from(document.styleSheets)) {
+    if (sheet.ownerNode?.id === 'aldigens-print-style') continue;
+    try {
+      disablePrintRules(sheet.cssRules);
+    } catch {
+      // abaikan stylesheet cross-origin
+    }
+  }
+
+  let styleEl = document.getElementById('aldigens-print-style');
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = 'aldigens-print-style';
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent = PRINT_PAYMENT_STYLE;
+
+  const restore = () => {
+    disabledRules.forEach(({ rule, media }) => {
+      rule.media.mediaText = media;
+    });
+    window.removeEventListener('afterprint', restore);
+  };
+  window.addEventListener('afterprint', restore);
+
+  let printed = false;
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
+    window.print();
+  };
+
+  const img = printRoot.querySelector('img.logo');
+  if (img && !img.complete) {
+    img.onload = triggerPrint;
+    img.onerror = triggerPrint;
+    setTimeout(triggerPrint, 300);
+  } else {
+    requestAnimationFrame(triggerPrint);
+  }
+}
+
+function exportPaymentExcelFile({
+  fileName,
+  recapSheetName,
+  detailSheetName,
+  vendorSheetName,
+  recapRows,
+  monthRecords,
+  emptyText,
+}) {
+  const wb = XLSX.utils.book_new();
+
+  const wsRecap = XLSX.utils.json_to_sheet(recapRows);
+  wsRecap['!cols'] = [
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 24 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsRecap, recapSheetName);
+
+  const detailRows = monthRecords
+    .flatMap((rec) =>
+      (rec.items || []).map((raw) => {
+        const pay = normalizePaymentRecord(raw);
+        return {
+          'Periode Bulan': rec.label,
+          'Tanggal Bayar': extractCleanDate(pay) || '-',
+          'No. Payment': pay.paymentNo || '-',
+          Supplier: pay.vendorName || '-',
+          'Ref. Invoice': pay.invoice_reference || '-',
+          'Akun Kas / Bank': pay.paymentMethod || '-',
+          'Nominal Dibayar (Rp)': Math.round(Number(pay.amount || 0)),
+          Keterangan: pay.notes || '-',
+        };
+      })
+    )
+    .map((row, idx) => ({ No: idx + 1, ...row }));
+
+  const wsDetail = XLSX.utils.json_to_sheet(
+    detailRows.length > 0 ? detailRows : [{ Info: emptyText }]
+  );
+  wsDetail['!cols'] = detailRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 28 },
+      { wch: 18 },
+      { wch: 28 },
+      { wch: 22 },
+      { wch: 36 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsDetail, detailSheetName);
+
+  const vendorMap = new Map();
+  monthRecords.forEach((rec) => {
+    (rec.items || []).forEach((raw) => {
+      const pay = normalizePaymentRecord(raw);
+      const name = pay.vendorName || 'Tanpa Nama Supplier';
+      const key = name.toLowerCase();
+      const prev = vendorMap.get(key) || {
+        vendorName: name,
+        txCount: 0,
+        lastDate: '',
+        lastMethod: pay.paymentMethod || '-',
+        totalAmount: 0,
+      };
+      const payDate = extractCleanDate(pay);
+      prev.txCount += 1;
+      prev.totalAmount += Number(pay.amount || 0);
+      if (payDate >= prev.lastDate) {
+        prev.lastDate = payDate;
+        prev.lastMethod = pay.paymentMethod || prev.lastMethod;
+      }
+      vendorMap.set(key, prev);
+    });
+  });
+
+  const vendorRows = Array.from(vendorMap.values())
+    .sort((a, b) => b.totalAmount - a.totalAmount)
+    .map((v, idx) => ({
+      No: idx + 1,
+      'Nama Supplier': v.vendorName,
+      'Total Transaksi': v.txCount,
+      'Tanggal Terakhir': v.lastDate || '-',
+      'Akun Terakhir': v.lastMethod,
+      'Total Dibayar (Rp)': Math.round(v.totalAmount),
+    }));
+
+  const wsVendor = XLSX.utils.json_to_sheet(
+    vendorRows.length > 0 ? vendorRows : [{ Info: emptyText }]
+  );
+  wsVendor['!cols'] = vendorRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 30 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 28 },
+      { wch: 22 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsVendor, vendorSheetName);
+
+  XLSX.writeFile(wb, fileName);
 }
 
 export default function PurchasePayment() {
@@ -161,89 +614,67 @@ export default function PurchasePayment() {
   const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
 
   const [editingId, setEditingId] = useState(null);
+  const [isManualPaymentNo, setIsManualPaymentNo] = useState(false);
   const [selectedPayment, setSelectedPayment] = useState(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
-  const [payments, setPayments] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? sortPaymentsLatest(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [allInvoices, setAllInvoices] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  const [payments, setPayments] = useState(() =>
+    sortPaymentsLatest(safeReadStorage(PP_STORAGE_KEY, []).map(normalizePaymentRecord))
+  );
+  const [allInvoices, setAllInvoices] = useState(() => safeReadStorage(PI_STORAGE_KEY, []));
+  const [suppliers, setSuppliers] = useState(() => safeReadStorage(SUPPLIER_STORAGE_KEY, []));
   const [error, setError] = useState('');
 
-  const [formData, setFormData] = useState({
-    paymentNo: `PP-${Math.floor(100000 + Math.random() * 900000)}`,
-    date: new Date().toISOString().split('T')[0],
-    invoice_id: '',
-    invoice_reference: '',
-    vendorName: '',
-    paymentMethod: 'Bank Permata (070.224.339-4)',
-    invoiceTotal: 0,
-    alreadyPaid: 0,
-    remainingBalance: 0,
-    amount: '',
-    notes: '',
-  });
+  const [formData, setFormData] = useState(() => createEmptyForm([]));
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (isInitial = false) => {
+    if (!isInitial) setLoading(true);
     setError('');
     try {
-      const [invRes, payRes] = await Promise.allSettled([
+      const [invRes, payRes, supRes] = await Promise.allSettled([
         getPurchaseInvoices(),
         getPurchasePayments(),
+        api.get('/suppliers', { timeout: 5000 }),
       ]);
 
-      const localInv = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
+      const localInv = safeReadStorage(PI_STORAGE_KEY, []);
       if (invRes.status === 'fulfilled') {
-        const rawInv = invRes.value?.data?.data ?? invRes.value?.data ?? invRes.value ?? [];
-        const apiInvList = Array.isArray(rawInv) ? rawInv : [];
-        const mergedInvMap = new Map();
-        (Array.isArray(localInv) ? localInv : []).forEach((inv) => {
-          const key = inv.invoice_number || inv.supplier_invoice_number || inv.id;
-          if (key) mergedInvMap.set(key, inv);
-        });
-        apiInvList.forEach((inv) => {
-          const key = inv.invoice_number || inv.supplier_invoice_number || inv.id;
-          if (key) mergedInvMap.set(key, inv);
-        });
-        const mergedInv = Array.from(mergedInvMap.values());
-        setAllInvoices(mergedInv);
-        localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(mergedInv));
+        const rawInv = invRes.value?.data?.data?.data ?? invRes.value?.data?.data ?? invRes.value?.data ?? invRes.value;
+        if (Array.isArray(rawInv)) {
+          const mergedInv = mergeInvoices(rawInv, localInv, true);
+          setAllInvoices(mergedInv);
+          safeWriteStorage(PI_STORAGE_KEY, mergedInv);
+        } else {
+          setAllInvoices(localInv);
+        }
       } else {
-        setAllInvoices(Array.isArray(localInv) ? localInv : []);
+        setAllInvoices(localInv);
       }
 
-      const localPay = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
+      const localPay = safeReadStorage(PP_STORAGE_KEY, []);
       if (payRes.status === 'fulfilled') {
-        const rawPay = payRes.value?.data?.data ?? payRes.value?.data ?? payRes.value ?? [];
-        const apiPayList = Array.isArray(rawPay) ? rawPay : [];
-        const mergedPayMap = new Map();
-        (Array.isArray(localPay) ? localPay : []).forEach((p) => {
-          const key = String(p.paymentNo || p.payment_no || p.id || '').trim().toLowerCase();
-          if (key) mergedPayMap.set(key, p);
-        });
-        apiPayList.forEach((p) => {
-          const key = String(p.paymentNo || p.payment_no || p.id || '').trim().toLowerCase();
-          if (key) mergedPayMap.set(key, p);
-        });
-        const mergedPay = sortPaymentsLatest(Array.from(mergedPayMap.values()));
-        setPayments(mergedPay);
-        localStorage.setItem(PP_STORAGE_KEY, JSON.stringify(mergedPay));
+        const rawPay = payRes.value?.data?.data?.data ?? payRes.value?.data?.data ?? payRes.value?.data ?? payRes.value;
+        if (Array.isArray(rawPay)) {
+          const mergedPay = mergeAndSortPayments(rawPay, localPay, true);
+          setPayments(mergedPay);
+          safeWriteStorage(PP_STORAGE_KEY, mergedPay);
+        } else {
+          setPayments(mergeAndSortPayments([], localPay, false));
+        }
       } else {
-        setPayments(Array.isArray(localPay) ? sortPaymentsLatest(localPay) : []);
+        setPayments(mergeAndSortPayments([], localPay, false));
+      }
+
+      if (supRes.status === 'fulfilled') {
+        const rawSup = supRes.value?.data?.data?.data ?? supRes.value?.data?.data ?? supRes.value?.data;
+        if (Array.isArray(rawSup) && rawSup.length > 0) {
+          setSuppliers(rawSup);
+          safeWriteStorage(SUPPLIER_STORAGE_KEY, rawSup);
+        }
+      } else {
+        setSuppliers(safeReadStorage(SUPPLIER_STORAGE_KEY, []));
       }
     } catch {
       setError('Gagal memuat data dari server.');
@@ -253,30 +684,25 @@ export default function PurchasePayment() {
   }, []);
 
   useEffect(() => {
-    loadData();
+    cleanupBlockingOverlays();
+    loadData(true);
   }, [loadData]);
 
-  const paidByInvoiceMap = useMemo(() => {
-    const map = {};
-    payments.forEach((p) => {
-      if (editingId && p.id === editingId) return;
-      const ref = String(p.invoice_reference || '').trim();
-      if (!ref) return;
-      map[ref] = (map[ref] || 0) + Number(p.amount || 0);
-    });
-    return map;
-  }, [payments, editingId]);
+  const paidByInvoiceMap = useMemo(
+    () => buildPaidByInvoiceMap(payments, editingId),
+    [payments, editingId]
+  );
 
   const unpaidInvoices = useMemo(() => {
     return allInvoices
+      .filter((inv) => !isInvoiceInactive(inv))
       .map((inv) => {
-        const invNo = inv.invoice_number || inv.supplier_invoice_number || '';
-        const altNo = inv.supplier_invoice_number || inv.invoice_number || '';
-        const total = Number(inv.grand_total ?? inv.total_amount ?? inv.amount ?? 0);
-        const mappedPaid = (paidByInvoiceMap[invNo] || 0) + (altNo !== invNo ? (paidByInvoiceMap[altNo] || 0) : 0);
-        const paid = mappedPaid > 0 ? mappedPaid : Number(inv.paid_amount || 0);
+        const invNo = getInvoiceNumber(inv);
+        const total = getInvoiceTotal(inv);
+        const { mappedPaid, hasMappedEntry } = getPaidForInvoiceFromMap(inv, paidByInvoiceMap);
+        const paid = hasMappedEntry ? mappedPaid : Number(inv.paid_amount || 0);
         const remaining = Math.max(0, total - paid);
-        const supplierName = inv.supplier?.supplier_name || inv.supplier_name || 'Supplier';
+        const supplierName = getInvoiceSupplierName(inv);
         return {
           ...inv,
           invoice_number: invNo,
@@ -287,10 +713,32 @@ export default function PurchasePayment() {
         };
       })
       .filter((inv) => {
-        const st = String(inv.status || '').toUpperCase();
+        const st = String(inv.status || '').trim().toUpperCase();
         return st !== 'PAID' && st !== 'LUNAS' && inv._remaining > 0;
       });
   }, [allInvoices, paidByInvoiceMap]);
+
+  const supplierOptions = useMemo(() => {
+    const map = new Map();
+    const register = (name) => {
+      const clean = String(name || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    };
+    suppliers.forEach((s) => register(s?.supplier_name));
+    allInvoices.forEach((inv) => register(getInvoiceSupplierName(inv)));
+    payments.forEach((p) => register(p?.vendorName || p?.vendor_name));
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [suppliers, allInvoices, payments]);
+
+  const paymentMethodSelectOptions = useMemo(() => {
+    const current = String(formData.paymentMethod || '').trim();
+    if (current && !PAYMENT_METHOD_OPTIONS.includes(current)) {
+      return [current, ...PAYMENT_METHOD_OPTIONS];
+    }
+    return PAYMENT_METHOD_OPTIONS;
+  }, [formData.paymentMethod]);
 
   const handleSelectInvoice = (invoiceNo) => {
     if (!invoiceNo) {
@@ -303,24 +751,29 @@ export default function PurchasePayment() {
         alreadyPaid: 0,
         remainingBalance: 0,
         amount: '',
-        notes: '',
+        notes: prev.notes.startsWith('Pembayaran Purchase Invoice ') ? '' : prev.notes,
       }));
       return;
     }
 
     const selectedInv = unpaidInvoices.find((inv) => inv.invoice_number === invoiceNo);
     if (selectedInv) {
-      setFormData((prev) => ({
-        ...prev,
-        invoice_id: selectedInv.id || '',
-        invoice_reference: selectedInv.invoice_number,
-        vendorName: selectedInv._supplierName,
-        invoiceTotal: selectedInv._total,
-        alreadyPaid: selectedInv._paid,
-        remainingBalance: selectedInv._remaining,
-        amount: selectedInv._remaining,
-        notes: `Pembayaran Purchase Invoice ${selectedInv.invoice_number} - ${selectedInv._supplierName}`,
-      }));
+      setFormData((prev) => {
+        const shouldReplaceNote = !prev.notes || prev.notes.startsWith('Pembayaran Purchase Invoice ');
+        return {
+          ...prev,
+          invoice_id: selectedInv.id || '',
+          invoice_reference: selectedInv.invoice_number,
+          vendorName: selectedInv._supplierName,
+          invoiceTotal: selectedInv._total,
+          alreadyPaid: selectedInv._paid,
+          remainingBalance: selectedInv._remaining,
+          amount: selectedInv._remaining,
+          notes: shouldReplaceNote
+            ? `Pembayaran Purchase Invoice ${selectedInv.invoice_number} - ${selectedInv._supplierName}`
+            : prev.notes,
+        };
+      });
       setError('');
     }
   };
@@ -334,21 +787,33 @@ export default function PurchasePayment() {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [payments]);
 
+  const monthFilteredPayments = useMemo(() => {
+    if (monthFilter === 'ALL') return payments;
+    return payments.filter((item) => extractYearMonth(extractCleanDate(item))?.key === monthFilter);
+  }, [payments, monthFilter]);
+
   const filteredPayments = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return payments.filter((item) => {
-      if (monthFilter !== 'ALL') {
-        const ym = extractYearMonth(extractCleanDate(item));
-        if (ym?.key !== monthFilter) return false;
-      }
-      if (!q) return true;
-      return (
-        String(item.paymentNo || item.payment_no || '').toLowerCase().includes(q) ||
-        String(item.vendorName || item.vendor_name || '').toLowerCase().includes(q) ||
-        String(item.invoice_reference || '').toLowerCase().includes(q)
-      );
-    });
-  }, [payments, searchTerm, monthFilter]);
+    if (!q) return monthFilteredPayments;
+    return monthFilteredPayments.filter((item) => (
+      String(item.paymentNo || item.payment_no || '').toLowerCase().includes(q) ||
+      String(item.vendorName || item.vendor_name || '').toLowerCase().includes(q) ||
+      String(item.invoice_reference || '').toLowerCase().includes(q) ||
+      String(item.paymentMethod || item.payment_method || '').toLowerCase().includes(q) ||
+      String(item.notes || '').toLowerCase().includes(q)
+    ));
+  }, [monthFilteredPayments, searchTerm]);
+
+  const kpiStats = useMemo(() => {
+    const totalPaid = monthFilteredPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const totalUnpaidDebt = unpaidInvoices.reduce((sum, inv) => sum + Number(inv._remaining || 0), 0);
+    return {
+      totalPaid,
+      totalTx: monthFilteredPayments.length,
+      totalUnpaidDebt,
+      unpaidCount: unpaidInvoices.length,
+    };
+  }, [monthFilteredPayments, unpaidInvoices]);
 
   const pagination = usePagination(filteredPayments, 10);
 
@@ -398,48 +863,73 @@ export default function PurchasePayment() {
     return records;
   }, [payments, selectedHistoryYear, currentYear, currentMonth]);
 
-  const handleInputChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
+  const syncLocalInvoicesFromPayments = (paymentList, refList = []) => {
+    const cleanRefs = refList
+      .map((r) => String(r || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (cleanRefs.length === 0) return;
+
+    const paidMap = buildPaidByInvoiceMap(paymentList, null);
+    const existingInv = safeReadStorage(PI_STORAGE_KEY, []);
+    const updatedInv = existingInv.map((inv) => {
+      const hit = cleanRefs.some((ref) => matchesInvoiceRef(inv, ref));
+      if (!hit || isInvoiceInactive(inv)) return inv;
+
+      const grand = getInvoiceTotal(inv);
+      const { mappedPaid } = getPaidForInvoiceFromMap(inv, paidMap);
+      let nextStatus = 'UNPAID';
+      if (grand > 0 && mappedPaid >= grand) {
+        nextStatus = 'PAID';
+      } else if (mappedPaid > 0) {
+        nextStatus = 'PARTIAL';
+      }
+      return { ...inv, status: nextStatus, paid_amount: mappedPaid };
+    });
+
+    safeWriteStorage(PI_STORAGE_KEY, updatedInv);
+    setAllInvoices(updatedInv);
+  };
 
   const handleOpenAddForm = () => {
     setEditingId(null);
+    setSelectedPayment(null);
+    setIsManualPaymentNo(false);
     setError('');
-    setFormData({
-      paymentNo: `PP-${Math.floor(100000 + Math.random() * 900000)}`,
-      date: new Date().toISOString().split('T')[0],
-      invoice_id: '',
-      invoice_reference: '',
-      vendorName: '',
-      paymentMethod: 'Bank Permata (070.224.339-4)',
-      invoiceTotal: 0,
-      alreadyPaid: 0,
-      remainingBalance: 0,
-      amount: '',
-      notes: '',
-    });
+    setFormData(createEmptyForm(payments));
     setViewMode('form');
+    loadData(true);
   };
 
-  const handleOpenEditForm = (item) => {
+  const handleOpenEditForm = (rawItem) => {
+    const item = normalizePaymentRecord(rawItem);
+    setSelectedPayment(null);
     setEditingId(item.id);
+    setIsManualPaymentNo(true);
     setError('');
-    const matchedInv = allInvoices.find(
-      (inv) =>
-        (inv.invoice_number && inv.invoice_number === item.invoice_reference) ||
-        (inv.supplier_invoice_number && inv.supplier_invoice_number === item.invoice_reference)
-    );
-    const total = Number(matchedInv?.grand_total ?? matchedInv?.amount ?? item.amount ?? 0);
-    const alreadyPaid = paidByInvoiceMap[item.invoice_reference] || 0;
+
+    const matchedInv = allInvoices.find((inv) => matchesInvoiceRef(inv, item.invoice_reference));
+    const paidMapExcludingSelf = buildPaidByInvoiceMap(payments, item.id);
+
+    const total = matchedInv ? getInvoiceTotal(matchedInv) : 0;
+    const { mappedPaid, hasMappedEntry } = matchedInv
+      ? getPaidForInvoiceFromMap(matchedInv, paidMapExcludingSelf)
+      : { mappedPaid: 0, hasMappedEntry: false };
+    const fallbackPriorPaid = matchedInv
+      ? Math.max(0, Number(matchedInv.paid_amount || 0) - Number(item.amount || 0))
+      : 0;
+    const alreadyPaid = hasMappedEntry ? mappedPaid : fallbackPriorPaid;
+    const remaining = matchedInv ? Math.max(0, total - alreadyPaid) : 0;
 
     setFormData({
-      paymentNo: item.paymentNo || item.payment_no || '',
+      paymentNo: item.paymentNo,
       date: extractCleanDate(item) || new Date().toISOString().split('T')[0],
       invoice_id: matchedInv?.id || '',
-      invoice_reference: item.invoice_reference || '',
-      vendorName: item.vendorName || item.vendor_name || '',
-      paymentMethod: item.paymentMethod || item.payment_method || 'Bank Permata (070.224.339-4)',
+      invoice_reference: item.invoice_reference,
+      vendorName: item.vendorName,
+      paymentMethod: item.paymentMethod || PAYMENT_METHOD_OPTIONS[0],
       invoiceTotal: total,
       alreadyPaid,
-      remainingBalance: Math.max(0, total - alreadyPaid),
+      remainingBalance: remaining,
       amount: item.amount || '',
       notes: item.notes || '',
     });
@@ -448,13 +938,21 @@ export default function PurchasePayment() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+
+    const cleanPaymentNo = formData.paymentNo.trim();
+    const cleanVendor = formData.vendorName.trim();
+    const cleanRef = formData.invoice_reference.trim();
     const payAmount = Number(formData.amount || 0);
 
+    if (!cleanPaymentNo || !cleanVendor) {
+      setError('Nomor payment dan nama supplier wajib diisi.');
+      return;
+    }
     if (payAmount <= 0) {
       setError('Nominal pembayaran harus lebih besar dari Rp 0.');
       return;
     }
-    if (formData.invoice_reference && formData.remainingBalance > 0 && payAmount > formData.remainingBalance + 1) {
+    if (cleanRef && formData.invoiceTotal > 0 && payAmount > formData.remainingBalance + 1) {
       setError(`Nominal melebihi sisa utang tagihan (${formatRupiah(formData.remainingBalance)}).`);
       return;
     }
@@ -462,155 +960,250 @@ export default function PurchasePayment() {
     setSaving(true);
     setError('');
 
-    const payload = {
-      paymentNo: formData.paymentNo,
-      payment_no: formData.paymentNo,
+    const apiPayload = {
+      paymentNo: cleanPaymentNo,
+      payment_no: cleanPaymentNo,
       date: formData.date,
-      invoice_reference: formData.invoice_reference,
-      vendorName: formData.vendorName,
-      vendor_name: formData.vendorName,
+      invoice_reference: cleanRef,
+      vendorName: cleanVendor,
+      vendor_name: cleanVendor,
       paymentMethod: formData.paymentMethod,
       payment_method: formData.paymentMethod,
       amount: payAmount,
-      notes: formData.notes,
+      notes: formData.notes.trim(),
     };
 
-    let savedRecord = {
-      ...payload,
-      id: editingId || Date.now(),
-    };
+    const previousRecord = editingId != null
+      ? payments.find((p) => String(p.id) === String(editingId))
+      : null;
+
+    let savedRecord = normalizePaymentRecord({
+      ...apiPayload,
+      id: editingId ?? `pp-${Date.now()}`,
+    });
+    let savedToApi = false;
 
     try {
-      if (editingId) {
+      if (editingId != null) {
         if (isValidDbId(editingId)) {
-          const res = await updatePurchasePayment(editingId, payload);
-          const updatedApi = res?.data?.data ?? res?.data;
-          if (updatedApi && typeof updatedApi === 'object') {
-            savedRecord = { ...savedRecord, ...updatedApi };
+          try {
+            const res = await updatePurchasePayment(editingId, apiPayload);
+            const updatedApi = res?.data?.data ?? res?.data;
+            if (updatedApi && typeof updatedApi === 'object' && !Array.isArray(updatedApi)) {
+              savedRecord = normalizePaymentRecord({ ...savedRecord, ...updatedApi });
+            }
+            savedToApi = true;
+          } catch (apiErr) {
+            if (apiErr?.response) throw apiErr;
+            savedToApi = false;
           }
         }
       } else {
-        const res = await createPurchasePayment(payload);
-        const createdApi = res?.data?.data ?? res?.data;
-        if (createdApi && typeof createdApi === 'object') {
-          savedRecord = { ...savedRecord, ...createdApi };
+        try {
+          const res = await createPurchasePayment(apiPayload);
+          const createdApi = res?.data?.data ?? res?.data;
+          if (createdApi && typeof createdApi === 'object' && !Array.isArray(createdApi)) {
+            savedRecord = normalizePaymentRecord({ ...savedRecord, ...createdApi });
+          }
+          savedToApi = true;
+        } catch (apiErr) {
+          if (apiErr?.response) throw apiErr;
+          savedToApi = false;
         }
       }
 
-      const existingPay = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
+      const existingPay = safeReadStorage(PP_STORAGE_KEY, []).map(normalizePaymentRecord);
       const updatedPay = sortPaymentsLatest(
-        editingId
-          ? (Array.isArray(existingPay) ? existingPay : []).map((p) => (p.id === editingId ? savedRecord : p))
-          : [savedRecord, ...(Array.isArray(existingPay) ? existingPay : [])]
+        editingId != null
+          ? [
+            savedRecord,
+            ...existingPay.filter(
+              (p) =>
+                String(p.id) !== String(editingId) &&
+                String(p.paymentNo).toLowerCase() !== String(savedRecord.paymentNo).toLowerCase()
+            ),
+          ]
+          : [
+            savedRecord,
+            ...existingPay.filter(
+              (p) => String(p.paymentNo).toLowerCase() !== String(savedRecord.paymentNo).toLowerCase()
+            ),
+          ]
       );
-      localStorage.setItem(PP_STORAGE_KEY, JSON.stringify(updatedPay));
+      safeWriteStorage(PP_STORAGE_KEY, updatedPay);
       setPayments(updatedPay);
 
-      if (formData.invoice_id || formData.invoice_reference) {
-        const totalPaidAfter = Number(formData.alreadyPaid || 0) + payAmount;
-        const nextStatus = totalPaidAfter >= Number(formData.invoiceTotal || 0) ? 'PAID' : 'PARTIAL';
+      syncLocalInvoicesFromPayments(updatedPay, [
+        cleanRef,
+        previousRecord?.invoice_reference,
+      ]);
 
-        const existingInv = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-        const updatedInv = (Array.isArray(existingInv) ? existingInv : []).map((inv) =>
-          (inv.id === formData.invoice_id ||
-            inv.invoice_number === formData.invoice_reference ||
-            inv.supplier_invoice_number === formData.invoice_reference)
-            ? { ...inv, status: nextStatus, paid_amount: totalPaidAfter }
-            : inv
-        );
-        localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedInv));
-        setAllInvoices(updatedInv);
+      if (editingId == null) {
+        pagination.setCurrentPage(1);
       }
+      setEditingId(null);
+      setIsManualPaymentNo(false);
+      setViewMode('list');
 
       swalSuccess(
-        editingId ? 'Pembayaran Diperbarui' : 'Pembayaran Tersimpan',
-        `${formData.paymentNo} sebesar ${formatRupiah(payAmount)} berhasil dicatat.`
+        editingId != null ? 'Pembayaran Diperbarui' : 'Pembayaran Tersimpan',
+        savedToApi
+          ? `${savedRecord.paymentNo} sebesar ${formatRupiah(payAmount)} berhasil dicatat.`
+          : `${savedRecord.paymentNo} sebesar ${formatRupiah(payAmount)} disimpan ke penyimpanan lokal.`
       );
-      await loadData();
-      setViewMode('list');
+      loadData(true);
     } catch (err) {
-      swalError(
-        'Gagal Menyimpan',
-        err.response?.data?.message || err.response?.data?.error || err.message || 'Terjadi kesalahan saat menyimpan.'
-      );
+      const validationErrors = err?.response?.data?.errors;
+      const msg = validationErrors
+        ? Object.values(validationErrors).flat().join(', ')
+        : (err?.response?.data?.message || err?.response?.data?.error || err?.message || 'Terjadi kesalahan saat menyimpan.');
+      swalError('Gagal Menyimpan', msg);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDelete = async (id) => {
-    const target = payments.find((p) => p.id === id);
+  const handleDelete = async (itemOrId) => {
+    const target =
+      typeof itemOrId === 'object'
+        ? normalizePaymentRecord(itemOrId)
+        : payments.find((p) => String(p.id) === String(itemOrId));
+    const targetId = target?.id ?? itemOrId;
+    const label = target?.paymentNo ? ` ${target.paymentNo}` : '';
+
     const ok = await swalConfirm({
       title: 'Hapus Bukti Pembayaran?',
-      text: `Bukti pembayaran ${target?.paymentNo || target?.payment_no || ''} akan dihapus.`,
+      text: `Bukti pembayaran${label} akan dihapus secara permanen.`,
       confirmText: 'Ya, Hapus',
       cancelText: 'Batal',
       icon: 'warning',
     });
+    cleanupBlockingOverlays();
     if (!ok) return;
 
     try {
-      if (isValidDbId(id)) {
-        await deletePurchasePayment(id);
-      }
-    } catch {
-      // lanjut hapus lokal
-    }
-
-    const existingPay = JSON.parse(localStorage.getItem(PP_STORAGE_KEY) || '[]');
-    const updatedPay = (Array.isArray(existingPay) ? existingPay : []).filter((p) => p.id !== id);
-    localStorage.setItem(PP_STORAGE_KEY, JSON.stringify(updatedPay));
-    setPayments(updatedPay);
-
-    if (target?.invoice_reference) {
-      const remainingPaidForInv = updatedPay
-        .filter((p) => p.invoice_reference === target.invoice_reference)
-        .reduce((sum, p) => sum + Number(p.amount || 0), 0);
-
-      const existingInv = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-      const updatedInv = (Array.isArray(existingInv) ? existingInv : []).map((inv) => {
-        if (
-          inv.invoice_number === target.invoice_reference ||
-          inv.supplier_invoice_number === target.invoice_reference
-        ) {
-          const grand = Number(inv.grand_total ?? inv.total_amount ?? inv.amount ?? 0);
-          const nextStatus = remainingPaidForInv <= 0 ? 'UNPAID' : remainingPaidForInv >= grand ? 'PAID' : 'PARTIAL';
-          return { ...inv, status: nextStatus, paid_amount: remainingPaidForInv };
+      if (isValidDbId(targetId)) {
+        try {
+          await deletePurchasePayment(targetId);
+        } catch (apiErr) {
+          if (apiErr?.response) throw apiErr;
         }
-        return inv;
-      });
-      localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedInv));
-      setAllInvoices(updatedInv);
-    }
+      }
 
-    swalSuccess('Terhapus', 'Data pembayaran pembelian berhasil dihapus.');
-    if (selectedPayment?.id === id) setSelectedPayment(null);
-    await loadData();
+      const existingPay = safeReadStorage(PP_STORAGE_KEY, []).map(normalizePaymentRecord);
+      const updatedPay = existingPay.filter((p) => String(p.id) !== String(targetId));
+      safeWriteStorage(PP_STORAGE_KEY, updatedPay);
+      setPayments(updatedPay);
+
+      if (target?.invoice_reference) {
+        syncLocalInvoicesFromPayments(updatedPay, [target.invoice_reference]);
+      }
+
+      if (selectedPayment && String(selectedPayment.id) === String(targetId)) {
+        setSelectedPayment(null);
+      }
+
+      swalSuccess('Terhapus', 'Data pembayaran pembelian berhasil dihapus.');
+      loadData(true);
+    } catch (err) {
+      swalError(
+        'Gagal Menghapus',
+        err?.response?.data?.message || err?.response?.data?.error || 'Bukti pembayaran gagal dihapus.'
+      );
+    }
   };
 
   const handlePrint = (item) => {
     if (!item) return;
     const logoUrl = new URL(logoPerusahaan, window.location.href).href;
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      swalError('Pop-up Diblokir', 'Izinkan pop-up pada browser untuk mencetak bukti pengeluaran kas.');
-      return;
-    }
-    printWindow.document.write(buildPaymentVoucherHtml(item, { autoPrint: true, logoUrl }));
-    printWindow.document.close();
+    printPaymentDocument(item, logoUrl);
   };
 
-  const formatRupiah = (n) =>
-    new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(n || 0);
+  const handleExportYearlyExcel = () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = monthlyHistoryRecords.map((rec) => ({
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Total Transaksi': rec.totalTx,
+        'Jumlah Supplier': rec.vendorCount,
+        'Total Pengeluaran (Rp)': Math.round(rec.totalAmount),
+      }));
 
-  const totalPaidAll = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-  const totalUnpaidDebt = unpaidInvoices.reduce((sum, inv) => sum + Number(inv._remaining || 0), 0);
+      recapRows.push({
+        'Periode Bulan': `TOTAL ${selectedHistoryYear}`,
+        'Status Periode': '-',
+        'Total Transaksi': monthlyHistoryRecords.reduce((s, r) => s + r.totalTx, 0),
+        'Jumlah Supplier': new Set(
+          monthlyHistoryRecords.flatMap((r) =>
+            r.items.map((p) => String(p.vendorName || p.vendor_name || '').trim().toLowerCase()).filter(Boolean)
+          )
+        ).size,
+        'Total Pengeluaran (Rp)': Math.round(monthlyHistoryRecords.reduce((s, r) => s + r.totalAmount, 0)),
+      });
+
+      exportPaymentExcelFile({
+        fileName: `Rekap_Purchase_Payment_${selectedHistoryYear}.xlsx`,
+        recapSheetName: `Rekap ${selectedHistoryYear}`,
+        detailSheetName: `Rincian Payment ${selectedHistoryYear}`,
+        vendorSheetName: `Per Supplier ${selectedHistoryYear}`,
+        recapRows,
+        monthRecords: monthlyHistoryRecords,
+        emptyText: `Belum ada data Purchase Payment di tahun ${selectedHistoryYear}.`,
+      });
+
+      swalSuccess('Berhasil', `Rekap Excel tahun ${selectedHistoryYear} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel Purchase Payment:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportMonthExcel = (rec) => {
+    if (!rec || exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = [{
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Total Transaksi': rec.totalTx,
+        'Jumlah Supplier': rec.vendorCount,
+        'Total Pengeluaran (Rp)': Math.round(rec.totalAmount),
+      }];
+
+      const safeLabel = String(rec.label).replace(/\s+/g, '_');
+      exportPaymentExcelFile({
+        fileName: `Purchase_Payment_${safeLabel}.xlsx`,
+        recapSheetName: 'Rekap',
+        detailSheetName: 'Rincian Payment',
+        vendorSheetName: 'Per Supplier',
+        recapRows,
+        monthRecords: [rec],
+        emptyText: `Belum ada data Purchase Payment pada bulan ${rec.label}.`,
+      });
+
+      swalSuccess('Berhasil', `Excel ${rec.label} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel bulanan Purchase Payment:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const liveAmountNum = Number(formData.amount || 0);
+  const remainingAfterPay = formData.invoiceTotal > 0
+    ? Math.max(0, formData.remainingBalance - liveAmountNum)
+    : 0;
 
   return (
     <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
       {viewMode === 'list' && !selectedPayment && (
         <>
-          {/* KPI Summary Cards & Search Bar (seragam dengan Purchase Invoice) */}
+          {/* KPI Summary Cards & Search Bar */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
               <div className="flex items-center justify-between">
@@ -621,10 +1214,11 @@ export default function PurchasePayment() {
               </div>
               <div className="mt-2">
                 <p className="text-2xl font-bold text-rose-500 dark:text-rose-400">
-                  {formatRupiah(totalPaidAll)}
+                  {formatRupiah(kpiStats.totalPaid)}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  {payments.length} transaksi pembayaran
+                  {kpiStats.totalTx} transaksi pembayaran
+                  {monthFilter !== 'ALL' ? ` (${formatMonthLabel(monthFilter)})` : ''}
                 </p>
               </div>
             </div>
@@ -638,10 +1232,10 @@ export default function PurchasePayment() {
               </div>
               <div className="mt-2">
                 <p className="text-2xl font-bold text-amber-500 dark:text-amber-400">
-                  {formatRupiah(totalUnpaidDebt)}
+                  {formatRupiah(kpiStats.totalUnpaidDebt)}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  {unpaidInvoices.length} invoice menunggu pelunasan
+                  {kpiStats.unpaidCount} invoice aktif menunggu pelunasan
                 </p>
               </div>
             </div>
@@ -740,7 +1334,7 @@ export default function PurchasePayment() {
 
               <button
                 type="button"
-                onClick={loadData}
+                onClick={() => loadData(false)}
                 className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
                 title="Muat ulang"
               >
@@ -767,14 +1361,19 @@ export default function PurchasePayment() {
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setViewMode('list')}
+                onClick={() => {
+                  setViewMode('list');
+                  setEditingId(null);
+                  setIsManualPaymentNo(false);
+                  setError('');
+                }}
                 className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
               >
                 <ArrowLeft className="h-5 w-5 text-slate-500 dark:text-slate-300" />
               </button>
               <div>
                 <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                  {editingId ? 'Edit Pembayaran Supplier' : 'Input Purchase Payment (Pengeluaran Kas/Bank)'}
+                  {editingId != null ? 'Edit Pembayaran Supplier' : 'Input Purchase Payment (Pengeluaran Kas/Bank)'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Pilih tagihan Purchase Invoice aktif untuk pelunasan penuh atau termin bertahap
@@ -795,15 +1394,36 @@ export default function PurchasePayment() {
           <form onSubmit={handleSave} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
               <div>
-                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
-                  No. Payment (PP) *
-                </label>
+                <div className="flex justify-between items-center mb-1.5">
+                  <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
+                    No. Payment (PP) *
+                  </label>
+                  {editingId == null && isManualPaymentNo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsManualPaymentNo(false);
+                        setFormData((prev) => ({
+                          ...prev,
+                          paymentNo: generatePaymentNumber(prev.date, payments),
+                        }));
+                      }}
+                      className="text-[11px] text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Reset Auto
+                    </button>
+                  )}
+                </div>
                 <input
                   required
                   type="text"
                   name="paymentNo"
+                  placeholder="PP-26120001"
                   value={formData.paymentNo}
-                  onChange={handleInputChange}
+                  onChange={(e) => {
+                    setIsManualPaymentNo(true);
+                    setFormData((prev) => ({ ...prev, paymentNo: e.target.value }));
+                  }}
                   className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-mono font-bold text-rose-600 dark:text-rose-400 outline-none focus:border-blue-500"
                 />
               </div>
@@ -817,7 +1437,17 @@ export default function PurchasePayment() {
                   type="date"
                   name="date"
                   value={formData.date}
-                  onChange={handleInputChange}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    setFormData((prev) => ({
+                      ...prev,
+                      date: nextDate,
+                      paymentNo:
+                        editingId == null && !isManualPaymentNo
+                          ? generatePaymentNumber(nextDate, payments)
+                          : prev.paymentNo,
+                    }));
+                  }}
                   className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
               </div>
@@ -829,10 +1459,17 @@ export default function PurchasePayment() {
                 <select
                   value={formData.invoice_reference}
                   onChange={(e) => handleSelectInvoice(e.target.value)}
-                  disabled={!!editingId}
+                  disabled={editingId != null}
                   className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer disabled:opacity-60"
                 >
                   <option value="">-- Pilih No. Purchase Invoice ({unpaidInvoices.length} aktif) --</option>
+                  {editingId != null &&
+                    formData.invoice_reference &&
+                    !unpaidInvoices.some((inv) => inv.invoice_number === formData.invoice_reference) && (
+                      <option value={formData.invoice_reference}>
+                        {formData.invoice_reference} - {formData.vendorName || 'Supplier'}
+                      </option>
+                  )}
                   {unpaidInvoices.map((inv, idx) => (
                     <option key={`${inv.invoice_number || inv.id}-${idx}`} value={inv.invoice_number}>
                       {inv.invoice_number} - {inv._supplierName} (Sisa: {formatRupiah(inv._remaining)})
@@ -848,12 +1485,18 @@ export default function PurchasePayment() {
                 <input
                   required
                   type="text"
+                  list="pp-supplier-options"
                   name="vendorName"
                   value={formData.vendorName}
-                  onChange={handleInputChange}
-                  placeholder="Nama Supplier penerima pembayaran..."
+                  onChange={(e) => setFormData((prev) => ({ ...prev, vendorName: e.target.value }))}
+                  placeholder="Pilih atau ketik nama supplier..."
                   className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
+                <datalist id="pp-supplier-options">
+                  {supplierOptions.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
               </div>
 
               <div className="md:col-span-2">
@@ -863,19 +1506,17 @@ export default function PurchasePayment() {
                 <select
                   name="paymentMethod"
                   value={formData.paymentMethod}
-                  onChange={handleInputChange}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, paymentMethod: e.target.value }))}
                   className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                 >
-                  <option value="Bank Permata (070.224.339-4)">Bank Permata (070.224.339-4)</option>
-                  <option value="Kas Kecil (Petty Cash)">Kas Kecil (Petty Cash)</option>
-                  <option value="Transfer Bank (BCA)">Transfer Bank (BCA)</option>
-                  <option value="Transfer Bank (Mandiri)">Transfer Bank (Mandiri)</option>
-                  <option value="Cek / Giro">Cek / Giro</option>
+                  {paymentMethodSelectOptions.map((method) => (
+                    <option key={method} value={method}>{method}</option>
+                  ))}
                 </select>
               </div>
             </div>
 
-            {formData.invoice_reference && (
+            {formData.invoice_reference && formData.invoiceTotal > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-xl p-5">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -904,42 +1545,88 @@ export default function PurchasePayment() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
-              <div>
-                <label className="block text-xs font-semibold uppercase text-rose-600 dark:text-rose-400 mb-1.5">
-                  Nominal Dibayarkan (Rp) *
-                </label>
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  name="amount"
-                  value={formData.amount}
-                  onChange={handleInputChange}
-                  placeholder="Masukkan nominal pembayaran..."
-                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-rose-400 dark:border-rose-500/60 rounded-lg text-base font-extrabold text-rose-600 dark:text-rose-400 outline-none focus:border-rose-500"
-                />
+            <div className="bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <div className="flex justify-between items-center mb-1.5">
+                    <label className="block text-xs font-semibold uppercase text-rose-600 dark:text-rose-400">
+                      Nominal Dibayarkan (Rp) *
+                    </label>
+                    {formData.remainingBalance > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormData((prev) => ({ ...prev, amount: prev.remainingBalance }));
+                          setError('');
+                        }}
+                        className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        Lunasi Sisa ({formatRupiah(formData.remainingBalance)})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    required
+                    type="number"
+                    min="1"
+                    step="any"
+                    name="amount"
+                    value={formData.amount}
+                    onChange={(e) => {
+                      setFormData((prev) => ({ ...prev, amount: e.target.value }));
+                      if (error) setError('');
+                    }}
+                    placeholder="Masukkan nominal pembayaran..."
+                    className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-rose-400 dark:border-rose-500/60 rounded-lg text-base font-extrabold text-rose-600 dark:text-rose-400 outline-none focus:border-rose-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                    Keterangan / Referensi
+                  </label>
+                  <input
+                    type="text"
+                    name="notes"
+                    value={formData.notes}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, notes: e.target.value }))}
+                    placeholder="Contoh: Pelunasan Purchase Invoice / DP..."
+                    className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
-                  Keterangan / Referensi
-                </label>
-                <input
-                  type="text"
-                  name="notes"
-                  value={formData.notes}
-                  onChange={handleInputChange}
-                  placeholder="Contoh: Pelunasan Purchase Invoice / DP..."
-                  className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
-                />
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+                <p className="text-xs italic text-slate-500 dark:text-slate-400">
+                  Terbilang: {liveAmountNum > 0 ? terbilang(liveAmountNum) : 'Nol Rupiah'}
+                </p>
+                {formData.invoiceTotal > 0 && liveAmountNum > 0 && (
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-xs font-semibold w-max ${
+                      liveAmountNum >= formData.remainingBalance
+                        ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                        : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                    }`}
+                  >
+                    {liveAmountNum > formData.remainingBalance + 1
+                      ? 'Melebihi sisa utang'
+                      : liveAmountNum >= formData.remainingBalance
+                        ? 'Status Faktur: PAID (Lunas)'
+                        : `Status Faktur: PARTIAL (Sisa ${formatRupiah(remainingAfterPay)})`}
+                  </span>
+                )}
               </div>
             </div>
 
             <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
               <button
                 type="button"
-                onClick={() => setViewMode('list')}
+                onClick={() => {
+                  setViewMode('list');
+                  setEditingId(null);
+                  setIsManualPaymentNo(false);
+                  setError('');
+                }}
                 className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
               >
                 Batal
@@ -950,7 +1637,13 @@ export default function PurchasePayment() {
                 className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
               >
                 {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                <span>{saving ? 'Menyimpan...' : 'Simpan & Update Utang'}</span>
+                <span>
+                  {saving
+                    ? 'Menyimpan...'
+                    : editingId != null
+                      ? 'Simpan Perubahan'
+                      : 'Simpan & Update Utang'}
+                </span>
               </button>
             </div>
           </form>
@@ -975,7 +1668,7 @@ export default function PurchasePayment() {
                   </span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
-                  <Calendar className="w-3.5 h-3.5" /> {extractCleanDate(selectedPayment)}
+                  <Calendar className="w-3.5 h-3.5" /> {extractCleanDate(selectedPayment) || '-'}
                 </p>
               </div>
             </div>
@@ -986,21 +1679,24 @@ export default function PurchasePayment() {
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  const target = selectedPayment;
-                  setSelectedPayment(null);
-                  handleOpenEditForm(target);
-                }}
-                className="flex items-center gap-1.5 bg-blue-50 dark:bg-blue-500/20 hover:bg-blue-100 dark:hover:bg-blue-500/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                onClick={() => handleOpenEditForm(selectedPayment)}
+                className="flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5" /> Edit
               </button>
               <button
                 type="button"
                 onClick={() => handlePrint(selectedPayment)}
-                className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" /> Cetak Bukti Kas Keluar
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDelete(selectedPayment)}
+                className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/35 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Hapus
               </button>
             </div>
           </div>
@@ -1012,7 +1708,7 @@ export default function PurchasePayment() {
                   Dibayarkan Ke (Supplier)
                 </p>
                 <p className="font-bold text-slate-900 dark:text-white mt-0.5">
-                  {selectedPayment.vendorName || selectedPayment.vendor_name}
+                  {selectedPayment.vendorName || selectedPayment.vendor_name || '-'}
                 </p>
               </div>
               <div>
@@ -1039,7 +1735,7 @@ export default function PurchasePayment() {
                   Akun Sumber Dana
                 </p>
                 <p className="text-slate-800 dark:text-slate-200 font-semibold mt-0.5">
-                  {selectedPayment.paymentMethod || selectedPayment.payment_method}
+                  {selectedPayment.paymentMethod || selectedPayment.payment_method || '-'}
                 </p>
               </div>
               <div className="pt-3 border-t border-slate-200 dark:border-slate-700">
@@ -1051,6 +1747,10 @@ export default function PurchasePayment() {
                 </p>
               </div>
             </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 text-xs italic text-slate-500 dark:text-slate-400">
+            Terbilang: {terbilang(selectedPayment.amount)}
           </div>
         </div>
       ) : activeTab === 'list' ? (
@@ -1108,7 +1808,7 @@ export default function PurchasePayment() {
                 ) : (
                   pagination.paginatedItems.map((item, idx) => (
                     <tr
-                      key={`${item.paymentNo || item.payment_no || item.id}-${idx}`}
+                      key={item.id || `${item.paymentNo || item.payment_no}-${idx}`}
                       className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition"
                     >
                       <td className="px-6 py-4 whitespace-nowrap text-sm">
@@ -1120,7 +1820,7 @@ export default function PurchasePayment() {
                         </div>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
-                        {extractCleanDate(item)}
+                        {extractCleanDate(item) || '-'}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-blue-600 dark:text-blue-400">
                         {item.invoice_reference || '-'}
@@ -1140,11 +1840,20 @@ export default function PurchasePayment() {
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setSelectedPayment(item)}
+                            onClick={() => setSelectedPayment(normalizePaymentRecord(item))}
                             className="text-indigo-700 dark:text-indigo-200 bg-indigo-100 dark:bg-indigo-600/30 hover:bg-indigo-200 dark:hover:bg-indigo-600/50 border border-indigo-200 dark:border-indigo-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
                             title="Lihat Detail Pembayaran"
                           >
                             <Eye className="h-3.5 w-3.5" /> Detail
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditForm(item)}
+                            className="text-amber-700 dark:text-amber-200 bg-amber-100 dark:bg-amber-600/25 hover:bg-amber-200 dark:hover:bg-amber-600/40 border border-amber-200 dark:border-amber-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                            title="Edit Pembayaran"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
                           </button>
 
                           <button
@@ -1158,16 +1867,7 @@ export default function PurchasePayment() {
 
                           <button
                             type="button"
-                            onClick={() => handleOpenEditForm(item)}
-                            className="text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/20 hover:bg-blue-100 dark:hover:bg-blue-500/35 border border-blue-200 dark:border-blue-500/30 p-1.5 rounded-md transition cursor-pointer inline-flex items-center"
-                            title="Edit Pembayaran"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(item.id)}
+                            onClick={() => handleDelete(item)}
                             className="text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/35 border border-rose-200 dark:border-rose-500/30 p-1.5 rounded-md transition cursor-pointer inline-flex items-center"
                             title="Hapus Pembayaran"
                           >
@@ -1203,7 +1903,7 @@ export default function PurchasePayment() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
@@ -1211,12 +1911,23 @@ export default function PurchasePayment() {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
                 ))}
               </select>
+
+              <button
+                type="button"
+                onClick={handleExportYearlyExcel}
+                disabled={exporting}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-semibold transition cursor-pointer"
+                title={`Export rekap Excel tahun ${selectedHistoryYear}`}
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>{exporting ? 'Menyiapkan...' : 'Export Excel'}</span>
+              </button>
             </div>
           </div>
 
@@ -1269,18 +1980,34 @@ export default function PurchasePayment() {
                           {formatRupiah(rec.totalAmount)}
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
-                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
-                          </button>
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={rec.totalTx === 0 || exporting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleExportMonthExcel(rec);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+                              title={`Export Excel ${rec.label}`}
+                            >
+                              <FileSpreadsheet className="h-3.5 w-3.5" />
+                              <span>Excel</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                              <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
@@ -1294,16 +2021,27 @@ export default function PurchasePayment() {
                                     Rincian Pembayaran Pembelian — {rec.label}
                                   </h3>
                                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                                    Total {rec.totalTx} transaksi • Total Kas/Bank Keluar: {formatRupiah(rec.totalAmount)}
+                                    Total {rec.totalTx} transaksi &bull; Total Kas/Bank Keluar: {formatRupiah(rec.totalAmount)}
                                   </p>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
-                                >
-                                  Tutup
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={rec.totalTx === 0 || exporting}
+                                    onClick={() => handleExportMonthExcel(rec)}
+                                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-2.5 py-1 rounded transition cursor-pointer"
+                                  >
+                                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                                    <span>Export Bulan Ini</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedHistoryMonthKey(null)}
+                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
+                                  >
+                                    Tutup
+                                  </button>
+                                </div>
                               </div>
 
                               {rec.items.length === 0 ? (
@@ -1327,7 +2065,9 @@ export default function PurchasePayment() {
                                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                       {rec.items.map((pay, i) => (
                                         <tr key={pay.id || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">{extractCleanDate(pay)}</td>
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                            {extractCleanDate(pay) || '-'}
+                                          </td>
                                           <td className="py-2 px-3 font-mono font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
                                             {pay.paymentNo || pay.payment_no}
                                           </td>
@@ -1343,21 +2083,37 @@ export default function PurchasePayment() {
                                           <td className="py-2 px-3 text-right font-semibold text-rose-600 dark:text-rose-400 whitespace-nowrap">
                                             {formatRupiah(pay.amount)}
                                           </td>
-                                          <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
-                                            <button
-                                              type="button"
-                                              onClick={() => setSelectedPayment(pay)}
-                                              className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                            >
-                                              <Eye className="h-3.5 w-3.5" /> Detail
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => handlePrint(pay)}
-                                              className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                            >
-                                              <Printer className="h-3.5 w-3.5" /> Cetak
-                                            </button>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap">
+                                            <div className="inline-flex items-center gap-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => setSelectedPayment(normalizePaymentRecord(pay))}
+                                                className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Eye className="h-3.5 w-3.5" /> Detail
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleOpenEditForm(pay)}
+                                                className="text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Edit3 className="h-3.5 w-3.5" /> Edit
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePrint(pay)}
+                                                className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Printer className="h-3.5 w-3.5" /> Cetak
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDelete(pay)}
+                                                className="text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Trash2 className="h-3.5 w-3.5" /> Hapus
+                                              </button>
+                                            </div>
                                           </td>
                                         </tr>
                                       ))}

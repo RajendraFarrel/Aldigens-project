@@ -1,11 +1,12 @@
 ﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import * as XLSX from 'xlsx';
 import {
   FileSignature, PlusCircle, Plus, ArrowLeft, Save, Trash2, Printer,
   CheckCircle2, RefreshCw, Calendar, Package, ArrowRightCircle, XCircle,
-  List, History, ChevronRight, FileText, Search, Eye, X, Clock,
+  List, History, ChevronRight, FileText, FileSpreadsheet, Search, Eye, X, Clock,
 } from 'lucide-react';
 import api, { getProducts, getCustomers, getCustomerPartNumbers, getMasterSettings } from '../services/api';
-import { swalError, swalToast } from '../utils/swal';
+import { swalError, swalSuccess, swalToast } from '../utils/swal';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
@@ -172,15 +173,30 @@ const createEmptyFormData = (existingQuotes = [], targetDate = getTodayStr()) =>
   items: [],
 });
 
-const calcQuotationGrandTotal = (q) => {
-  if (q.grand_total != null && Number(q.grand_total) > 0) return Number(q.grand_total);
-  const sub = (q.items || []).reduce((acc, curr) => acc + (Number(curr.qty || 0) * Number(curr.unit_price || 0)), 0);
-  const taxPct =
+const getQuotationTotals = (q = {}) => {
+  const items = Array.isArray(q.items) ? q.items : [];
+  const itemsSub = items.reduce(
+    (acc, curr) => acc + Number(curr.qty || 0) * Number(curr.unit_price || 0),
+    0
+  );
+  const subTotal = Number(q.sub_total || 0) > 0 ? Number(q.sub_total) : itemsSub;
+  const taxPercentage =
     q.tax_percentage !== undefined && q.tax_percentage !== null && q.tax_percentage !== ''
       ? Number(q.tax_percentage)
       : 11;
-  return sub * (1 + taxPct / 100);
+  const taxAmount =
+    q.tax_amount !== undefined &&
+    q.tax_amount !== null &&
+    (Number(q.tax_amount) > 0 || taxPercentage === 0)
+      ? Number(q.tax_amount)
+      : subTotal * (taxPercentage / 100);
+  const grandTotal =
+    Number(q.grand_total || 0) > 0 ? Number(q.grand_total) : subTotal + taxAmount;
+
+  return { subTotal, taxPercentage, taxAmount, grandTotal };
 };
+
+const calcQuotationGrandTotal = (q) => getQuotationTotals(q).grandTotal;
 
 const normalizeQuotationRecord = (q = {}) => {
   const cleanDate = extractCleanDate(q) || getTodayStr();
@@ -199,6 +215,8 @@ const normalizeQuotationRecord = (q = {}) => {
       amount: Number(it.amount ?? qty * unitPrice),
     };
   });
+
+  const totals = getQuotationTotals({ ...q, items });
 
   return {
     ...q,
@@ -221,13 +239,10 @@ const normalizeQuotationRecord = (q = {}) => {
     terms_of_delivery: q.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY,
     terms_of_warranty: q.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY,
     status: q.status ?? 'Pending',
-    tax_percentage:
-      q.tax_percentage !== undefined && q.tax_percentage !== null && q.tax_percentage !== ''
-        ? Number(q.tax_percentage)
-        : 11,
-    sub_total: Number(q.sub_total ?? 0),
-    tax_amount: Number(q.tax_amount ?? 0),
-    grand_total: calcQuotationGrandTotal({ ...q, items }),
+    tax_percentage: totals.taxPercentage,
+    sub_total: totals.subTotal,
+    tax_amount: totals.taxAmount,
+    grand_total: totals.grandTotal,
     items,
   };
 };
@@ -335,13 +350,8 @@ const QUOTATION_PRINT_STYLE = `
 function buildQuotationHtml(qData = {}, logoUrl = '') {
   const quoteNo = qData.quotation_number || '-';
   const itemsList = Array.isArray(qData.items) ? qData.items : [];
-  const printSubTotal = itemsList.reduce((acc, curr) => acc + (Number(curr.qty || 0) * Number(curr.unit_price || 0)), 0);
-  const printTaxLabel =
-    qData.tax_percentage !== undefined && qData.tax_percentage !== null && qData.tax_percentage !== ''
-      ? Number(qData.tax_percentage)
-      : 11;
-  const printTaxAmount = printSubTotal * (printTaxLabel / 100);
-  const printGrandTotal = printSubTotal + printTaxAmount;
+  const { subTotal: printSubTotal, taxPercentage: printTaxLabel, taxAmount: printTaxAmount, grandTotal: printGrandTotal } =
+    getQuotationTotals(qData);
 
   const rows = itemsList.length
     ? itemsList.map((it, i) => {
@@ -546,6 +556,135 @@ function buildQuotationHtml(qData = {}, logoUrl = '') {
 </html>`;
 }
 
+function exportQuotationExcelFile({
+  fileName,
+  recapSheetName,
+  detailSheetName,
+  customerSheetName,
+  recapRows,
+  monthRecords,
+  emptyText,
+}) {
+  const wb = XLSX.utils.book_new();
+
+  const wsRecap = XLSX.utils.json_to_sheet(recapRows);
+  wsRecap['!cols'] = [
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 24 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsRecap, recapSheetName);
+
+  const detailRows = monthRecords
+    .flatMap((rec) =>
+      (rec.items || []).map((q) => {
+        const totals = getQuotationTotals(q);
+        return {
+          'Periode Bulan': rec.label,
+          Tanggal: extractCleanDate(q) || '-',
+          'No. Reff': q.quotation_number || '-',
+          Revision: q.revision ?? '0',
+          Customer: q.customer_name || '-',
+          'Up (PIC)': q.attention_person || '-',
+          Subject: q.subject || '-',
+          'Model Unit': q.model_unit || '-',
+          'Admin Sales': q.admin_sales || '-',
+          Status: q.status || 'Pending',
+          'Sub Total (Rp)': Math.round(totals.subTotal),
+          'PPN (%)': totals.taxPercentage,
+          'PPN (Rp)': Math.round(totals.taxAmount),
+          'Grand Total (Rp)': Math.round(totals.grandTotal),
+        };
+      })
+    )
+    .map((row, idx) => ({ No: idx + 1, ...row }));
+
+  const wsDetail = XLSX.utils.json_to_sheet(
+    detailRows.length > 0 ? detailRows : [{ Info: emptyText }]
+  );
+  wsDetail['!cols'] = detailRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 10 },
+      { wch: 28 },
+      { wch: 18 },
+      { wch: 22 },
+      { wch: 14 },
+      { wch: 20 },
+      { wch: 12 },
+      { wch: 20 },
+      { wch: 10 },
+      { wch: 18 },
+      { wch: 22 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsDetail, detailSheetName);
+
+  const customerMap = new Map();
+  monthRecords.forEach((rec) => {
+    (rec.items || []).forEach((q) => {
+      const name = String(q.customer_name || 'Tanpa Nama Customer').trim();
+      const key = name.toLowerCase();
+      const prev = customerMap.get(key) || {
+        customerName: name,
+        totalQuote: 0,
+        dealCount: 0,
+        pendingCount: 0,
+        notDealCount: 0,
+        lastDate: '',
+        totalAmount: 0,
+      };
+      const qDate = extractCleanDate(q);
+      prev.totalQuote += 1;
+      if (q.status === 'Deal') prev.dealCount += 1;
+      else if (q.status === 'Not Deal') prev.notDealCount += 1;
+      else prev.pendingCount += 1;
+      prev.totalAmount += calcQuotationGrandTotal(q);
+      if (qDate >= prev.lastDate) prev.lastDate = qDate;
+      customerMap.set(key, prev);
+    });
+  });
+
+  const customerRows = Array.from(customerMap.values())
+    .sort((a, b) => b.totalAmount - a.totalAmount)
+    .map((c, idx) => ({
+      No: idx + 1,
+      'Nama Customer': c.customerName,
+      'Total Penawaran': c.totalQuote,
+      Deal: c.dealCount,
+      Pending: c.pendingCount,
+      'Not Deal': c.notDealCount,
+      'Tanggal Terakhir': c.lastDate || '-',
+      'Total Nilai (Rp)': Math.round(c.totalAmount),
+    }));
+
+  const wsCustomer = XLSX.utils.json_to_sheet(
+    customerRows.length > 0 ? customerRows : [{ Info: emptyText }]
+  );
+  wsCustomer['!cols'] = customerRows.length > 0
+    ? [
+      { wch: 6 },
+      { wch: 30 },
+      { wch: 16 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 16 },
+      { wch: 22 },
+    ]
+    : [{ wch: 48 }];
+  XLSX.utils.book_append_sheet(wb, wsCustomer, customerSheetName);
+
+  XLSX.writeFile(wb, fileName);
+}
+
 export default function Quotation() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
@@ -563,6 +702,7 @@ export default function Quotation() {
   const [saving, setSaving] = useState(false);
   const [loadingQuotations, setLoadingQuotations] = useState(false);
   const [processingId, setProcessingId] = useState(null);
+  const [exporting, setExporting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [loadingProducts, setLoadingProducts] = useState(false);
 
@@ -998,7 +1138,8 @@ export default function Quotation() {
 
         const newSoNumber = generateNextSoNumber(existingSOs);
         const todayStr = getTodayStr();
-        const hasTax = Number(q.tax_amount || 0) > 0;
+        const totals = getQuotationTotals(q);
+        const hasTax = totals.taxAmount > 0;
         const taxCodeDefault = hasTax ? 'T' : '';
 
         const soPayload = {
@@ -1015,10 +1156,10 @@ export default function Quotation() {
           subject: q.subject || `Dari Quotation ${q.quotation_number}`,
           model_unit: q.model_unit || 'SY215H',
           status: 'Disetujui',
-          sub_total: Number(q.sub_total || 0),
-          tax_percentage: hasTax ? Number(q.tax_percentage ?? 11) : 0,
-          tax_amount: Number(q.tax_amount || 0),
-          grand_total: calcQuotationGrandTotal(q),
+          sub_total: totals.subTotal,
+          tax_percentage: hasTax ? totals.taxPercentage : 0,
+          tax_amount: totals.taxAmount,
+          grand_total: totals.grandTotal,
           items: (q.items || []).map((it) => ({
             part_number: it.part_number || '-',
             description: it.description || '-',
@@ -1058,6 +1199,83 @@ export default function Quotation() {
       swalError('Gagal Memproses Status', `Pesan dari Server: ${serverMsg}`);
     } finally {
       setProcessingId(null);
+    }
+  };
+
+  const handleExportYearlyExcel = () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = monthlyHistoryRecords.map((rec) => ({
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Total Penawaran': rec.totalQuote,
+        Deal: rec.dealCount,
+        Pending: rec.pendingCount,
+        'Not Deal': rec.notDealCount,
+        'Total Nilai (Rp)': Math.round(rec.totalAmount),
+      }));
+
+      recapRows.push({
+        'Periode Bulan': `TOTAL ${selectedHistoryYear}`,
+        'Status Periode': '-',
+        'Total Penawaran': monthlyHistoryRecords.reduce((s, r) => s + r.totalQuote, 0),
+        Deal: monthlyHistoryRecords.reduce((s, r) => s + r.dealCount, 0),
+        Pending: monthlyHistoryRecords.reduce((s, r) => s + r.pendingCount, 0),
+        'Not Deal': monthlyHistoryRecords.reduce((s, r) => s + r.notDealCount, 0),
+        'Total Nilai (Rp)': Math.round(monthlyHistoryRecords.reduce((s, r) => s + r.totalAmount, 0)),
+      });
+
+      exportQuotationExcelFile({
+        fileName: `Rekap_Quotation_${selectedHistoryYear}.xlsx`,
+        recapSheetName: `Rekap ${selectedHistoryYear}`,
+        detailSheetName: `Rincian Quotation ${selectedHistoryYear}`,
+        customerSheetName: `Per Customer ${selectedHistoryYear}`,
+        recapRows,
+        monthRecords: monthlyHistoryRecords,
+        emptyText: `Belum ada data Quotation di tahun ${selectedHistoryYear}.`,
+      });
+
+      swalSuccess('Berhasil', `Rekap Excel tahun ${selectedHistoryYear} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel Quotation:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportMonthExcel = (rec) => {
+    if (!rec || exporting) return;
+    setExporting(true);
+    try {
+      const recapRows = [{
+        'Periode Bulan': rec.label,
+        'Status Periode': rec.isPastMonth ? 'Arsip Bulan Lalu' : 'Bulan Berjalan',
+        'Total Penawaran': rec.totalQuote,
+        Deal: rec.dealCount,
+        Pending: rec.pendingCount,
+        'Not Deal': rec.notDealCount,
+        'Total Nilai (Rp)': Math.round(rec.totalAmount),
+      }];
+
+      const safeLabel = String(rec.label).replace(/\s+/g, '_');
+      exportQuotationExcelFile({
+        fileName: `Quotation_${safeLabel}.xlsx`,
+        recapSheetName: 'Rekap',
+        detailSheetName: 'Rincian Quotation',
+        customerSheetName: 'Per Customer',
+        recapRows,
+        monthRecords: [rec],
+        emptyText: `Belum ada data Quotation pada bulan ${rec.label}.`,
+      });
+
+      swalSuccess('Berhasil', `Excel ${rec.label} berhasil diunduh!`);
+    } catch (err) {
+      console.error('Gagal export Excel bulanan Quotation:', err);
+      swalError('Gagal Export Excel', err.message || 'Terjadi kesalahan saat membuat file Excel.');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -1122,26 +1340,9 @@ export default function Quotation() {
     }
   };
 
-  const detailSubTotal = selectedQuotation
-    ? (Number(selectedQuotation.sub_total || 0) > 0
-      ? Number(selectedQuotation.sub_total)
-      : (selectedQuotation.items || []).reduce((acc, curr) => acc + (Number(curr.qty || 0) * Number(curr.unit_price || 0)), 0))
-    : 0;
-  const detailTaxPct = selectedQuotation
-    ? (selectedQuotation.tax_percentage !== undefined && selectedQuotation.tax_percentage !== null && selectedQuotation.tax_percentage !== ''
-      ? Number(selectedQuotation.tax_percentage)
-      : 11)
-    : 11;
-  const detailTaxAmount = selectedQuotation
-    ? (selectedQuotation.tax_amount !== undefined && selectedQuotation.tax_amount !== null && (Number(selectedQuotation.tax_amount) > 0 || detailTaxPct === 0)
-      ? Number(selectedQuotation.tax_amount)
-      : detailSubTotal * (detailTaxPct / 100))
-    : 0;
-  const detailGrandTotal = selectedQuotation
-    ? (Number(selectedQuotation.grand_total || 0) > 0
-      ? Number(selectedQuotation.grand_total)
-      : detailSubTotal + detailTaxAmount)
-    : 0;
+  const detailTotals = selectedQuotation
+    ? getQuotationTotals(selectedQuotation)
+    : { subTotal: 0, taxPercentage: 11, taxAmount: 0, grandTotal: 0 };
 
   return (
     <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
@@ -1941,19 +2142,19 @@ export default function Quotation() {
               <div className="flex justify-end items-center gap-6">
                 <span className="font-semibold text-slate-500 dark:text-slate-400">Sub Total:</span>
                 <span className="font-bold text-slate-800 dark:text-slate-200 w-36 text-right">
-                  {formatRupiah(detailSubTotal)}
+                  {formatRupiah(detailTotals.subTotal)}
                 </span>
               </div>
               <div className="flex justify-end items-center gap-6">
-                <span className="font-semibold text-slate-500 dark:text-slate-400">PPN ({detailTaxPct}%):</span>
+                <span className="font-semibold text-slate-500 dark:text-slate-400">PPN ({detailTotals.taxPercentage}%):</span>
                 <span className="font-bold text-slate-800 dark:text-slate-200 w-36 text-right">
-                  {formatRupiah(detailTaxAmount)}
+                  {formatRupiah(detailTotals.taxAmount)}
                 </span>
               </div>
               <div className="flex justify-end items-center gap-6 pt-3 mt-2 border-t border-gray-200 dark:border-slate-700">
                 <span className="font-bold text-slate-900 dark:text-white text-base">Grand Total:</span>
                 <span className="font-extrabold text-teal-600 dark:text-teal-400 text-base w-36 text-right">
-                  {formatRupiah(detailGrandTotal)}
+                  {formatRupiah(detailTotals.grandTotal)}
                 </span>
               </div>
             </div>
@@ -2121,7 +2322,7 @@ export default function Quotation() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
@@ -2129,12 +2330,23 @@ export default function Quotation() {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
                 ))}
               </select>
+
+              <button
+                type="button"
+                onClick={handleExportYearlyExcel}
+                disabled={exporting}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-sm font-semibold transition cursor-pointer"
+                title={`Export rekap Excel tahun ${selectedHistoryYear}`}
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                <span>{exporting ? 'Menyiapkan...' : 'Export Excel'}</span>
+              </button>
             </div>
           </div>
 
@@ -2195,18 +2407,34 @@ export default function Quotation() {
                           {formatRupiah(rec.totalAmount)}
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedHistoryMonthKey(isSelected ? null : rec.key);
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
-                            <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
-                          </button>
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={rec.totalQuote === 0 || exporting}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleExportMonthExcel(rec);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition cursor-pointer"
+                              title={`Export Excel ${rec.label}`}
+                            >
+                              <FileSpreadsheet className="h-3.5 w-3.5" />
+                              <span>Excel</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedHistoryMonthKey(isSelected ? null : rec.key);
+                              }}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
+                              <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isSelected ? 'rotate-90' : ''}`} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
@@ -2223,13 +2451,24 @@ export default function Quotation() {
                                     Total {rec.totalQuote} surat penawaran • Nilai Keseluruhan: {formatRupiah(rec.totalAmount)}
                                   </p>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
-                                >
-                                  Tutup
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={rec.totalQuote === 0 || exporting}
+                                    onClick={() => handleExportMonthExcel(rec)}
+                                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white px-2.5 py-1 rounded transition cursor-pointer"
+                                  >
+                                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                                    <span>Export Bulan Ini</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedHistoryMonthKey(null)}
+                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
+                                  >
+                                    Tutup
+                                  </button>
+                                </div>
                               </div>
 
                               {rec.items.length === 0 ? (

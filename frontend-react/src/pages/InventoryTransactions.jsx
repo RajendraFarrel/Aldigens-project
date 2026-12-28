@@ -7,6 +7,7 @@ import { getTransactions } from '../services/api';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
 import PeriodFilter from '../components/PeriodFilter';
+import InventoryMonthlyHistory, { formatMonthLabel } from '../components/InventoryMonthlyHistory';
 import {
   printAldigensDocument, makeReportNumber, getCurrentUserName, fmtDateLong,
   fmtDateTime, fmtQty, getPeriodRange, todayInput, sumQtyByUnit,
@@ -54,6 +55,14 @@ export default function InventoryTransactions() {
   const [periodStart, setPeriodStart] = useState(todayInput());
   const [periodEnd, setPeriodEnd] = useState(todayInput());
 
+  // Tab daftar existing vs History Per Bulan (pola SalesReceipt/SalesOrder).
+  const [activeTab, setActiveTab] = useState('list');
+  const [monthFilter, setMonthFilter] = useState('ALL');
+
+  // Salinan seluruh transaksi (tanpa filter periode/jenis) untuk rekap History Per Bulan.
+  // Additive: hanya membaca endpoint existing, tidak mengubah filter/state existing.
+  const [historyTransactions, setHistoryTransactions] = useState([]);
+
   const periodRange = useMemo(
     () => getPeriodRange(periodMode, { date: periodDate, start: periodStart, end: periodEnd }),
     [periodMode, periodDate, periodStart, periodEnd]
@@ -81,6 +90,22 @@ export default function InventoryTransactions() {
   useEffect(() => {
     fetchTransactions();
   }, [fetchTransactions]);
+
+  // Ambil seluruh transaksi untuk rekap History Per Bulan (hanya saat tab history aktif),
+  // memakai endpoint existing tanpa parameter periode/jenis. Gagal -> tidak mengganggu halaman.
+  const fetchHistoryTransactions = useCallback(async () => {
+    try {
+      const res = await getTransactions({});
+      const data = res.data?.data || [];
+      setHistoryTransactions(Array.isArray(data) ? data : []);
+    } catch (e) {
+      console.error(e);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'history') fetchHistoryTransactions();
+  }, [activeTab, fetchHistoryTransactions]);
 
   const formatDate = (dt) => {
     if (!dt) return '-';
@@ -187,7 +212,7 @@ export default function InventoryTransactions() {
   };
 
   return (
-    <div className="p-6 space-y-5">
+    <div className="p-6 space-y-5 dark:text-slate-100">
 
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -196,8 +221,8 @@ export default function InventoryTransactions() {
             <History className="h-5 w-5 text-white" />
           </div>
           <div>
-            <h2 className="text-xl font-bold text-slate-900">Riwayat Transaksi</h2>
-            <p className="text-xs text-slate-500">Log masuk/keluar seluruh barang inventory</p>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">Riwayat Transaksi</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Log masuk/keluar seluruh barang inventory</p>
           </div>
         </div>
         <button
@@ -208,25 +233,61 @@ export default function InventoryTransactions() {
           <Printer className="h-4 w-4" /> Cetak PDF Riwayat Transaksi
         </button>
         <button
-          onClick={fetchTransactions}
-          className="p-2.5 border border-slate-200 rounded-xl hover:bg-slate-100 transition text-slate-600 cursor-pointer"
+          onClick={() => {
+            fetchTransactions();
+            if (activeTab === 'history') fetchHistoryTransactions();
+          }}
+          className="p-2.5 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700 transition text-slate-600 dark:text-slate-300 cursor-pointer"
           title="Refresh"
         >
           <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
-      {/* Filter periode */}
-      <PeriodFilter
-        mode={periodMode}
-        onModeChange={setPeriodMode}
-        date={periodDate}
-        onDateChange={setPeriodDate}
-        start={periodStart}
-        onStartChange={setPeriodStart}
-        end={periodEnd}
-        onEndChange={setPeriodEnd}
-      />
+      {/* Switcher tab + History Per Bulan (meniru pola SalesReceipt.jsx / SalesOrder.jsx) */}
+      <InventoryMonthlyHistory
+        transactions={historyTransactions}
+        monthFilter={monthFilter}
+        onMonthFilterChange={(value) => {
+          setMonthFilter(value);
+          pagination.setCurrentPage(1);
+        }}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        listTitle="Daftar Riwayat Transaksi"
+        listCount={transactions.length}
+      >
+        {(listTransactions) => (
+          <div className="space-y-5">
+            {monthFilter !== 'ALL' && (
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Riwayat Transaksi Bulan {formatMonthLabel(monthFilter)}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMonthFilter('ALL');
+                    pagination.setCurrentPage(1);
+                  }}
+                  className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Reset Filter
+                </button>
+              </div>
+            )}
+
+            {/* Filter periode */}
+            <PeriodFilter
+              mode={periodMode}
+              onModeChange={setPeriodMode}
+              date={periodDate}
+              onDateChange={setPeriodDate}
+              start={periodStart}
+              onStartChange={setPeriodStart}
+              end={periodEnd}
+              onEndChange={setPeriodEnd}
+            />
 
       {/* Filter */}
       <div className="flex items-center gap-3">
@@ -275,13 +336,13 @@ export default function InventoryTransactions() {
                     Memuat data...
                   </td>
                 </tr>
-              ) : pagination.totalItems === 0 ? (
+              ) : listTransactions.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="text-center py-10 text-slate-400">
                     Tidak ada data transaksi pada periode/filter ini.
                   </td>
                 </tr>
-              ) : pagination.paginatedItems.map((t) => {
+              ) : listTransactions.map((t) => {
                 const cfg = typeConfig(t.transaction_type);
                 const TypeIcon = cfg.icon;
                 return (
@@ -324,6 +385,9 @@ export default function InventoryTransactions() {
           onPageSizeChange={pagination.setPageSize}
         />
       </div>
+          </div>
+        )}
+      </InventoryMonthlyHistory>
     </div>
   );
 }

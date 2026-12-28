@@ -1,9 +1,10 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../services/api';
 import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
 import {
     PlusCircle, X, Trash2, Plus, Printer,
-    List, History, Calendar, ChevronRight, FileText
+    List, History, Calendar, ChevronRight, FileText,
+    Eye, Pencil, Search, Clock, CheckCircle2, ChevronDown, AlertCircle
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
@@ -11,10 +12,14 @@ import logoAldigens from '../../LOGO ALDIGENS2.jpeg';
 
 const PI_STORAGE_KEY = 'aldigens_purchase_invoices';
 const PO_STORAGE_KEY = 'aldigens_purchase_orders_v2';
+const RI_STORAGE_KEY = 'aldigens_receive_items';
 const SUPPLIER_STORAGE_KEY = 'aldigens_suppliers';
+const PRODUCT_STORAGE_KEY = 'aldigens_products';
 
 const INACTIVE_INVOICE_STATUSES = ['cancelled', 'canceled', 'batal', 'void', 'rejected'];
 const INACTIVE_PO_STATUSES = ['cancelled', 'canceled', 'batal', 'void', 'rejected', 'invoiced', 'billed', 'closed'];
+const UNIT_OPTIONS = ['PCS', 'SET', 'UNIT', 'BOX', 'KG', 'LITER', 'METER', 'ROLL', 'PACK', 'LOT', 'EA'];
+const NEW_SUPPLIER = '__new__';
 
 const MONTHS_ID = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -24,6 +29,12 @@ const MONTHS_ID = [
 const isValidDbId = (id) => {
     const num = Number(id);
     return Number.isInteger(num) && num > 0 && num < 2147483647;
+};
+
+const parseTaxPercentage = (val, fallback = 11) => {
+    if (val === undefined || val === null || val === '') return fallback;
+    const num = Number(val);
+    return Number.isNaN(num) ? fallback : Math.max(0, Math.min(100, num));
 };
 
 const extractCleanDate = (inv) => {
@@ -43,6 +54,8 @@ const formatMonthLabel = (ymKey) => {
     return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
 };
 
+const formatRupiah = (value) => `Rp ${Math.round(Number(value || 0)).toLocaleString('id-ID')}`;
+
 const isInvoicePaid = (inv) => {
     const st = String(inv?.status || '').toUpperCase();
     return st === 'LUNAS' || st === 'PAID';
@@ -55,7 +68,9 @@ const isInvoiceInactive = (inv) => {
 
 const extractPoRaw = (inv) => {
     const directRef = String(inv?.po_reference || inv?.purchase_order?.po_number || '').trim();
-    if (directRef && directRef !== '-') return directRef;
+    if (directRef && directRef !== '-') {
+        return directRef.replace(/^\s*Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*/i, '').trim();
+    }
 
     const notes = String(inv?.notes || '').trim();
     if (!notes || notes === '-') return '';
@@ -66,12 +81,10 @@ const extractPoRaw = (inv) => {
         return extracted === '-' ? '' : extracted;
     }
 
-    // Fallback jika notes hanya berisi kode PO tanpa teks bebas
     if (!/\s/.test(notes)) return notes;
     return '';
 };
 
-// Hilangkan prefix "PO-" / "PO/" / "PO " agar "PO-26110001" dan "26110001" dianggap sama
 const normalizePoCode = (val) => {
     const clean = String(val ?? '')
         .replace(/^\s*Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*/i, '')
@@ -82,6 +95,30 @@ const normalizePoCode = (val) => {
 };
 
 const extractPoKey = (inv) => normalizePoCode(extractPoRaw(inv));
+
+const generateInvoiceNumber = (dateStr, existingInvoices = []) => {
+    const fallbackDate = new Date().toISOString().split('T')[0];
+    const match = String(dateStr || fallbackDate).match(/^(\d{4})-(\d{2})/);
+    const now = new Date();
+    const yy = match ? match[1].slice(2) : String(now.getFullYear()).slice(2);
+    const mm = match ? match[2] : String(now.getMonth() + 1).padStart(2, '0');
+    const prefix = `PI-${yy}${mm}`;
+
+    let maxSeq = 0;
+    existingInvoices.forEach((inv) => {
+        [inv?.invoice_number, inv?.supplier_invoice_number].forEach((raw) => {
+            const text = String(raw || '').trim().toUpperCase();
+            if (text.startsWith(prefix)) {
+                const seqPart = text.slice(prefix.length).replace(/^[-/\s]+/, '');
+                if (/^\d+$/.test(seqPart)) {
+                    maxSeq = Math.max(maxSeq, Number(seqPart));
+                }
+            }
+        });
+    });
+
+    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+};
 
 const buildInvoiceDedupeKey = (inv) => {
     const invNo = String(inv?.supplier_invoice_number || inv?.invoice_number || '').trim().toLowerCase();
@@ -107,7 +144,6 @@ const mergeAndSortInvoices = (apiList = [], localList = [], trustApi = false) =>
         }
     });
 
-    // Prioritaskan data dari API lebih dulu agar nomor/status resmi dari backend dipakai
     apiList.forEach((inv) => {
         const key = buildInvoiceDedupeKey(inv);
         if (!map.has(key)) {
@@ -117,7 +153,6 @@ const mergeAndSortInvoices = (apiList = [], localList = [], trustApi = false) =>
     });
 
     localList.forEach((inv) => {
-        // Saat API berhasil merespons, jangan hidupkan lagi invoice DB yang sudah dihapus di server
         if (trustApi && isValidDbId(inv?.id)) return;
 
         const key = buildInvoiceDedupeKey(inv);
@@ -160,24 +195,38 @@ const getPoSupplierLabel = (po) =>
 const getPoSupplierAddress = (po) =>
     po?.supplier?.address || po?.supplier_address || po?.customer_address || '';
 
-const NEW_SUPPLIER = '__new__';
+const getItemLineTotal = (item) => {
+    const qty = Number(item?.qty ?? item?.quantity ?? 0);
+    const price = Number(item?.unit_price ?? item?.price ?? 0);
+    const disc = Number(item?.discount ?? item?.discount_percent ?? item?.disc_percent ?? 0);
+    const storedAmount = item?.amount != null ? Number(item.amount) : null;
+    if (storedAmount != null && !Number.isNaN(storedAmount) && qty * price > 0) {
+        return storedAmount;
+    }
+    return qty * price * (1 - disc / 100);
+};
 
-const emptyItem = () => ({ part_number: '', description: '', qty: 1, unit_price: 0, discount: 0 });
+const emptyItem = () => ({ part_number: '', description: '', qty: 1, unit: 'PCS', unit_price: 0, discount: 0 });
 
-const emptyForm = () => ({
-    supplier_id: '',
-    new_supplier_name: '',
-    new_supplier_address: '',
-    invoice_number: `F-${Math.floor(10000000 + Math.random() * 90000000)}/INV`,
-    purchase_order_id: '',
-    po_reference: '',
-    date: new Date().toISOString().split('T')[0],
-    due_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    items: [emptyItem()],
-});
+const createEmptyForm = (existingInvoices = []) => {
+    const today = new Date().toISOString().split('T')[0];
+    const due = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    return {
+        supplier_id: '',
+        new_supplier_name: '',
+        new_supplier_address: '',
+        invoice_number: generateInvoiceNumber(today, existingInvoices),
+        purchase_order_id: '',
+        po_reference: '',
+        date: today,
+        due_date: due,
+        tax_percentage: 11,
+        items: [emptyItem()],
+    };
+};
 
 function terbilang(nilai) {
-    const angka = Math.abs(Number(nilai) || 0);
+    const angka = Math.round(Math.abs(Number(nilai) || 0));
     if (angka === 0) return 'Nol Rupiah';
     const huruf = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
     const bagi = (n) => {
@@ -189,6 +238,7 @@ function terbilang(nilai) {
         if (n < 2000) return ' Seribu' + bagi(n - 1000);
         if (n < 1000000) return bagi(Math.floor(n / 1000)) + ' Ribu' + bagi(n % 1000);
         if (n < 1000000000) return bagi(Math.floor(n / 1000000)) + ' Juta' + bagi(n % 1000000);
+        if (n < 1000000000000) return bagi(Math.floor(n / 1000000000)) + ' Miliar' + bagi(n % 1000000000);
         return '';
     };
     return bagi(angka).trim() + ' Rupiah';
@@ -281,6 +331,7 @@ const normalizeInvoiceForPrint = (inv = {}) => {
         return {
             code: it.part_number || it.code || '',
             name: it.description || it.name || '',
+            unit: it.unit || it.satuan || 'PCS',
             qty,
             price,
             disc,
@@ -288,23 +339,28 @@ const normalizeInvoiceForPrint = (inv = {}) => {
         };
     });
 
-    const taxPct = Number(inv.tax_percentage ?? 11);
+    const taxPct = parseTaxPercentage(inv.tax_percentage, 11);
     let subTotal = inv.sub_total ?? inv.subtotal ?? (items.length ? items.reduce((s, i) => s + i.total, 0) : null);
     let tax = inv.tax_amount ?? inv.tax ?? null;
     let grand = inv.grand_total ?? null;
-    if (subTotal == null) subTotal = grand != null ? (tax != null ? Number(grand) - Number(tax) : Math.round(Number(grand) / (1 + taxPct / 100))) : 0;
-    if (tax == null) tax = Math.round(Number(subTotal) * taxPct / 100);
+    if (subTotal == null) {
+        subTotal = grand != null
+            ? (tax != null ? Number(grand) - Number(tax) : Math.round(Number(grand) / (1 + taxPct / 100)))
+            : 0;
+    }
+    if (tax == null) tax = Math.round(Number(subTotal) * (taxPct / 100));
     if (grand == null) grand = Number(subTotal) + Number(tax);
 
     const invoiceDate = inv.invoice_date || inv.date;
     const days = pDaysBetween(invoiceDate, inv.due_date);
-    const rawRef = String(inv.po_reference || inv.notes || '').replace(/^\s*Re(?:f|ff)\.?\s*PO\.?(?:\s*No\.?)?\s*:?\s*/i, '').trim();
+    const refPo = extractPoRaw(inv);
 
     return {
         number: inv.supplier_invoice_number || inv.invoice_number || '-',
         date: pDate(invoiceDate),
+        dueDate: pDate(inv.due_date),
         term: days == null ? 'Net 30' : days > 0 ? `Net ${days}` : 'Tunai',
-        refPo: rawRef && rawRef !== '-' ? rawRef : '-',
+        refPo: refPo || '-',
         partyName: inv.supplier?.supplier_name || inv.supplier_name || '-',
         partyAddress: inv.supplier?.address || inv.supplier_address || '',
         items,
@@ -444,7 +500,7 @@ function buildInvoiceHtml(rawInvoice, { logoUrl = '' } = {}) {
         <div class="meta">
             <div>Tanggal : ${pEsc(d.date)}</div>
             <div>Term Pembayaran : ${pEsc(d.term)}</div>
-            <div>Reff PO. No : ${pEsc(d.refPo)}</div>
+            <div>Ref. PO : ${pEsc(d.refPo)}</div>
             <div>Mata Uang : Rupiah</div>
         </div>
     </div>
@@ -556,6 +612,101 @@ function printInvoiceDocument(invoice, logoUrl) {
     }
 }
 
+function PartNumberSelect({ value, options, onChangeCode, onSelectProduct }) {
+    const [open, setOpen] = useState(false);
+    const wrapperRef = useRef(null);
+
+    useEffect(() => {
+        const handleOutside = (e) => {
+            if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
+                setOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleOutside);
+        return () => document.removeEventListener('mousedown', handleOutside);
+    }, []);
+
+    const filteredOptions = useMemo(() => {
+        const q = String(value || '').trim().toLowerCase();
+        if (!q) return options.slice(0, 40);
+        return options
+            .filter(
+                (opt) =>
+                    opt.part_number.toLowerCase().includes(q) ||
+                    opt.description.toLowerCase().includes(q)
+            )
+            .slice(0, 40);
+    }, [options, value]);
+
+    return (
+        <div ref={wrapperRef} className="relative">
+            <div className="relative flex items-center">
+                <input
+                    type="text"
+                    value={value}
+                    onFocus={() => setOpen(true)}
+                    onChange={(e) => {
+                        onChangeCode(e.target.value);
+                        setOpen(true);
+                    }}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Escape') setOpen(false);
+                        if (e.key === 'Enter' && open) {
+                            e.preventDefault();
+                            setOpen(false);
+                        }
+                    }}
+                    placeholder="Cari part number / nama barang..."
+                    className="w-full pl-3 pr-9 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                />
+                <button
+                    type="button"
+                    onClick={() => setOpen((prev) => !prev)}
+                    className="absolute right-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer"
+                    tabIndex={-1}
+                >
+                    <ChevronDown className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} />
+                </button>
+            </div>
+
+            {open && (
+                <div className="absolute left-0 right-0 mt-1 max-h-52 overflow-y-auto bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 rounded-lg shadow-xl z-40">
+                    {filteredOptions.length > 0 ? (
+                        filteredOptions.map((opt) => (
+                            <button
+                                key={`${opt.part_number}|${opt.description}`}
+                                type="button"
+                                onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    onSelectProduct(opt);
+                                    setOpen(false);
+                                }}
+                                className="w-full text-left px-3 py-2 text-sm hover:bg-blue-50 dark:hover:bg-slate-700 transition border-b border-slate-100 dark:border-slate-700/60 last:border-b-0 cursor-pointer"
+                            >
+                                <div className="flex justify-between items-center gap-2">
+                                    <span className="font-mono font-semibold text-blue-600 dark:text-blue-400 text-xs">
+                                        {opt.part_number || '-'}
+                                    </span>
+                                    <span className="text-[11px] text-slate-400">
+                                        {opt.unit || 'PCS'}
+                                    </span>
+                                </div>
+                                <div className="text-slate-700 dark:text-slate-200 text-xs truncate">
+                                    {opt.description}
+                                </div>
+                            </button>
+                        ))
+                    ) : (
+                        <div className="px-3 py-2.5 text-xs text-slate-400">
+                            Tidak ditemukan di master barang. Tetap bisa diketik manual.
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
 export default function PurchaseInvoice() {
     const currentYear = new Date().getFullYear();
     const currentMonth = new Date().getMonth() + 1;
@@ -576,6 +727,14 @@ export default function PurchaseInvoice() {
             return [];
         }
     });
+    const [receiveItems, setReceiveItems] = useState(() => {
+        try {
+            const saved = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
+            return Array.isArray(saved) ? saved : [];
+        } catch {
+            return [];
+        }
+    });
     const [suppliers, setSuppliers] = useState(() => {
         try {
             const saved = JSON.parse(localStorage.getItem(SUPPLIER_STORAGE_KEY) || '[]');
@@ -584,21 +743,114 @@ export default function PurchaseInvoice() {
             return [];
         }
     });
+    const [masterProducts, setMasterProducts] = useState(() => {
+        try {
+            const saved = JSON.parse(localStorage.getItem(PRODUCT_STORAGE_KEY) || '[]');
+            return Array.isArray(saved) ? saved : [];
+        } catch {
+            return [];
+        }
+    });
     const [loading, setLoading] = useState(false);
 
-    // Tab aktif & filter bulan
     const [activeTab, setActiveTab] = useState('list');
     const [monthFilter, setMonthFilter] = useState('ALL');
+    const [searchQuery, setSearchQuery] = useState('');
     const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
     const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
 
-    // Filter PO yang aktif & belum punya Purchase Invoice aktif (aturan 1 PO = 1 Purchase Invoice aktif)
+    const [isModalOpen, setIsModalOpen] = useState(false);
+    const [editingInvoice, setEditingInvoice] = useState(null);
+    const [isManualInvNumber, setIsManualInvNumber] = useState(false);
+    const [detailInvoice, setDetailInvoice] = useState(null);
+    const [formData, setFormData] = useState(() => createEmptyForm([]));
+
+    // Cross-reference status Receive Item (RI) untuk setiap PO
+    const receivedPoRefs = useMemo(() => {
+        const ids = new Set();
+        const codes = new Set();
+
+        receiveItems.forEach((ri) => {
+            const poId = Number(ri?.purchase_order_id || ri?.po_id || 0);
+            if (poId > 0) ids.add(poId);
+
+            [ri?.po_number, ri?.po_reference, ri?.purchase_order?.po_number].forEach((ref) => {
+                const normalized = normalizePoCode(ref);
+                if (normalized) codes.add(normalized);
+            });
+
+            const extracted = extractPoKey(ri);
+            if (extracted) codes.add(extracted);
+        });
+
+        return { ids, codes };
+    }, [receiveItems]);
+
+    const getPoReceiveStatus = (po) => {
+        const poId = Number(po?.id || 0);
+        const poNoCode = normalizePoCode(po?.po_number);
+        const custPoCode = normalizePoCode(po?.customer_po_number);
+        const statusLower = String(po?.status || '').trim().toLowerCase();
+
+        if (
+            (poId > 0 && receivedPoRefs.ids.has(poId)) ||
+            (poNoCode && receivedPoRefs.codes.has(poNoCode)) ||
+            (custPoCode && receivedPoRefs.codes.has(custPoCode)) ||
+            statusLower.includes('received') ||
+            statusLower.includes('diterima') ||
+            statusLower.includes('completed') ||
+            statusLower.includes('selesai')
+        ) {
+            return { received: true, label: '[Received (RI)]' };
+        }
+        if (statusLower.includes('partial') || statusLower.includes('sebagian')) {
+            return { received: false, label: '[Partial (RI)]' };
+        }
+        return {
+            received: false,
+            label: po?.status ? `[${po.status}]` : '[Belum RI]',
+        };
+    };
+
+    // Opsi barang gabungan dari Master Barang + riwayat PO/Invoice (agar selalu kaya pilihan)
+    const productOptions = useMemo(() => {
+        const map = new Map();
+
+        const register = (item) => {
+            const partNumber = String(item?.part_number || item?.product_code || item?.code || item?.sku || '').trim();
+            const description = String(item?.description || item?.product_name || item?.item_name || item?.name || '').trim();
+            if (!partNumber && !description) return;
+            const key = `${partNumber.toLowerCase()}|${description.toLowerCase()}`;
+            if (map.has(key)) return;
+            map.set(key, {
+                part_number: partNumber,
+                description: description || partNumber,
+                unit: String(item?.unit || item?.satuan || item?.uom || 'PCS').toUpperCase(),
+                unit_price: Number(item?.purchase_price ?? item?.unit_price ?? item?.price ?? item?.cost ?? 0),
+            });
+        };
+
+        masterProducts.forEach(register);
+        purchaseOrders.forEach((po) => {
+            (po?.items || po?.details || po?.product_items || []).forEach(register);
+        });
+        invoices.forEach((inv) => {
+            (inv?.items || inv?.details || inv?.lines || []).forEach(register);
+        });
+
+        return Array.from(map.values()).sort((a, b) =>
+            (a.part_number || a.description).localeCompare(b.part_number || b.description)
+        );
+    }, [masterProducts, purchaseOrders, invoices]);
+
+    // Filter PO aktif & belum memiliki Purchase Invoice aktif (kecuali PO milik invoice yang sedang diedit)
     const availablePOs = useMemo(() => {
         const usedPoIds = new Set();
         const usedPoCodes = new Set();
 
         invoices.forEach((inv) => {
             if (isInvoiceInactive(inv)) return;
+            if (editingInvoice && String(inv.id) === String(editingInvoice.id)) return;
 
             const poId = Number(inv?.purchase_order_id || 0);
             if (poId > 0) usedPoIds.add(poId);
@@ -610,15 +862,24 @@ export default function PurchaseInvoice() {
             if (relPoCode) usedPoCodes.add(relPoCode);
         });
 
+        const editingPoId = Number(editingInvoice?.purchase_order_id || 0);
+        const editingPoCode = extractPoKey(editingInvoice);
+
         const filtered = purchaseOrders.filter((po) => {
-            const poStatus = String(po?.status || '').trim().toLowerCase();
-            if (INACTIVE_PO_STATUSES.includes(poStatus)) return false;
-
             const poId = Number(po?.id || 0);
-            if (poId > 0 && usedPoIds.has(poId)) return false;
-
             const poNoCode = normalizePoCode(po?.po_number);
             const custPoCode = normalizePoCode(po?.customer_po_number);
+
+            const isEditingOwnPo =
+                editingInvoice &&
+                ((editingPoId > 0 && poId === editingPoId) ||
+                    (editingPoCode && (poNoCode === editingPoCode || custPoCode === editingPoCode)));
+
+            if (isEditingOwnPo) return true;
+
+            const poStatus = String(po?.status || '').trim().toLowerCase();
+            if (INACTIVE_PO_STATUSES.includes(poStatus)) return false;
+            if (poId > 0 && usedPoIds.has(poId)) return false;
             if (poNoCode && usedPoCodes.has(poNoCode)) return false;
             if (custPoCode && usedPoCodes.has(custPoCode)) return false;
 
@@ -631,7 +892,7 @@ export default function PurchaseInvoice() {
             if (dateB !== dateA) return dateB - dateA;
             return Number(b?.id || 0) - Number(a?.id || 0);
         });
-    }, [purchaseOrders, invoices]);
+    }, [purchaseOrders, invoices, editingInvoice]);
 
     const availableMonthOptions = useMemo(() => {
         const set = new Set();
@@ -642,17 +903,41 @@ export default function PurchaseInvoice() {
         return Array.from(set).sort((a, b) => b.localeCompare(a));
     }, [invoices]);
 
-    const filteredInvoices = useMemo(() => {
+    const monthFilteredInvoices = useMemo(() => {
         if (monthFilter === 'ALL') return invoices;
-        return invoices.filter((inv) => {
-            const ym = extractYearMonth(extractCleanDate(inv));
-            return ym?.key === monthFilter;
-        });
+        return invoices.filter((inv) => extractYearMonth(extractCleanDate(inv))?.key === monthFilter);
     }, [invoices, monthFilter]);
+
+    const filteredInvoices = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return monthFilteredInvoices;
+        return monthFilteredInvoices.filter((inv) => {
+            const invNo = String(inv?.invoice_number || inv?.supplier_invoice_number || '').toLowerCase();
+            const supName = String(inv?.supplier?.supplier_name || inv?.supplier_name || '').toLowerCase();
+            const poRef = extractPoRaw(inv).toLowerCase();
+            const notes = String(inv?.notes || '').toLowerCase();
+            return invNo.includes(q) || supName.includes(q) || poRef.includes(q) || notes.includes(q);
+        });
+    }, [monthFilteredInvoices, searchQuery]);
+
+    const kpiStats = useMemo(() => {
+        const active = monthFilteredInvoices.filter((inv) => !isInvoiceInactive(inv));
+        const unpaidItems = active.filter((inv) => !isInvoicePaid(inv));
+        const paidItems = active.filter((inv) => isInvoicePaid(inv));
+        const unpaidTotal = unpaidItems.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
+        const paidTotal = paidItems.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
+        return {
+            totalCount: active.length,
+            unpaidCount: unpaidItems.length,
+            paidCount: paidItems.length,
+            unpaidTotal,
+            paidTotal,
+            grandTotal: unpaidTotal + paidTotal,
+        };
+    }, [monthFilteredInvoices]);
 
     const pagination = usePagination(filteredInvoices, 10);
 
-    // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
     const availableYears = useMemo(() => {
         const years = new Set([currentYear]);
         invoices.forEach((inv) => {
@@ -696,14 +981,44 @@ export default function PurchaseInvoice() {
         return records;
     }, [invoices, selectedHistoryYear, currentYear, currentMonth]);
 
-    const [isModalOpen, setIsModalOpen] = useState(false);
-    const [formData, setFormData] = useState(emptyForm);
+    const formTotals = useMemo(() => {
+        const subTotal = Math.round(
+            formData.items.reduce((sum, item) => {
+                const qty = Number(item.qty || 0);
+                const price = Number(item.unit_price || 0);
+                const disc = Number(item.discount || 0);
+                return sum + qty * price * (1 - disc / 100);
+            }, 0)
+        );
+        const taxPct = parseTaxPercentage(formData.tax_percentage, 0);
+        const taxAmount = Math.round(subTotal * (taxPct / 100));
+        return {
+            subTotal,
+            taxPct,
+            taxAmount,
+            grandTotal: subTotal + taxAmount,
+        };
+    }, [formData.items, formData.tax_percentage]);
+
+    const selectedPoInfo = useMemo(() => {
+        if (!formData.po_reference && !formData.purchase_order_id) return null;
+        const target = normalizePoCode(formData.po_reference);
+        const matched = purchaseOrders.find(
+            (po) =>
+                (formData.purchase_order_id && String(po.id) === String(formData.purchase_order_id)) ||
+                (target && (normalizePoCode(po.po_number) === target || normalizePoCode(po.customer_po_number) === target))
+        );
+        if (!matched) return null;
+        return { po: matched, status: getPoReceiveStatus(matched) };
+    }, [formData.po_reference, formData.purchase_order_id, purchaseOrders, receivedPoRefs]);
 
     useEffect(() => {
         cleanupBlockingOverlays();
         fetchInvoices();
         fetchPurchaseOrders();
+        fetchReceiveItems();
         fetchSuppliers();
+        fetchProducts();
     }, []);
 
     const fetchInvoices = async () => {
@@ -746,15 +1061,13 @@ export default function PurchaseInvoice() {
         try {
             const response = await api.get('/purchase-orders').catch(() => null);
             const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
-
-            // Gunakan data API sebagai sumber utama agar PO hantu/terhapus dari localStorage tidak nyangkut di dropdown
             if (Array.isArray(raw)) {
                 const syncedPOs = dedupePOs(raw);
                 setPurchaseOrders(syncedPOs);
                 localStorage.setItem(PO_STORAGE_KEY, JSON.stringify(syncedPOs));
                 return;
             }
-        } catch { /* abaikan, lanjut fallback lokal */ }
+        } catch { /* abaikan, fallback lokal */ }
 
         const possibleKeys = [PO_STORAGE_KEY, 'aldigens_purchase_orders', 'purchase_orders', 'po_list'];
         let localPOs = [];
@@ -763,14 +1076,28 @@ export default function PurchaseInvoice() {
             if (stored) {
                 try {
                     const parsed = JSON.parse(stored);
-                    if (Array.isArray(parsed)) {
-                        localPOs = [...localPOs, ...parsed];
-                    }
+                    if (Array.isArray(parsed)) localPOs = [...localPOs, ...parsed];
                 } catch { /* abaikan */ }
             }
         });
-
         setPurchaseOrders(dedupePOs(localPOs));
+    };
+
+    const fetchReceiveItems = async () => {
+        try {
+            const response = await api.get('/receive-items').catch(() => null);
+            const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
+            if (Array.isArray(raw)) {
+                setReceiveItems(raw);
+                localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(raw));
+                return;
+            }
+        } catch { /* abaikan */ }
+
+        try {
+            const localRI = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
+            setReceiveItems(Array.isArray(localRI) ? localRI : []);
+        } catch { /* abaikan */ }
     };
 
     const fetchSuppliers = async () => {
@@ -787,6 +1114,25 @@ export default function PurchaseInvoice() {
         const localSuppliers = JSON.parse(localStorage.getItem(SUPPLIER_STORAGE_KEY) || '[]');
         setSuppliers(Array.isArray(localSuppliers) ? localSuppliers : []);
         return Array.isArray(localSuppliers) ? localSuppliers : [];
+    };
+
+    const fetchProducts = async () => {
+        try {
+            const response = await api.get('/products').catch(() => null);
+            const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
+            if (Array.isArray(raw) && raw.length > 0) {
+                setMasterProducts(raw);
+                localStorage.setItem(PRODUCT_STORAGE_KEY, JSON.stringify(raw));
+                return;
+            }
+        } catch { /* abaikan */ }
+
+        try {
+            const localProd = JSON.parse(
+                localStorage.getItem(PRODUCT_STORAGE_KEY) || localStorage.getItem('aldigens_items') || '[]'
+            );
+            setMasterProducts(Array.isArray(localProd) ? localProd : []);
+        } catch { /* abaikan */ }
     };
 
     const registerSupplier = async (name, address) => {
@@ -829,6 +1175,90 @@ export default function PurchaseInvoice() {
         return localNew.id;
     };
 
+    const hydrateInvoiceRecord = async (inv) => {
+        const hasItems = Array.isArray(inv?.items || inv?.details || inv?.lines) &&
+            (inv?.items || inv?.details || inv?.lines).length > 0;
+        if (!hasItems && isValidDbId(inv?.id)) {
+            const res = await api.get(`/purchase-invoices/${inv.id}`).catch(() => null);
+            const full = res?.data?.data ?? res?.data;
+            if (full && typeof full === 'object' && !Array.isArray(full)) {
+                return { ...inv, ...full };
+            }
+        }
+        return inv;
+    };
+
+    const openCreateModal = () => {
+        setEditingInvoice(null);
+        setIsManualInvNumber(false);
+        setFormData(createEmptyForm(invoices));
+        fetchInvoices();
+        fetchPurchaseOrders();
+        fetchReceiveItems();
+        fetchSuppliers();
+        fetchProducts();
+        setIsModalOpen(true);
+    };
+
+    const openDetailModal = async (inv) => {
+        setDetailInvoice(inv);
+        const full = await hydrateInvoiceRecord(inv);
+        setDetailInvoice(full);
+    };
+
+    const openEditModal = async (inv) => {
+        if (isInvoicePaid(inv)) {
+            swalError('Tidak Bisa Diedit', 'Invoice yang sudah berstatus Lunas tidak dapat diubah.');
+            return;
+        }
+        const full = await hydrateInvoiceRecord(inv);
+        const rawItems = full.items || full.details || full.lines || [];
+        const formattedItems = rawItems.length > 0
+            ? rawItems.map((it) => ({
+                part_number: it.part_number || it.code || '',
+                description: it.description || it.name || '',
+                qty: Number(it.qty ?? it.quantity ?? 1),
+                unit: String(it.unit || it.satuan || 'PCS').toUpperCase(),
+                unit_price: Number(it.unit_price ?? it.price ?? 0),
+                discount: Number(it.discount ?? it.discount_percent ?? it.disc_percent ?? 0),
+            }))
+            : [emptyItem()];
+
+        const invDate = extractCleanDate(full) || new Date().toISOString().split('T')[0];
+        const dueDate = String(full.due_date || '').slice(0, 10) || invDate;
+        const supName = full.supplier?.supplier_name || full.supplier_name || '';
+        const matchedSup =
+            (full.supplier_id && suppliers.find((s) => String(s.id) === String(full.supplier_id))) ||
+            findSupplierByName(suppliers, supName);
+
+        setDetailInvoice(null);
+        setEditingInvoice(full);
+        setIsManualInvNumber(true);
+        setFormData({
+            supplier_id: matchedSup ? String(matchedSup.id) : (full.supplier_id ? String(full.supplier_id) : ''),
+            new_supplier_name: matchedSup ? '' : supName,
+            new_supplier_address: matchedSup ? '' : (full.supplier?.address || full.supplier_address || ''),
+            invoice_number: full.invoice_number || full.supplier_invoice_number || '',
+            purchase_order_id: isValidDbId(full.purchase_order_id) ? String(full.purchase_order_id) : '',
+            po_reference: extractPoRaw(full),
+            date: invDate,
+            due_date: dueDate < invDate ? invDate : dueDate,
+            tax_percentage: parseTaxPercentage(full.tax_percentage, 11),
+            items: formattedItems,
+        });
+        fetchPurchaseOrders();
+        fetchReceiveItems();
+        fetchSuppliers();
+        fetchProducts();
+        setIsModalOpen(true);
+    };
+
+    const closeFormModal = () => {
+        setIsModalOpen(false);
+        setEditingInvoice(null);
+        setIsManualInvNumber(false);
+    };
+
     const handleSelectPO = (poIdentifier) => {
         if (!poIdentifier) {
             setFormData((prev) => ({ ...prev, po_reference: '', purchase_order_id: '' }));
@@ -836,23 +1266,26 @@ export default function PurchaseInvoice() {
         }
 
         const targetCode = normalizePoCode(poIdentifier);
-        const selectedPO = availablePOs.find((po) =>
-            String(po.po_number) === String(poIdentifier) ||
-            String(po.customer_po_number) === String(poIdentifier) ||
-            String(po.id) === String(poIdentifier) ||
-            (targetCode && (normalizePoCode(po.po_number) === targetCode || normalizePoCode(po.customer_po_number) === targetCode))
+        const selectedPO = availablePOs.find(
+            (po) =>
+                String(po.po_number) === String(poIdentifier) ||
+                String(po.customer_po_number) === String(poIdentifier) ||
+                String(po.id) === String(poIdentifier) ||
+                (targetCode && (normalizePoCode(po.po_number) === targetCode || normalizePoCode(po.customer_po_number) === targetCode))
         );
 
         if (selectedPO) {
             const rawItems = selectedPO.items || selectedPO.details || selectedPO.product_items || [];
-
-            const formattedItems = rawItems.length > 0 ? rawItems.map(i => ({
-                part_number: i.part_number || i.code || i.product_code || '',
-                description: i.description || i.name || i.item_name || '',
-                qty: Number(i.qty || i.quantity || 1),
-                unit_price: Number(i.unit_price || i.price || i.cost || 0),
-                discount: Number(i.discount || 0)
-            })) : [emptyItem()];
+            const formattedItems = rawItems.length > 0
+                ? rawItems.map((i) => ({
+                    part_number: i.part_number || i.code || i.product_code || '',
+                    description: i.description || i.name || i.item_name || '',
+                    qty: Number(i.qty || i.quantity || 1),
+                    unit: String(i.unit || i.satuan || i.uom || 'PCS').toUpperCase(),
+                    unit_price: Number(i.unit_price || i.price || i.cost || 0),
+                    discount: Number(i.discount ?? i.discount_percent ?? i.disc_percent ?? 0),
+                }))
+                : [emptyItem()];
 
             const supName = getPoSupplierLabel(selectedPO);
             const resolvedSupName = supName === 'Supplier' ? '' : supName;
@@ -873,36 +1306,63 @@ export default function PurchaseInvoice() {
                 supplier_id: matchedSupplier ? String(matchedSupplier.id) : '',
                 new_supplier_name: matchedSupplier ? '' : resolvedSupName,
                 new_supplier_address: matchedSupplier ? '' : supAddress,
-                items: formattedItems
+                tax_percentage: parseTaxPercentage(
+                    selectedPO.tax_percentage ?? selectedPO.ppn_percent,
+                    parseTaxPercentage(prev.tax_percentage, 11)
+                ),
+                items: formattedItems,
             }));
         }
     };
 
     const handleSelectSupplier = (value) => {
         if (value === NEW_SUPPLIER) return;
-        setFormData({ ...formData, supplier_id: value, new_supplier_name: '', new_supplier_address: '' });
+        setFormData((prev) => ({ ...prev, supplier_id: value, new_supplier_name: '', new_supplier_address: '' }));
     };
 
     const handleAddItem = () => {
-        setFormData({ ...formData, items: [...formData.items, emptyItem()] });
+        setFormData((prev) => ({ ...prev, items: [...prev.items, emptyItem()] }));
     };
 
     const handleRemoveItem = (index) => {
-        if (formData.items.length === 1) return;
-        setFormData({ ...formData, items: formData.items.filter((_, i) => i !== index) });
+        setFormData((prev) => {
+            if (prev.items.length === 1) return prev;
+            return { ...prev, items: prev.items.filter((_, i) => i !== index) };
+        });
     };
 
     const handleItemChange = (index, field, value) => {
-        const updatedItems = [...formData.items];
-        updatedItems[index][field] = value;
-        setFormData({ ...formData, items: updatedItems });
+        setFormData((prev) => ({
+            ...prev,
+            items: prev.items.map((item, i) => (i === index ? { ...item, [field]: value } : item)),
+        }));
     };
 
-    const resetForm = () => setFormData(emptyForm());
+    const handleSelectProduct = (index, product) => {
+        setFormData((prev) => ({
+            ...prev,
+            items: prev.items.map((item, i) =>
+                i === index
+                    ? {
+                        ...item,
+                        part_number: product.part_number || item.part_number,
+                        description: product.description || item.description,
+                        unit: product.unit || item.unit || 'PCS',
+                        unit_price: product.unit_price > 0 ? product.unit_price : item.unit_price,
+                    }
+                    : item
+            ),
+        }));
+    };
 
     const handleSubmitInvoice = async (e) => {
         e.preventDefault();
         try {
+            if (formData.due_date && formData.date && formData.due_date < formData.date) {
+                swalError('Tanggal Tidak Valid', 'Jatuh tempo tidak boleh lebih awal dari tanggal invoice.');
+                return;
+            }
+
             let supplierId = Number(formData.supplier_id);
             if (!supplierId && formData.new_supplier_name) {
                 supplierId = Number(await registerSupplier(formData.new_supplier_name, formData.new_supplier_address));
@@ -932,91 +1392,128 @@ export default function PurchaseInvoice() {
             ).trim();
 
             const matchedSupplierObj = suppliers.find((s) => Number(s.id) === supplierId);
-            const subTotal = formData.items.reduce((sum, item) => {
-                const qty = Number(item.qty || 0);
-                const price = Number(item.unit_price || 0);
-                const disc = Number(item.discount || 0);
-                return sum + qty * price * (1 - disc / 100);
-            }, 0);
-            const taxAmount = Math.round(subTotal * 0.11);
-            const grandTotal = subTotal + taxAmount;
+            const { subTotal, taxPct, taxAmount, grandTotal } = formTotals;
 
             const payload = {
                 supplier_id: supplierId,
-                supplier_invoice_number: formData.invoice_number,
+                supplier_invoice_number: formData.invoice_number.trim(),
                 purchase_order_id: resolvedPoId,
                 po_reference: resolvedPoRef || null,
                 invoice_date: formData.date,
                 due_date: formData.due_date,
-                tax_percentage: 11,
-                debit_account_id: 1,
-                notes: `Reff PO. No. : ${resolvedPoRef || '-'}`,
-                items: formData.items.map(item => ({
+                tax_percentage: taxPct,
+                debit_account_id: editingInvoice?.debit_account_id || 1,
+                notes: `Ref. PO: ${resolvedPoRef || '-'}`,
+                items: formData.items.map((item) => ({
                     part_number: item.part_number || null,
                     description: item.description,
                     qty: Number(item.qty),
-                    unit: 'PCS',
+                    unit: item.unit || 'PCS',
                     unit_price: Number(item.unit_price),
                     discount: Number(item.discount || 0),
-                }))
+                })),
             };
 
-            const fallbackRecord = {
+            const baseLocalRecord = {
                 ...payload,
-                id: Date.now(),
-                invoice_number: formData.invoice_number,
+                id: editingInvoice ? editingInvoice.id : Date.now(),
+                invoice_number: formData.invoice_number.trim(),
                 supplier_name: matchedSupplierObj?.supplier_name || formData.new_supplier_name || '-',
                 supplier_address: matchedSupplierObj?.address || formData.new_supplier_address || '',
-                supplier: matchedSupplierObj || { supplier_name: formData.new_supplier_name || '-', address: formData.new_supplier_address || '' },
+                supplier: matchedSupplierObj || {
+                    supplier_name: formData.new_supplier_name || '-',
+                    address: formData.new_supplier_address || '',
+                },
                 sub_total: subTotal,
                 tax_amount: taxAmount,
                 grand_total: grandTotal,
-                status: 'UNPAID',
+                status: editingInvoice?.status || 'UNPAID',
             };
 
-            let recordToSave = fallbackRecord;
+            let recordToSave = baseLocalRecord;
             let savedToApi = false;
 
-            try {
-                const apiRes = await api.post('/purchase-invoices', payload);
-                const createdApi = apiRes?.data?.data || apiRes?.data;
-                if (createdApi && typeof createdApi === 'object' && !Array.isArray(createdApi)) {
-                    recordToSave = {
-                        ...fallbackRecord,
-                        ...createdApi,
-                        purchase_order_id: createdApi.purchase_order_id ?? fallbackRecord.purchase_order_id,
-                        supplier: createdApi.supplier || fallbackRecord.supplier,
-                        supplier_name: createdApi.supplier?.supplier_name || createdApi.supplier_name || fallbackRecord.supplier_name,
-                        grand_total: createdApi.grand_total ?? fallbackRecord.grand_total,
-                    };
+            if (editingInvoice) {
+                if (isValidDbId(editingInvoice.id)) {
+                    try {
+                        const apiRes = await api.put(`/purchase-invoices/${editingInvoice.id}`, payload);
+                        const updatedApi = apiRes?.data?.data || apiRes?.data;
+                        if (updatedApi && typeof updatedApi === 'object' && !Array.isArray(updatedApi)) {
+                            recordToSave = {
+                                ...baseLocalRecord,
+                                ...updatedApi,
+                                invoice_number: updatedApi.invoice_number || updatedApi.supplier_invoice_number || baseLocalRecord.invoice_number,
+                                purchase_order_id: updatedApi.purchase_order_id ?? baseLocalRecord.purchase_order_id,
+                                supplier: updatedApi.supplier || baseLocalRecord.supplier,
+                                supplier_name: updatedApi.supplier?.supplier_name || updatedApi.supplier_name || baseLocalRecord.supplier_name,
+                                tax_percentage: parseTaxPercentage(updatedApi.tax_percentage, baseLocalRecord.tax_percentage),
+                                grand_total: updatedApi.grand_total ?? baseLocalRecord.grand_total,
+                            };
+                        }
+                        savedToApi = true;
+                    } catch (apiErr) {
+                        if (apiErr?.response) throw apiErr;
+                        savedToApi = false;
+                    }
                 }
-                savedToApi = true;
-            } catch (apiErr) {
-                // Jika server merespons dengan error validasi/bisnis (4xx/5xx), lempar ke catch utama agar user tahu
-                if (apiErr?.response) {
-                    throw apiErr;
-                }
-                savedToApi = false;
-            }
 
-            const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            const updatedList = mergeAndSortInvoices(
-                [recordToSave],
-                Array.isArray(existingLocal) ? existingLocal : [],
-                false
-            );
+                const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
+                const safeExisting = Array.isArray(existingLocal) ? existingLocal : [];
+                const updatedList = safeExisting.some((it) => String(it.id) === String(editingInvoice.id))
+                    ? safeExisting.map((it) => (String(it.id) === String(editingInvoice.id) ? recordToSave : it))
+                    : [recordToSave, ...safeExisting];
 
-            localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedList));
-            setInvoices(updatedList);
-            pagination.setCurrentPage(1);
+                const sorted = mergeAndSortInvoices(updatedList, [], false);
+                localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(sorted));
+                setInvoices(sorted);
 
-            setIsModalOpen(false);
-            resetForm();
-
-            if (savedToApi) {
-                swalSuccess('Berhasil', 'Purchase Invoice berhasil disimpan!');
+                closeFormModal();
+                swalSuccess(
+                    'Berhasil',
+                    savedToApi
+                        ? 'Perubahan Purchase Invoice berhasil disimpan!'
+                        : 'Perubahan Purchase Invoice disimpan ke penyimpanan lokal!'
+                );
             } else {
-                swalSuccess('Berhasil', 'Purchase Invoice berhasil disimpan ke penyimpanan lokal!');
+                try {
+                    const apiRes = await api.post('/purchase-invoices', payload);
+                    const createdApi = apiRes?.data?.data || apiRes?.data;
+                    if (createdApi && typeof createdApi === 'object' && !Array.isArray(createdApi)) {
+                        recordToSave = {
+                            ...baseLocalRecord,
+                            ...createdApi,
+                            invoice_number: createdApi.invoice_number || createdApi.supplier_invoice_number || baseLocalRecord.invoice_number,
+                            purchase_order_id: createdApi.purchase_order_id ?? baseLocalRecord.purchase_order_id,
+                            supplier: createdApi.supplier || baseLocalRecord.supplier,
+                            supplier_name: createdApi.supplier?.supplier_name || createdApi.supplier_name || baseLocalRecord.supplier_name,
+                            tax_percentage: parseTaxPercentage(createdApi.tax_percentage, baseLocalRecord.tax_percentage),
+                            grand_total: createdApi.grand_total ?? baseLocalRecord.grand_total,
+                        };
+                    }
+                    savedToApi = true;
+                } catch (apiErr) {
+                    if (apiErr?.response) throw apiErr;
+                    savedToApi = false;
+                }
+
+                const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
+                const updatedList = mergeAndSortInvoices(
+                    [recordToSave],
+                    Array.isArray(existingLocal) ? existingLocal : [],
+                    false
+                );
+
+                localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedList));
+                setInvoices(updatedList);
+                pagination.setCurrentPage(1);
+
+                closeFormModal();
+                swalSuccess(
+                    'Berhasil',
+                    savedToApi
+                        ? 'Purchase Invoice berhasil disimpan!'
+                        : 'Purchase Invoice berhasil disimpan ke penyimpanan lokal!'
+                );
             }
 
             await fetchInvoices();
@@ -1059,8 +1556,11 @@ export default function PurchaseInvoice() {
             }
         }
 
-        const updated = invoices.map(inv => inv.id === id ? { ...inv, status: newStatus } : inv);
+        const updated = invoices.map((inv) => (inv.id === id ? { ...inv, status: newStatus } : inv));
         setInvoices(updated);
+        if (detailInvoice?.id === id) {
+            setDetailInvoice((prev) => (prev ? { ...prev, status: newStatus } : null));
+        }
         localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updated));
         swalSuccess('Berhasil', 'Status invoice diperbarui menjadi Lunas.');
     };
@@ -1083,6 +1583,7 @@ export default function PurchaseInvoice() {
 
             const updated = invoices.filter((item) => item.id !== inv.id);
             setInvoices(updated);
+            if (detailInvoice?.id === inv.id) setDetailInvoice(null);
             localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updated));
             fetchPurchaseOrders();
             swalSuccess('Terhapus', 'Purchase Invoice berhasil dihapus.');
@@ -1096,10 +1597,82 @@ export default function PurchaseInvoice() {
         printInvoiceDocument(inv, logoUrl);
     };
 
-    if (loading) return <div className="p-6 text-slate-600 dark:text-slate-300">Memuat data Purchase Invoice...</div>;
+    if (loading) {
+        return <div className="p-6 text-slate-600 dark:text-slate-300">Memuat data Purchase Invoice...</div>;
+    }
 
     return (
         <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
+            {/* KPI Summary Cards & Search Bar */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Belum Lunas (Unpaid)
+                        </span>
+                        <Clock className="h-5 w-5 text-amber-400" />
+                    </div>
+                    <div className="mt-2">
+                        <p className="text-2xl font-bold text-amber-500 dark:text-amber-400">
+                            {formatRupiah(kpiStats.unpaidTotal)}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            {kpiStats.unpaidCount} dari {kpiStats.totalCount} Invoice
+                        </p>
+                    </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Sudah Lunas (Paid)
+                        </span>
+                        <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                    </div>
+                    <div className="mt-2">
+                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                            {formatRupiah(kpiStats.paidTotal)}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            {kpiStats.paidCount} Invoice • Total: {formatRupiah(kpiStats.grandTotal)}
+                        </p>
+                    </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                        Cari No. Invoice / Supplier / PO
+                    </label>
+                    <div className="relative">
+                        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => {
+                                setSearchQuery(e.target.value);
+                                pagination.setCurrentPage(1);
+                                if (activeTab !== 'list') setActiveTab('list');
+                            }}
+                            placeholder="Ketik No. PI, Supplier, Ref. PO..."
+                            className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchQuery('');
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                                title="Hapus pencarian"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        )}
+                    </div>
+                </div>
+            </div>
+
             {/* Header & Switcher Tab */}
             <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1115,7 +1688,7 @@ export default function PurchaseInvoice() {
                         <List className="h-4 w-4" />
                         <span>Daftar Purchase Invoice</span>
                         <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
-                            {invoices.length}
+                            {filteredInvoices.length}
                         </span>
                     </button>
 
@@ -1160,16 +1733,10 @@ export default function PurchaseInvoice() {
 
                     <button
                         type="button"
-                        onClick={() => {
-                            resetForm();
-                            fetchInvoices();
-                            fetchPurchaseOrders();
-                            fetchSuppliers();
-                            setIsModalOpen(true);
-                        }}
+                        onClick={openCreateModal}
                         className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
                     >
-                        <PlusCircle className="h-4 w-4"/>
+                        <PlusCircle className="h-4 w-4" />
                         <span>Buat Invoice Baru</span>
                     </button>
                 </div>
@@ -1184,13 +1751,17 @@ export default function PurchaseInvoice() {
                                 ? 'Semua Purchase Invoice'
                                 : `Purchase Invoice Bulan ${formatMonthLabel(monthFilter)}`}
                         </h2>
-                        {monthFilter !== 'ALL' && (
+                        {(monthFilter !== 'ALL' || searchQuery) && (
                             <button
                                 type="button"
-                                onClick={() => setMonthFilter('ALL')}
-                                className="text-xs text-blue-400 hover:underline cursor-pointer"
+                                onClick={() => {
+                                    setMonthFilter('ALL');
+                                    setSearchQuery('');
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
                             >
-                                Reset Filter Bulan
+                                Reset Filter
                             </button>
                         )}
                     </div>
@@ -1199,89 +1770,134 @@ export default function PurchaseInvoice() {
                         <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
                             <thead className="bg-gray-50 dark:bg-slate-900">
                                 <tr>
-                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">No. Invoice / Supplier</th>
-                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tanggal</th>
-                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ref. PO</th>
-                                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Total Tagihan</th>
-                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. Invoice / Supplier</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Tanggal</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Ref. PO</th>
+                                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Total Tagihan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Status</th>
+                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Aksi</th>
                                 </tr>
                             </thead>
                             <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                                 {pagination.paginatedItems.length > 0 ? (
-                                    pagination.paginatedItems.map((inv, idx) => (
-                                        <tr key={inv.id || idx}>
-                                            <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900 dark:text-slate-100">
-                                                {inv.invoice_number || inv.supplier_invoice_number} <br/><span className="text-xs text-slate-500">{inv.supplier?.supplier_name || inv.supplier_name || '-'}</span>
-                                            </td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{extractCleanDate(inv) || '-'}</td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{inv.notes || '-'}</td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold text-slate-900 dark:text-white">
-                                                IDR {Number(inv.grand_total || 0).toLocaleString('id-ID')}
-                                            </td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
-                                                <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
-                                                    isInvoicePaid(inv)
-                                                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                                                        : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                                                }`}>
-                                                    {inv.status || 'UNPAID'}
-                                                </span>
-                                            </td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium space-x-2">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handlePrintInvoice(inv)}
-                                                    className="text-slate-600 bg-slate-100 hover:bg-slate-200 px-3 py-1 rounded transition cursor-pointer inline-flex items-center gap-1"
-                                                    title="Cetak Invoice"
-                                                >
-                                                    <Printer className="h-3.5 w-3.5"/> Cetak
-                                                </button>
-                                                {!isInvoicePaid(inv) && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleMarkAsPaid(inv.id)}
-                                                        className="text-emerald-600 bg-emerald-50 hover:bg-emerald-100 px-3 py-1 rounded transition cursor-pointer"
-                                                    >
-                                                        Tandai Lunas
-                                                    </button>
-                                                )}
-                                                {!isInvoicePaid(inv) && inv.journal_status !== 'POSTED' && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleDeleteInvoice(inv)}
-                                                        className="text-rose-600 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded transition cursor-pointer inline-flex items-center gap-1"
-                                                        title="Hapus Invoice"
-                                                    >
-                                                        <Trash2 className="h-3.5 w-3.5"/>
-                                                    </button>
-                                                )}
-                                            </td>
-                                        </tr>
-                                    ))
+                                    pagination.paginatedItems.map((inv, idx) => {
+                                        const poRef = extractPoRaw(inv);
+                                        const paid = isInvoicePaid(inv);
+                                        return (
+                                            <tr key={inv.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                                    <div className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                                                        {inv.invoice_number || inv.supplier_invoice_number}
+                                                    </div>
+                                                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                                                        {inv.supplier?.supplier_name || inv.supplier_name || '-'}
+                                                    </div>
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                                                    {extractCleanDate(inv) || '-'}
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                                                    {poRef ? `Ref. PO: ${poRef}` : '-'}
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold text-slate-900 dark:text-white">
+                                                    {formatRupiah(inv.grand_total)}
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
+                                                    <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                                                        paid
+                                                            ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                                            : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                                    }`}>
+                                                        {inv.status || 'UNPAID'}
+                                                    </span>
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-center text-xs font-medium">
+                                                    <div className="inline-flex items-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openDetailModal(inv)}
+                                                            className="text-indigo-700 dark:text-indigo-200 bg-indigo-100 dark:bg-indigo-600/30 hover:bg-indigo-200 dark:hover:bg-indigo-600/50 border border-indigo-200 dark:border-indigo-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                                                            title="Lihat Detail Invoice"
+                                                        >
+                                                            <Eye className="h-3.5 w-3.5" /> Detail
+                                                        </button>
+                                                        {!paid && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditModal(inv)}
+                                                                className="text-amber-700 dark:text-amber-200 bg-amber-100 dark:bg-amber-600/25 hover:bg-amber-200 dark:hover:bg-amber-600/40 border border-amber-200 dark:border-amber-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                                                                title="Edit Invoice"
+                                                            >
+                                                                <Pencil className="h-3.5 w-3.5" /> Edit
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handlePrintInvoice(inv)}
+                                                            className="text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                                                            title="Cetak Invoice"
+                                                        >
+                                                            <Printer className="h-3.5 w-3.5" /> Cetak
+                                                        </button>
+                                                        {!paid && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleMarkAsPaid(inv.id)}
+                                                                className="text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 rounded-md transition cursor-pointer"
+                                                            >
+                                                                Tandai Lunas
+                                                            </button>
+                                                        )}
+                                                        {!paid && inv.journal_status !== 'POSTED' && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDeleteInvoice(inv)}
+                                                                className="text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/35 border border-rose-200 dark:border-rose-500/30 p-1.5 rounded-md transition cursor-pointer inline-flex items-center"
+                                                                title="Hapus Invoice"
+                                                            >
+                                                                <Trash2 className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })
                                 ) : (
-                                    <tr><td colSpan="6" className="px-6 py-4 text-center text-sm text-slate-500">Belum ada data Purchase Invoice.</td></tr>
+                                    <tr>
+                                        <td colSpan="6" className="px-6 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                                            {searchQuery
+                                                ? `Tidak ada invoice yang cocok dengan "${searchQuery}".`
+                                                : 'Belum ada data Purchase Invoice.'}
+                                        </td>
+                                    </tr>
                                 )}
                             </tbody>
                         </table>
-                        <Pagination currentPage={pagination.currentPage} onPageChange={pagination.setCurrentPage} onPageSizeChange={pagination.setPageSize} pageSize={pagination.pageSize} totalItems={pagination.totalItems}/>
+                        <Pagination
+                            currentPage={pagination.currentPage}
+                            onPageChange={pagination.setCurrentPage}
+                            onPageSizeChange={pagination.setPageSize}
+                            pageSize={pagination.pageSize}
+                            totalItems={pagination.totalItems}
+                        />
                     </div>
                 </div>
             ) : (
-                /* TAB 2: HISTORY PER BULAN (INLINE ACCORDION LANGSUNG DI BAWAH BARIS BULAN) */
+                /* TAB 2: HISTORY PER BULAN */
                 <div className="space-y-4">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                         <div>
                             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                                 Catatan History Purchase Invoice Per Bulan
                             </h2>
-                            <p className="text-xs text-slate-400">
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
                                 Rekap faktur pembelian otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung melihat rinciannya.
                             </p>
                         </div>
 
                         <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
                             <select
                                 value={selectedHistoryYear}
                                 onChange={(e) => {
@@ -1301,12 +1917,12 @@ export default function PurchaseInvoice() {
                         <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
                             <thead className="bg-gray-50 dark:bg-slate-900">
                                 <tr>
-                                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Periode Bulan</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Total Invoice</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Lunas</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Belum Lunas</th>
-                                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 uppercase">Total Tagihan</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Catatan / Detail</th>
+                                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Invoice</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Lunas</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Belum Lunas</th>
+                                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Tagihan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                                 </tr>
                             </thead>
                             <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
@@ -1331,7 +1947,7 @@ export default function PurchaseInvoice() {
                                                                 Arsip Bulan Lalu
                                                             </span>
                                                         ) : (
-                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                                                 Bulan Berjalan
                                                             </span>
                                                         )}
@@ -1340,14 +1956,14 @@ export default function PurchaseInvoice() {
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                                                     {rec.totalInv} Invoice
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 dark:text-emerald-400 font-semibold">
                                                     {rec.paidCount}
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-400 font-semibold">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-600 dark:text-amber-400 font-semibold">
                                                     {rec.unpaidCount}
                                                 </td>
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-slate-900 dark:text-white">
-                                                    Rp {rec.totalAmount.toLocaleString('id-ID')}
+                                                    {formatRupiah(rec.totalAmount)}
                                                 </td>
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
                                                     <button
@@ -1356,7 +1972,7 @@ export default function PurchaseInvoice() {
                                                             e.stopPropagation();
                                                             setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                                                         }}
-                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                                                     >
                                                         <FileText className="h-3.5 w-3.5" />
                                                         <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1374,28 +1990,28 @@ export default function PurchaseInvoice() {
                                                                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                                                         Rincian Purchase Invoice — {rec.label}
                                                                     </h3>
-                                                                    <p className="text-xs text-slate-400">
-                                                                        Total {rec.totalInv} faktur • Nilai Tagihan: Rp {rec.totalAmount.toLocaleString('id-ID')}
+                                                                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                                        Total {rec.totalInv} faktur • Nilai Tagihan: {formatRupiah(rec.totalAmount)}
                                                                     </p>
                                                                 </div>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => setExpandedHistoryMonthKey(null)}
-                                                                    className="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                                                 >
                                                                     Tutup
                                                                 </button>
                                                             </div>
 
                                                             {rec.items.length === 0 ? (
-                                                                <p className="text-sm text-slate-400 py-4 text-center">
+                                                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                                                     Tidak ada catatan Purchase Invoice pada bulan {rec.label}.
                                                                 </p>
                                                             ) : (
                                                                 <div className="overflow-x-auto">
                                                                     <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                                                         <thead>
-                                                                            <tr className="text-left text-xs uppercase text-slate-400">
+                                                                            <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                                                                 <th className="py-2 px-3">Tanggal</th>
                                                                                 <th className="py-2 px-3">No. Invoice</th>
                                                                                 <th className="py-2 px-3">Supplier</th>
@@ -1408,47 +2024,66 @@ export default function PurchaseInvoice() {
                                                                         <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                                                             {rec.items.map((inv, i) => {
                                                                                 const paid = isInvoicePaid(inv);
+                                                                                const poRef = extractPoRaw(inv);
                                                                                 return (
-                                                                                    <tr key={inv.id || i} className="hover:bg-slate-800/40">
-                                                                                        <td className="py-2 px-3 text-slate-400 whitespace-nowrap">{extractCleanDate(inv)}</td>
-                                                                                        <td className="py-2 px-3 font-mono font-bold text-blue-400 whitespace-nowrap">
+                                                                                    <tr key={inv.id || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                                                        <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">{extractCleanDate(inv)}</td>
+                                                                                        <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                                                                                             {inv.invoice_number || inv.supplier_invoice_number}
                                                                                         </td>
-                                                                                        <td className="py-2 px-3 text-slate-200">
+                                                                                        <td className="py-2 px-3 text-slate-700 dark:text-slate-200">
                                                                                             {inv.supplier?.supplier_name || inv.supplier_name || '-'}
                                                                                         </td>
-                                                                                        <td className="py-2 px-3 text-slate-400 text-xs">{inv.notes || '-'}</td>
-                                                                                        <td className="py-2 px-3 text-right font-semibold text-white whitespace-nowrap">
-                                                                                            Rp {Number(inv.grand_total || 0).toLocaleString('id-ID')}
+                                                                                        <td className="py-2 px-3 text-slate-500 dark:text-slate-400 text-xs">
+                                                                                            {poRef ? `Ref. PO: ${poRef}` : '-'}
+                                                                                        </td>
+                                                                                        <td className="py-2 px-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                                                                                            {formatRupiah(inv.grand_total)}
                                                                                         </td>
                                                                                         <td className="py-2 px-3 text-center whitespace-nowrap">
-                                                                                            <span
-                                                                                                className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                                                                                    paid
-                                                                                                        ? 'bg-emerald-500/20 text-emerald-300'
-                                                                                                        : 'bg-amber-500/20 text-amber-300'
-                                                                                                }`}
-                                                                                            >
+                                                                                            <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                                                                                paid
+                                                                                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                                                                                    : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                                                                                            }`}>
                                                                                                 {inv.status || 'UNPAID'}
                                                                                             </span>
                                                                                         </td>
-                                                                                        <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
-                                                                                            <button
-                                                                                                type="button"
-                                                                                                onClick={() => handlePrintInvoice(inv)}
-                                                                                                className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                                                                            >
-                                                                                                <Printer className="h-3.5 w-3.5" /> Cetak
-                                                                                            </button>
-                                                                                            {!paid && (
+                                                                                        <td className="py-2 px-3 text-center whitespace-nowrap">
+                                                                                            <div className="inline-flex items-center gap-2">
                                                                                                 <button
                                                                                                     type="button"
-                                                                                                    onClick={() => handleMarkAsPaid(inv.id)}
-                                                                                                    className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                    onClick={() => openDetailModal(inv)}
+                                                                                                    className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                                                                                 >
-                                                                                                    Tandai Lunas
+                                                                                                    <Eye className="h-3.5 w-3.5" /> Detail
                                                                                                 </button>
-                                                                                            )}
+                                                                                                {!paid && (
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        onClick={() => openEditModal(inv)}
+                                                                                                        className="text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                    >
+                                                                                                        <Pencil className="h-3.5 w-3.5" /> Edit
+                                                                                                    </button>
+                                                                                                )}
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    onClick={() => handlePrintInvoice(inv)}
+                                                                                                    className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                >
+                                                                                                    <Printer className="h-3.5 w-3.5" /> Cetak
+                                                                                                </button>
+                                                                                                {!paid && (
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        onClick={() => handleMarkAsPaid(inv.id)}
+                                                                                                        className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                    >
+                                                                                                        Tandai Lunas
+                                                                                                    </button>
+                                                                                                )}
+                                                                                            </div>
                                                                                         </td>
                                                                                     </tr>
                                                                                 );
@@ -1470,20 +2105,32 @@ export default function PurchaseInvoice() {
                 </div>
             )}
 
+            {/* MODAL BUAT / EDIT PURCHASE INVOICE */}
             {isModalOpen && (
-                <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl overflow-hidden border border-slate-200">
-                        <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 bg-slate-50">
-                            <h3 className="font-bold text-slate-800 text-lg">Buat Purchase Invoice (Faktur Pembelian)</h3>
-                            <button type="button" onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition cursor-pointer"><X className="h-5 w-5"/></button>
+                <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+                    <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden border border-slate-200 dark:border-slate-700">
+                        <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60">
+                            <h3 className="font-bold text-slate-900 dark:text-white text-lg">
+                                {editingInvoice ? 'Edit Purchase Invoice' : 'Buat Purchase Invoice (Faktur Pembelian)'}
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={closeFormModal}
+                                className="text-slate-400 hover:text-slate-600 dark:hover:text-white p-1 rounded-lg transition cursor-pointer"
+                            >
+                                <X className="h-5 w-5" />
+                            </button>
                         </div>
-                        <form onSubmit={handleSubmitInvoice} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+
+                        <form onSubmit={handleSubmitInvoice} className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
                             <div>
-                                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Ambil Data dari Purchase Order (Opsional)</label>
+                                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                    Ambil Data dari Purchase Order (Opsional)
+                                </label>
                                 <select
                                     value={formData.po_reference}
                                     onChange={(e) => handleSelectPO(e.target.value)}
-                                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm"
+                                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
                                 >
                                     <option value="">
                                         {availablePOs.length === 0
@@ -1493,24 +2140,32 @@ export default function PurchaseInvoice() {
                                     {availablePOs.map((po) => {
                                         const poNo = po.po_number || po.customer_po_number || `PO ID: ${po.id}`;
                                         const supLabel = getPoSupplierLabel(po);
-                                        const statusLabel = po.status ? ` (${po.status})` : '';
+                                        const riInfo = getPoReceiveStatus(po);
                                         return (
                                             <option key={po.id || poNo} value={po.po_number || po.customer_po_number || po.id}>
-                                                {poNo} — {supLabel}{statusLabel}
+                                                {poNo} - {supLabel} {riInfo.label}
                                             </option>
                                         );
                                     })}
                                 </select>
+                                {selectedPoInfo && !selectedPoInfo.status.received && (
+                                    <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                                        <span>PO ini belum tercatat penuh di Receive Item ({selectedPoInfo.status.label}). Pastikan barang sudah diterima sebelum menagih.</span>
+                                    </p>
+                                )}
                             </div>
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Pilih Supplier</label>
+                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                        Pilih Supplier
+                                    </label>
                                     <select
                                         required
                                         value={formData.supplier_id || (formData.new_supplier_name ? NEW_SUPPLIER : '')}
                                         onChange={(e) => handleSelectSupplier(e.target.value)}
-                                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm"
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
                                     >
                                         <option value="">-- Pilih Supplier yang Terdaftar --</option>
                                         {formData.new_supplier_name && (
@@ -1521,100 +2176,449 @@ export default function PurchaseInvoice() {
                                         ))}
                                     </select>
                                     {formData.new_supplier_name && (
-                                        <p className="text-xs text-amber-600 mt-1">
+                                        <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
                                             Supplier &quot;{formData.new_supplier_name}&quot; belum ada di Master Data, akan otomatis didaftarkan saat invoice disimpan.
                                         </p>
                                     )}
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Nomor Invoice</label>
-                                    <input type="text" required value={formData.invoice_number} onChange={(e) => setFormData({ ...formData, invoice_number: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+                                    <div className="flex justify-between items-center mb-1">
+                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase">
+                                            Nomor Invoice
+                                        </label>
+                                        {!editingInvoice && isManualInvNumber && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setIsManualInvNumber(false);
+                                                    setFormData((prev) => ({
+                                                        ...prev,
+                                                        invoice_number: generateInvoiceNumber(prev.date, invoices),
+                                                    }));
+                                                }}
+                                                className="text-[11px] text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+                                            >
+                                                Reset Auto
+                                            </button>
+                                        )}
+                                    </div>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={formData.invoice_number}
+                                        onChange={(e) => {
+                                            setIsManualInvNumber(true);
+                                            setFormData((prev) => ({ ...prev, invoice_number: e.target.value }));
+                                        }}
+                                        placeholder="PI-26120001"
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white font-mono font-bold rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                                    />
                                 </div>
                             </div>
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Tanggal Invoice</label>
+                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                        Tanggal Invoice
+                                    </label>
                                     <input
                                         type="date"
                                         required
                                         value={formData.date}
                                         onChange={(e) => {
                                             const nextDate = e.target.value;
-                                            setFormData({
-                                                ...formData,
+                                            setFormData((prev) => ({
+                                                ...prev,
                                                 date: nextDate,
-                                                due_date: formData.due_date && formData.due_date < nextDate ? nextDate : formData.due_date,
-                                            });
+                                                invoice_number:
+                                                    !editingInvoice && !isManualInvNumber
+                                                        ? generateInvoiceNumber(nextDate, invoices)
+                                                        : prev.invoice_number,
+                                                due_date: prev.due_date && prev.due_date < nextDate ? nextDate : prev.due_date,
+                                            }));
                                         }}
-                                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Jatuh Tempo (Due Date)</label>
+                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                        Jatuh Tempo (Due Date)
+                                    </label>
                                     <input
                                         type="date"
                                         required
                                         min={formData.date}
                                         value={formData.due_date}
-                                        onChange={(e) => setFormData({ ...formData, due_date: e.target.value })}
-                                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                                        onChange={(e) => setFormData((prev) => ({ ...prev, due_date: e.target.value }))}
+                                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
                                     />
                                 </div>
                             </div>
 
-                            <div className="border-t border-slate-200 pt-4 mt-2">
+                            <div className="border-t border-slate-200 dark:border-slate-700 pt-4 mt-2">
                                 <div className="flex justify-between items-center mb-3">
-                                    <h4 className="font-semibold text-sm text-slate-700">Daftar Item Tagihan</h4>
-                                    <button type="button" onClick={handleAddItem} className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-3 py-1.5 rounded-lg font-medium flex items-center space-x-1 cursor-pointer">
-                                        <Plus className="h-3.5 w-3.5"/><span>Tambah Baris</span>
+                                    <h4 className="font-semibold text-sm text-slate-800 dark:text-slate-200">
+                                        Daftar Item Tagihan
+                                    </h4>
+                                    <button
+                                        type="button"
+                                        onClick={handleAddItem}
+                                        className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-3 py-1.5 rounded-lg font-medium flex items-center space-x-1 cursor-pointer transition"
+                                    >
+                                        <Plus className="h-3.5 w-3.5" />
+                                        <span>Tambah Baris</span>
                                     </button>
                                 </div>
+
                                 <div className="space-y-3">
-                                    {formData.items.map((item, index) => (
-                                        <div key={index} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 relative">
-                                            <div className="flex justify-between items-center">
-                                                <span className="text-xs font-bold text-slate-500">Item #{index + 1}</span>
-                                                {formData.items.length > 1 && (
-                                                    <button type="button" onClick={() => handleRemoveItem(index)} className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"><Trash2 className="h-4 w-4"/></button>
-                                                )}
+                                    {formData.items.map((item, index) => {
+                                        const lineTotal = getItemLineTotal(item);
+                                        const unitSelectOptions = UNIT_OPTIONS.includes(item.unit)
+                                            ? UNIT_OPTIONS
+                                            : [item.unit, ...UNIT_OPTIONS];
+
+                                        return (
+                                            <div
+                                                key={index}
+                                                className="p-4 bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-xl space-y-3"
+                                            >
+                                                <div className="flex justify-between items-center">
+                                                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                                                        Item #{index + 1}
+                                                    </span>
+                                                    <div className="flex items-center gap-3">
+                                                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                                            {formatRupiah(lineTotal)}
+                                                        </span>
+                                                        {formData.items.length > 1 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleRemoveItem(index)}
+                                                                className="text-rose-500 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 p-1 cursor-pointer"
+                                                                title="Hapus baris"
+                                                            >
+                                                                <Trash2 className="h-4 w-4" />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                </div>
+
+                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                                    <div>
+                                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                                            Pilih Part Number / Barang
+                                                        </label>
+                                                        <PartNumberSelect
+                                                            value={item.part_number}
+                                                            options={productOptions}
+                                                            onChangeCode={(val) => handleItemChange(index, 'part_number', val)}
+                                                            onSelectProduct={(opt) => handleSelectProduct(index, opt)}
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                                            Nama Barang
+                                                        </label>
+                                                        <input
+                                                            type="text"
+                                                            required
+                                                            value={item.description}
+                                                            onChange={(e) => handleItemChange(index, 'description', e.target.value)}
+                                                            placeholder="Nama barang"
+                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                                    <div>
+                                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                                            QTY
+                                                        </label>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            step="any"
+                                                            required
+                                                            value={item.qty}
+                                                            onChange={(e) => handleItemChange(index, 'qty', e.target.value)}
+                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                                            Satuan
+                                                        </label>
+                                                        <select
+                                                            value={item.unit || 'PCS'}
+                                                            onChange={(e) => handleItemChange(index, 'unit', e.target.value)}
+                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                                                        >
+                                                            {unitSelectOptions.map((u) => (
+                                                                <option key={u} value={u}>{u}</option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                                            Harga Satuan (Rp)
+                                                        </label>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            required
+                                                            value={item.unit_price}
+                                                            onChange={(e) => handleItemChange(index, 'unit_price', e.target.value)}
+                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase mb-1">
+                                                            Disc %
+                                                        </label>
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            max="100"
+                                                            step="any"
+                                                            value={item.discount}
+                                                            onChange={(e) => handleItemChange(index, 'discount', e.target.value)}
+                                                            className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                                                        />
+                                                    </div>
+                                                </div>
                                             </div>
-                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                                <div>
-                                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Kode Barang</label>
-                                                    <input type="text" value={item.part_number} onChange={(e) => handleItemChange(index, 'part_number', e.target.value)} className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm" />
-                                                </div>
-                                                <div>
-                                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Nama Barang</label>
-                                                    <input type="text" required value={item.description} onChange={(e) => handleItemChange(index, 'description', e.target.value)} className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm" />
-                                                </div>
-                                            </div>
-                                            <div className="grid grid-cols-3 gap-3">
-                                                <div>
-                                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">QTY</label>
-                                                    <input type="number" min="1" required value={item.qty} onChange={(e) => handleItemChange(index, 'qty', e.target.value)} className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm" />
-                                                </div>
-                                                <div>
-                                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Harga Satuan (IDR)</label>
-                                                    <input type="number" min="0" required value={item.unit_price} onChange={(e) => handleItemChange(index, 'unit_price', e.target.value)} className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm" />
-                                                </div>
-                                                <div>
-                                                    <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Disc %</label>
-                                                    <input type="number" min="0" max="100" value={item.discount} onChange={(e) => handleItemChange(index, 'discount', e.target.value)} className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm" />
-                                                </div>
-                                            </div>
+                                        );
+                                    })}
+                                </div>
+
+                                {/* Ringkasan Sub Total, PPN, dan Grand Total */}
+                                <div className="mt-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                                    <div className="flex justify-between items-center text-sm">
+                                        <span className="text-slate-600 dark:text-slate-300">Sub Total:</span>
+                                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                            {formatRupiah(formTotals.subTotal)}
+                                        </span>
+                                    </div>
+
+                                    <div className="flex flex-wrap justify-between items-center gap-2 text-sm">
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-slate-600 dark:text-slate-300">PPN (%):</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData((prev) => ({ ...prev, tax_percentage: 11 }))}
+                                                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition cursor-pointer ${
+                                                    Number(formTotals.taxPct) === 11
+                                                        ? 'bg-blue-600 text-white'
+                                                        : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-600'
+                                                }`}
+                                            >
+                                                11%
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setFormData((prev) => ({ ...prev, tax_percentage: 0 }))}
+                                                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition cursor-pointer ${
+                                                    Number(formTotals.taxPct) === 0
+                                                        ? 'bg-blue-600 text-white'
+                                                        : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-600'
+                                                }`}
+                                            >
+                                                0%
+                                            </button>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="100"
+                                                step="any"
+                                                value={formData.tax_percentage}
+                                                onChange={(e) => setFormData((prev) => ({ ...prev, tax_percentage: e.target.value }))}
+                                                className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-md text-xs text-center focus:outline-none focus:border-blue-500"
+                                            />
                                         </div>
-                                    ))}
+                                        <span className="text-slate-500 dark:text-slate-400">
+                                            (+ {formatRupiah(formTotals.taxAmount)})
+                                        </span>
+                                    </div>
+
+                                    <div className="border-t border-slate-200 dark:border-slate-700 pt-2.5 flex justify-between items-center">
+                                        <span className="text-sm font-bold text-slate-900 dark:text-white">Grand Total:</span>
+                                        <span className="text-base font-bold text-blue-600 dark:text-blue-400">
+                                            {formatRupiah(formTotals.grandTotal)}
+                                        </span>
+                                    </div>
                                 </div>
                             </div>
-                            <div className="flex justify-end space-x-3 pt-4 border-t border-slate-200">
-                                <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-50 cursor-pointer">Batal</button>
-                                <button type="submit" className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium cursor-pointer">Simpan Invoice</button>
+
+                            <div className="flex justify-end space-x-3 pt-4 border-t border-slate-200 dark:border-slate-700">
+                                <button
+                                    type="button"
+                                    onClick={closeFormModal}
+                                    className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 rounded-lg text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium cursor-pointer transition"
+                                >
+                                    {editingInvoice ? 'Simpan Perubahan' : 'Simpan Invoice'}
+                                </button>
                             </div>
                         </form>
                     </div>
                 </div>
             )}
+
+            {/* MODAL DETAIL INVOICE */}
+            {detailInvoice && (() => {
+                const d = normalizeInvoiceForPrint(detailInvoice);
+                const paid = isInvoicePaid(detailInvoice);
+                return (
+                    <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+                        <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden border border-slate-200 dark:border-slate-700">
+                            <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60">
+                                <div className="flex items-center gap-3">
+                                    <h3 className="font-bold text-slate-900 dark:text-white text-lg">
+                                        Detail Invoice — <span className="font-mono text-blue-600 dark:text-blue-400">{d.number}</span>
+                                    </h3>
+                                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                                        paid
+                                            ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                            : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                    }`}>
+                                        {detailInvoice.status || 'UNPAID'}
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setDetailInvoice(null)}
+                                    className="text-slate-400 hover:text-slate-600 dark:hover:text-white p-1 rounded-lg transition cursor-pointer"
+                                >
+                                    <X className="h-5 w-5" />
+                                </button>
+                            </div>
+
+                            <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-sm">
+                                    <div className="space-y-1">
+                                        <p className="text-[11px] uppercase font-semibold text-slate-400">Supplier</p>
+                                        <p className="font-bold text-slate-900 dark:text-white">{d.partyName}</p>
+                                        {d.partyAddress && (
+                                            <p className="text-xs text-slate-500 dark:text-slate-400 whitespace-pre-line">{d.partyAddress}</p>
+                                        )}
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2 text-xs">
+                                        <div>
+                                            <span className="text-slate-400 block">Tanggal Invoice</span>
+                                            <span className="font-semibold text-slate-800 dark:text-slate-200">{d.date}</span>
+                                        </div>
+                                        <div>
+                                            <span className="text-slate-400 block">Jatuh Tempo</span>
+                                            <span className="font-semibold text-slate-800 dark:text-slate-200">{d.dueDate}</span>
+                                        </div>
+                                        <div>
+                                            <span className="text-slate-400 block">Term</span>
+                                            <span className="font-semibold text-slate-800 dark:text-slate-200">{d.term}</span>
+                                        </div>
+                                        <div>
+                                            <span className="text-slate-400 block">Ref. PO</span>
+                                            <span className="font-semibold text-slate-800 dark:text-slate-200">{d.refPo}</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-xl">
+                                    <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-700 text-sm">
+                                        <thead className="bg-slate-50 dark:bg-slate-900 text-xs uppercase text-slate-500 dark:text-slate-400">
+                                            <tr>
+                                                <th className="px-3 py-2.5 text-center w-10">No</th>
+                                                <th className="px-3 py-2.5 text-left">Kode Barang</th>
+                                                <th className="px-3 py-2.5 text-left">Nama Barang</th>
+                                                <th className="px-3 py-2.5 text-center">Qty</th>
+                                                <th className="px-3 py-2.5 text-right">Harga @</th>
+                                                <th className="px-3 py-2.5 text-center">Disc</th>
+                                                <th className="px-3 py-2.5 text-right">Total</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                                            {d.items.length > 0 ? (
+                                                d.items.map((it, idx) => (
+                                                    <tr key={idx}>
+                                                        <td className="px-3 py-2 text-center text-slate-500 dark:text-slate-400">{idx + 1}</td>
+                                                        <td className="px-3 py-2 font-mono text-xs text-slate-600 dark:text-slate-300">{it.code || '-'}</td>
+                                                        <td className="px-3 py-2 text-slate-800 dark:text-slate-100">{it.name}</td>
+                                                        <td className="px-3 py-2 text-center text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                                            {pFmt(it.qty)} {it.unit}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                                            {formatRupiah(it.price)}
+                                                        </td>
+                                                        <td className="px-3 py-2 text-center text-slate-500 dark:text-slate-400">{pFmt(it.disc)}%</td>
+                                                        <td className="px-3 py-2 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                                                            {formatRupiah(it.total)}
+                                                        </td>
+                                                    </tr>
+                                                ))
+                                            ) : (
+                                                <tr>
+                                                    <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
+                                                        Rincian item belum tersedia.
+                                                    </td>
+                                                </tr>
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 space-y-2 text-sm">
+                                    <div className="flex justify-between">
+                                        <span className="text-slate-500 dark:text-slate-400">Sub Total</span>
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200">{formatRupiah(d.subTotal)}</span>
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-slate-500 dark:text-slate-400">PPN ({d.taxPct}%)</span>
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200">{formatRupiah(d.tax)}</span>
+                                    </div>
+                                    <div className="border-t border-slate-200 dark:border-slate-700 pt-2 flex justify-between items-center">
+                                        <span className="font-bold text-slate-900 dark:text-white">Grand Total</span>
+                                        <span className="text-lg font-bold text-blue-600 dark:text-blue-400">{formatRupiah(d.grand)}</span>
+                                    </div>
+                                    <p className="text-xs italic text-slate-500 dark:text-slate-400 pt-1">
+                                        Terbilang: {terbilang(d.grand)}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="flex justify-end items-center gap-2 px-6 py-4 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60">
+                                <button
+                                    type="button"
+                                    onClick={() => setDetailInvoice(null)}
+                                    className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 rounded-lg text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                                >
+                                    Tutup
+                                </button>
+                                {!paid && (
+                                    <button
+                                        type="button"
+                                        onClick={() => openEditModal(detailInvoice)}
+                                        className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                        <Pencil className="h-4 w-4" /> Edit
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => handlePrintInvoice(detailInvoice)}
+                                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                    <Printer className="h-4 w-4" /> Cetak
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }

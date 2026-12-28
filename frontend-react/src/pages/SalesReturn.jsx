@@ -1,8 +1,8 @@
 ﻿import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
-  Search, Plus, ArrowLeft, Save, Edit3, Trash2, Printer,
+  Search, Plus, PlusCircle, ArrowLeft, Save, Edit3, Trash2, Printer,
   RefreshCw, Eye, RotateCcw, Calendar, CheckCircle2, PackageCheck,
-  List, History, ChevronRight, FileText
+  List, History, ChevronRight, FileText, X,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
@@ -16,7 +16,7 @@ const CUSTOMER_STORAGE_KEY = 'aldigens_customers';
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
 const isValidDbId = (id) => {
@@ -220,7 +220,6 @@ export default function SalesReturn() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Tab & Filter Bulan
   const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
@@ -275,9 +274,15 @@ export default function SalesReturn() {
       if (retRes.status === 'fulfilled') {
         const raw = retRes.value?.data?.data || retRes.value?.data || [];
         const apiReturns = Array.isArray(raw) ? raw.map(normalizeReturnRecord) : [];
-        const localReturns = JSON.parse(localStorage.getItem(SALES_RETURN_STORAGE_KEY) || '[]');
+        let localReturns = [];
+        try {
+          const parsed = JSON.parse(localStorage.getItem(SALES_RETURN_STORAGE_KEY) || '[]');
+          localReturns = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          localReturns = [];
+        }
         const localMap = new Map(
-          (Array.isArray(localReturns) ? localReturns : []).map((r) => {
+          localReturns.map((r) => {
             const norm = normalizeReturnRecord(r);
             return [norm.returnNo, norm];
           })
@@ -354,7 +359,6 @@ export default function SalesReturn() {
 
   const pagination = usePagination(filteredReturns, 10);
 
-  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
   const availableYears = useMemo(() => {
     const years = new Set([currentYear]);
     returns.forEach((item) => {
@@ -610,7 +614,7 @@ export default function SalesReturn() {
 
   const handlePrint = (item) => {
     if (!item) return;
-    const logoUrl = new URL(logoPerusahaan, window.location.origin).href;
+    const logoUrl = new URL(logoPerusahaan, window.location.href).href;
     const htmlContent = buildSalesReturnHtml(normalizeReturnRecord(item), { logoUrl });
 
     const oldFrame = document.getElementById('print-sales-return-frame');
@@ -669,79 +673,51 @@ export default function SalesReturn() {
   );
 
   return (
-    <div className="p-4 md:p-8 w-full max-w-full space-y-6">
+    <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
       {viewMode === 'list' && !selectedReturn && (
         <>
-          {/* Header */}
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
-            <div className="flex items-center gap-4">
-              <div className="bg-sky-500/20 border border-sky-500/30 p-3 rounded-xl shadow">
-                <RotateCcw className="h-6 w-6 text-sky-400" />
-              </div>
-              <div>
-                <h1 className="text-2xl font-extrabold text-white tracking-tight">Sales Return</h1>
-                <p className="text-sm text-slate-400 mt-1">
-                  Catat pengembalian barang dari pelanggan &amp; penyesuaian piutang Invoice.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => loadData(false)}
-                className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
-                title="Muat ulang"
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenAddForm}
-                className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-slate-950 px-5 py-2.5 rounded-xl font-bold shadow-lg shadow-sky-500/20 transition cursor-pointer"
-              >
-                <Plus className="w-5 h-5" />
-                <span>Buat Sales Return</span>
-              </button>
-            </div>
-          </div>
-
-          {/* 3 Kartu KPI */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+          {/* KPI Summary Cards & Search Bar */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Total Nilai Retur Penjualan
-                </p>
-                <p className="text-xl font-extrabold text-sky-400 mt-1">{formatRupiah(totalReturnAll)}</p>
-                <p className="text-xs text-slate-500 mt-1">{returns.length} nota retur pelanggan</p>
+                </span>
+                <RotateCcw className="h-5 w-5 text-blue-500 dark:text-blue-400" />
               </div>
-              <div className="p-3 bg-sky-500/15 text-sky-400 rounded-xl">
-                <RotateCcw className="w-6 h-6" />
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+                  {formatRupiah(totalReturnAll)}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {returns.length} nota retur pelanggan
+                </p>
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Dokumen &amp; Barang Kembali
-                </p>
-                <p className="text-xl font-extrabold text-emerald-400 mt-1">
+                </span>
+                <PackageCheck className="h-5 w-5 text-emerald-500 dark:text-emerald-400" />
+              </div>
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
                   {returns.length} Dokumen ({totalUnitsAll} Unit)
                 </p>
-                <p className="text-xs text-slate-500 mt-1">Masuk kembali ke stok / credit note</p>
-              </div>
-              <div className="p-3 bg-emerald-500/15 text-emerald-400 rounded-xl">
-                <PackageCheck className="w-6 h-6" />
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Masuk kembali ke stok / credit note
+                </p>
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-center">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
                 Cari Retur / Pelanggan / Invoice
               </label>
               <div className="relative">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   placeholder="No. Retur, No. Invoice, atau Customer..."
@@ -749,29 +725,43 @@ export default function SalesReturn() {
                   onChange={(e) => {
                     setSearchTerm(e.target.value);
                     pagination.setCurrentPage(1);
+                    if (activeTab !== 'list') setActiveTab('list');
                   }}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-sky-500"
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
                 />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                    title="Hapus pencarian"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Switcher Tab Daftar & History Per Bulan */}
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-900 p-4 rounded-2xl border border-slate-800 shadow-sm">
+          {/* Switcher Tab & Actions */}
+          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setActiveTab('list')}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'list'
-                    ? 'bg-sky-500 text-slate-950 shadow'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <List className="h-4 w-4" />
                 <span>Daftar Sales Return</span>
-                <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/20' : 'bg-slate-950'}`}>
-                  {returns.length}
+                <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+                  {filteredReturns.length}
                 </span>
               </button>
 
@@ -781,10 +771,10 @@ export default function SalesReturn() {
                   setActiveTab('history');
                   setExpandedHistoryMonthKey(null);
                 }}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'history'
-                    ? 'bg-sky-500 text-slate-950 shadow'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <History className="h-4 w-4" />
@@ -792,209 +782,246 @@ export default function SalesReturn() {
               </button>
             </div>
 
-            {activeTab === 'list' && (
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-slate-400" />
-                <select
-                  value={monthFilter}
-                  onChange={(e) => {
-                    setMonthFilter(e.target.value);
-                    pagination.setCurrentPage(1);
-                  }}
-                  className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
-                >
-                  <option value="ALL">Semua Bulan</option>
-                  {availableMonthOptions.map((ymKey) => (
-                    <option key={ymKey} value={ymKey}>
-                      {formatMonthLabel(ymKey)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+              {activeTab === 'list' && (
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-slate-400" />
+                  <select
+                    value={monthFilter}
+                    onChange={(e) => {
+                      setMonthFilter(e.target.value);
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm cursor-pointer"
+                  >
+                    <option value="ALL">Semua Bulan</option>
+                    {availableMonthOptions.map((ymKey) => (
+                      <option key={ymKey} value={ymKey}>
+                        {formatMonthLabel(ymKey)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => loadData(false)}
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                title="Muat ulang data dari server"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenAddForm}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Buat Sales Return</span>
+              </button>
+            </div>
           </div>
         </>
       )}
 
-      {/* Mode Form Input / Edit */}
+      {/* ---------- FORM INPUT / EDIT ---------- */}
       {viewMode === 'form' ? (
-        <form onSubmit={handleSave} className="bg-slate-900 rounded-2xl border border-slate-800 p-8 space-y-6 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
-            <div className="flex items-center gap-4">
+        <form onSubmit={handleSave} className="space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setViewMode('list')}
-                className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
               >
-                <ArrowLeft className="w-5 h-5" />
+                <ArrowLeft className="h-5 w-5 text-slate-500 dark:text-slate-300" />
               </button>
               <div>
-                <h2 className="text-xl font-bold text-white">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                   {editingId ? 'Edit Sales Return' : 'Formulir Sales Return (Retur Penjualan)'}
                 </h2>
-                <p className="text-sm text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Pilih Invoice pelanggan untuk menarik item otomatis atau input barang yang diretur secara manual.
                 </p>
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-slate-950 px-6 py-2.5 rounded-xl font-bold shadow-lg shadow-sky-500/20 transition cursor-pointer"
-            >
-              {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>{saving ? 'Menyimpan...' : 'Simpan Sales Return'}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">No. Sales Return</label>
-              <input
-                required
-                type="text"
-                value={formData.returnNo ?? ''}
-                onChange={(e) => setFormData({ ...formData, returnNo: e.target.value })}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm font-mono font-bold text-sky-400 outline-none focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Tanggal Retur *</label>
-              <input
-                required
-                type="date"
-                value={formData.date ?? ''}
-                onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Tarik dari Invoice Pelanggan (Opsional)
-              </label>
-              <select
-                value={formData.invoiceNo ?? ''}
-                onChange={(e) => handleSelectInvoice(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
+            <div className="flex items-center gap-3">
+              <span className="px-3 py-1 bg-blue-500/15 border border-blue-500/30 text-blue-600 dark:text-blue-400 rounded-full text-xs font-mono font-bold">
+                {formData.returnNo}
+              </span>
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
               >
-                <option value="">-- Pilih No. Invoice ({invoices.length}) --</option>
-                {invoices.map((inv, idx) => {
-                  const invNo = inv.invoice_number || inv.invoiceNo;
-                  const cust = inv.customer?.customer_name || inv.customer_name || inv.customerName || 'Pelanggan';
-                  return (
-                    <option key={inv.id || idx} value={invNo}>
-                      {invNo} - {cust}
-                    </option>
-                  );
-                })}
-              </select>
+                {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>{saving ? 'Menyimpan...' : 'Simpan Sales Return'}</span>
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Nama Pelanggan *</label>
-              <input
-                required
-                type="text"
-                list="sales-return-customers"
-                placeholder="Nama Pelanggan..."
-                value={formData.customerName ?? ''}
-                onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
-              />
-              <datalist id="sales-return-customers">
-                {customers.map((c, i) => (
-                  <option key={c.id || i} value={c.customer_name || c.name || ''} />
-                ))}
-              </datalist>
+          <div className="space-y-5 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  No. Sales Return <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={formData.returnNo ?? ''}
+                  onChange={(e) => setFormData({ ...formData, returnNo: e.target.value })}
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-mono font-semibold text-blue-600 dark:text-blue-400 outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Tanggal Retur <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  required
+                  type="date"
+                  value={formData.date ?? ''}
+                  onChange={(e) => setFormData({ ...formData, date: e.target.value })}
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Tarik dari Invoice Pelanggan (Opsional)
+                </label>
+                <select
+                  value={formData.invoiceNo ?? ''}
+                  onChange={(e) => handleSelectInvoice(e.target.value)}
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
+                >
+                  <option value="">-- Pilih No. Invoice ({invoices.length}) --</option>
+                  {invoices.map((inv, idx) => {
+                    const invNo = inv.invoice_number || inv.invoiceNo;
+                    const cust = inv.customer?.customer_name || inv.customer_name || inv.customerName || 'Pelanggan';
+                    return (
+                      <option key={inv.id || idx} value={invNo}>
+                        {invNo} - {cust}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Ref. No. Invoice Manual
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Nama Pelanggan <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  required
+                  type="text"
+                  list="sales-return-customers"
+                  placeholder="Nama Pelanggan..."
+                  value={formData.customerName ?? ''}
+                  onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+                <datalist id="sales-return-customers">
+                  {customers.map((c, i) => (
+                    <option key={c.id || i} value={c.customer_name || c.name || ''} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Ref. No. Invoice Manual
+                </label>
+                <input
+                  type="text"
+                  placeholder="Contoh: INV-2085"
+                  value={formData.invoiceNo ?? ''}
+                  onChange={(e) => setFormData({ ...formData, invoiceNo: e.target.value })}
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Jenis Penyelesaian
+                </label>
+                <select
+                  value={formData.settlementType ?? 'Potong Piutang'}
+                  onChange={(e) => setFormData({ ...formData, settlementType: e.target.value })}
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
+                >
+                  <option value="Potong Piutang">Potong Piutang (Credit Note)</option>
+                  <option value="Tukar Barang Baru">Tukar Barang Baru (Replacement)</option>
+                  <option value="Refund Dana">Refund Dana ke Pelanggan</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Keterangan / Alasan Retur
               </label>
               <input
                 type="text"
-                placeholder="Contoh: INV-2085"
-                value={formData.invoiceNo ?? ''}
-                onChange={(e) => setFormData({ ...formData, invoiceNo: e.target.value })}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
+                placeholder="Catatan alasan pengembalian barang oleh pelanggan..."
+                value={formData.description ?? ''}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
               />
             </div>
-
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Jenis Penyelesaian
-              </label>
-              <select
-                value={formData.settlementType ?? 'Potong Piutang'}
-                onChange={(e) => setFormData({ ...formData, settlementType: e.target.value })}
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
-              >
-                <option value="Potong Piutang">Potong Piutang (Credit Note)</option>
-                <option value="Tukar Barang Baru">Tukar Barang Baru (Replacement)</option>
-                <option value="Refund Dana">Refund Dana ke Pelanggan</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Keterangan / Alasan Retur</label>
-            <input
-              type="text"
-              placeholder="Catatan alasan pengembalian barang oleh pelanggan..."
-              value={formData.description ?? ''}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
-            />
           </div>
 
           {/* Tabel Barang Diretur */}
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-blue-500 dark:text-blue-400" />
                 Daftar Barang yang Dikembalikan Pelanggan
               </h3>
               <button
                 type="button"
                 onClick={handleAddItemRow}
-                className="flex items-center gap-1.5 text-xs bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 border border-sky-500/30 font-semibold px-3.5 py-2 rounded-xl transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition cursor-pointer"
               >
-                <Plus className="h-3.5 w-3.5" /> Tambah Baris Retur
+                <Plus className="h-4 w-4" /> Tambah Baris Retur
               </button>
             </div>
 
-            <div className="border border-slate-800 rounded-2xl overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
+            <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-x-auto">
+              <table className="w-full text-left text-sm whitespace-nowrap">
+                <thead className="bg-gray-50 dark:bg-slate-900 text-gray-500 dark:text-slate-400 text-xs uppercase font-medium">
                   <tr>
-                    <th className="px-4 py-3.5 w-12 text-center">#</th>
-                    <th className="px-4 py-3.5 w-40">Part Number</th>
-                    <th className="px-4 py-3.5">Deskripsi Barang</th>
-                    <th className="px-4 py-3.5 w-24 text-center">Qty</th>
-                    <th className="px-4 py-3.5 w-40 text-right">Harga Satuan (Rp)</th>
-                    <th className="px-4 py-3.5 w-44">Alasan Retur</th>
-                    <th className="px-4 py-3.5 w-36 text-right">Subtotal</th>
-                    <th className="px-4 py-3.5 w-14 text-center">Aksi</th>
+                    <th className="px-4 py-3 w-12 text-center">#</th>
+                    <th className="px-4 py-3 min-w-[150px]">Part Number</th>
+                    <th className="px-4 py-3 min-w-[240px]">Deskripsi Barang</th>
+                    <th className="px-4 py-3 w-24 text-center">Qty</th>
+                    <th className="px-4 py-3 min-w-[160px] text-right">Harga Satuan (Rp)</th>
+                    <th className="px-4 py-3 min-w-[180px]">Alasan Retur</th>
+                    <th className="px-4 py-3 min-w-[140px] text-right">Subtotal</th>
+                    <th className="px-4 py-3 w-16 text-center">Aksi</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800 bg-slate-900">
+                <tbody className="divide-y divide-gray-200 dark:divide-slate-700 bg-white dark:bg-slate-800">
                   {formData.items.map((item, index) => {
                     const sub = Number(item.qty || 0) * Number(item.unit_price || 0);
                     return (
-                      <tr key={item.id} className="hover:bg-slate-800/40">
-                        <td className="px-4 py-3 text-center text-slate-500 font-medium text-xs">{index + 1}</td>
+                      <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
+                        <td className="px-4 py-3 text-center text-slate-400 font-medium text-xs">{index + 1}</td>
                         <td className="px-4 py-3">
                           <input
                             type="text"
                             placeholder="Part No..."
                             value={item.part_number ?? ''}
                             onChange={(e) => handleItemChange(item.id, 'part_number', e.target.value)}
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white outline-none focus:ring-2 focus:ring-sky-500"
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500"
                           />
                         </td>
                         <td className="px-4 py-3">
@@ -1004,7 +1031,7 @@ export default function SalesReturn() {
                             placeholder="Nama / deskripsi barang..."
                             value={item.description ?? ''}
                             onChange={(e) => handleItemChange(item.id, 'description', e.target.value)}
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white outline-none focus:ring-2 focus:ring-sky-500"
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                           />
                         </td>
                         <td className="px-4 py-3">
@@ -1014,7 +1041,7 @@ export default function SalesReturn() {
                             min="1"
                             value={item.qty ?? 1}
                             onChange={(e) => handleItemChange(item.id, 'qty', Number(e.target.value))}
-                            className="w-full px-2 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-center font-bold text-white outline-none focus:ring-2 focus:ring-sky-500"
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-center font-semibold text-slate-900 dark:text-white outline-none focus:border-blue-500"
                           />
                         </td>
                         <td className="px-4 py-3">
@@ -1023,14 +1050,14 @@ export default function SalesReturn() {
                             min="0"
                             value={item.unit_price ?? 0}
                             onChange={(e) => handleItemChange(item.id, 'unit_price', Number(e.target.value))}
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-right text-white outline-none focus:ring-2 focus:ring-sky-500"
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-right text-slate-900 dark:text-white outline-none focus:border-blue-500"
                           />
                         </td>
                         <td className="px-4 py-3">
                           <select
                             value={item.reason ?? 'Barang Cacat / Rusak'}
                             onChange={(e) => handleItemChange(item.id, 'reason', e.target.value)}
-                            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white outline-none focus:ring-2 focus:ring-sky-500 cursor-pointer"
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                           >
                             <option value="Barang Cacat / Rusak">Barang Cacat / Rusak</option>
                             <option value="Salah Kirim Tipe">Salah Kirim Tipe</option>
@@ -1038,7 +1065,7 @@ export default function SalesReturn() {
                             <option value="Lainnya">Lainnya</option>
                           </select>
                         </td>
-                        <td className="px-4 py-3 text-right font-bold text-sky-400">
+                        <td className="px-4 py-3 text-right font-semibold text-slate-800 dark:text-slate-100">
                           {formatRupiah(sub)}
                         </td>
                         <td className="px-4 py-3 text-center">
@@ -1046,7 +1073,7 @@ export default function SalesReturn() {
                             type="button"
                             onClick={() => handleRemoveItemRow(item.id)}
                             disabled={formData.items.length === 1}
-                            className="p-1.5 hover:bg-rose-500/20 text-rose-400 disabled:opacity-30 rounded-lg transition cursor-pointer"
+                            className="p-1.5 text-rose-500 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/20 disabled:opacity-30 rounded-lg transition cursor-pointer"
                             title="Hapus Baris"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -1059,41 +1086,60 @@ export default function SalesReturn() {
               </table>
             </div>
 
-            <div className="flex justify-end">
-              <div className="bg-slate-950 border border-slate-800 rounded-2xl px-6 py-4 flex items-center gap-8">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Total Nilai Retur</span>
-                <span className="text-xl font-black text-sky-400">
-                  {formatRupiah(calcTotalReturn(formData.items))}
-                </span>
-              </div>
+            <div className="rounded-xl p-5 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/80 flex justify-between items-center text-base font-bold">
+              <span className="text-slate-900 dark:text-white">Total Nilai Retur:</span>
+              <span className="text-blue-600 dark:text-blue-400 text-lg">
+                {formatRupiah(calcTotalReturn(formData.items))}
+              </span>
             </div>
+          </div>
+
+          <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              <span>{saving ? 'Menyimpan...' : 'Simpan Sales Return'}</span>
+            </button>
           </div>
         </form>
       ) : selectedReturn ? (
-        /* Mode Detail Sales Return */
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-8 space-y-6 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
-            <div className="flex items-center gap-4">
+        /* ---------- DETAIL SALES RETURN ---------- */
+        <div className="space-y-5">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-200 dark:border-slate-700 pb-4 gap-4">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setSelectedReturn(null)}
-                className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div>
-                <h2 className="text-2xl font-black text-white tracking-tight">
-                  Sales Return: {selectedReturn.returnNo}
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Detail Sales Return —{' '}
+                  <span className="font-mono text-blue-600 dark:text-blue-400">
+                    {selectedReturn.returnNo}
+                  </span>
                 </h2>
-                <p className="text-sm text-slate-400 flex items-center gap-1.5 mt-1">
-                  <Calendar className="w-4 h-4" /> {selectedReturn.date}
+                <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
+                  <Calendar className="w-3.5 h-3.5" /> Tanggal: {selectedReturn.date} | Ref. Invoice: {selectedReturn.invoiceNo || '-'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              <span className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4" /> {selectedReturn.status || 'Selesai'}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" /> {selectedReturn.status || 'Selesai'}
               </span>
               <button
                 type="button"
@@ -1102,148 +1148,219 @@ export default function SalesReturn() {
                   setSelectedReturn(null);
                   handleOpenEditForm(target);
                 }}
-                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
               >
-                <Edit3 className="w-4 h-4 text-blue-400" /> Edit
+                <Edit3 className="w-3.5 h-3.5" /> Edit
               </button>
               <button
                 type="button"
                 onClick={() => handlePrint(selectedReturn)}
-                className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
               >
-                <Printer className="w-4 h-4" /> Cetak Nota Retur
+                <Printer className="w-3.5 h-3.5" /> Cetak Nota Retur
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-950 p-6 rounded-2xl border border-slate-800 text-sm">
-            <div>
-              <p className="text-xs text-slate-500 uppercase font-bold">Pelanggan (Customer)</p>
-              <p className="text-base font-bold text-white mt-0.5">{selectedReturn.customerName}</p>
+          <div className="bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-4 text-sm">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              <div>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  Pelanggan (Customer)
+                </p>
+                <p className="font-bold text-slate-900 dark:text-white text-base">
+                  {selectedReturn.customerName}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  Ref. Invoice &amp; Penyelesaian
+                </p>
+                <p className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+                  {selectedReturn.invoiceNo || '-'} &bull; {selectedReturn.settlementType || 'Potong Piutang'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  Total Nilai Retur
+                </p>
+                <p className="text-lg font-extrabold text-blue-600 dark:text-blue-400">
+                  {formatRupiah(selectedReturn.amount ?? calcTotalReturn(selectedReturn.items))}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-xs text-slate-500 uppercase font-bold">Ref. Invoice &amp; Penyelesaian</p>
-              <p className="font-mono font-semibold text-indigo-400 mt-0.5">
-                {selectedReturn.invoiceNo || '-'} &bull; {selectedReturn.settlementType || 'Potong Piutang'}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500 uppercase font-bold">Total Nilai Retur</p>
-              <p className="text-xl font-black text-sky-400 mt-0.5">
-                {formatRupiah(selectedReturn.amount ?? calcTotalReturn(selectedReturn.items))}
-              </p>
-            </div>
+
+            {selectedReturn.description && (
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-700">
+                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                  Keterangan
+                </p>
+                <p className="text-slate-700 dark:text-slate-300">{selectedReturn.description}</p>
+              </div>
+            )}
           </div>
 
-          {Array.isArray(selectedReturn.items) && selectedReturn.items.length > 0 && (
-            <div className="border border-slate-800 rounded-2xl overflow-hidden">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Part Number</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Deskripsi Barang</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-24">Qty</th>
+                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-40">Harga Satuan</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Alasan</th>
+                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-40">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700 text-sm">
+                {(selectedReturn.items || []).length === 0 ? (
                   <tr>
-                    <th className="p-4">Part Number</th>
-                    <th className="p-4">Deskripsi Barang</th>
-                    <th className="p-4 text-center">Qty</th>
-                    <th className="p-4 text-right">Harga Satuan</th>
-                    <th className="p-4">Alasan</th>
-                    <th className="p-4 text-right">Subtotal</th>
+                    <td colSpan="6" className="px-6 py-10 text-center text-slate-500 dark:text-slate-400">
+                      Tidak ada rincian barang retur.
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {selectedReturn.items.map((it, idx) => (
-                    <tr key={it.id || idx}>
-                      <td className="p-4 font-mono text-slate-300">{it.part_number || '-'}</td>
-                      <td className="p-4 font-semibold text-white">{it.description}</td>
-                      <td className="p-4 text-center font-bold text-slate-200">{it.qty}</td>
-                      <td className="p-4 text-right text-slate-300">{formatRupiah(it.unit_price)}</td>
-                      <td className="p-4 text-slate-400">{it.reason}</td>
-                      <td className="p-4 text-right font-bold text-sky-400">
+                ) : (
+                  selectedReturn.items.map((it, idx) => (
+                    <tr key={it.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                      <td className="px-4 py-3 font-mono text-xs text-blue-600 dark:text-blue-400">{it.part_number || '-'}</td>
+                      <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-100">{it.description}</td>
+                      <td className="px-4 py-3 text-center font-bold text-slate-900 dark:text-white">{it.qty}</td>
+                      <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-300">{formatRupiah(it.unit_price)}</td>
+                      <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{it.reason}</td>
+                      <td className="px-4 py-3 text-right font-bold text-slate-900 dark:text-white">
                         {formatRupiah(Number(it.qty || 0) * Number(it.unit_price || 0))}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  ))
+                )}
+              </tbody>
+            </table>
+
+            {Array.isArray(selectedReturn.items) && selectedReturn.items.length > 0 && (
+              <div className="bg-slate-50 dark:bg-slate-900/80 border-t border-gray-200 dark:border-slate-700 p-5 flex justify-end items-center gap-6 text-sm">
+                <span className="font-bold text-slate-900 dark:text-white text-base">Total Nilai Retur:</span>
+                <span className="font-extrabold text-blue-600 dark:text-blue-400 text-base w-40 text-right">
+                  {formatRupiah(selectedReturn.amount ?? calcTotalReturn(selectedReturn.items))}
+                </span>
+              </div>
+            )}
+          </div>
         </div>
       ) : activeTab === 'list' ? (
         /* ---------- TAB 1: TABEL DAFTAR UTAMA ---------- */
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
+        <div>
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {monthFilter === 'ALL'
+                ? 'Semua Sales Return'
+                : `Sales Return Bulan ${formatMonthLabel(monthFilter)}`}
+            </h2>
+            {(monthFilter !== 'ALL' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMonthFilter('ALL');
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Reset Filter
+              </button>
+            )}
+          </div>
+
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
-                  <th className="p-5 font-bold">No. Retur</th>
-                  <th className="p-5 font-bold">Tanggal</th>
-                  <th className="p-5 font-bold">Customer</th>
-                  <th className="p-5 font-bold">Ref. Invoice</th>
-                  <th className="p-5 font-bold">Penyelesaian</th>
-                  <th className="p-5 font-bold text-right">Nilai Retur</th>
-                  <th className="p-5 font-bold text-center">Aksi</th>
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. Retur</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Tanggal</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Customer</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Ref. Invoice</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Penyelesaian</th>
+                  <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Nilai Retur</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Aksi</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800 text-sm">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {loading && returns.length === 0 ? (
                   <tr>
-                    <td colSpan="7" className="text-center p-12 text-slate-400">
-                      <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data retur penjualan...
+                    <td colSpan="7" className="px-6 py-8 text-center text-sm text-slate-400">
+                      <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data retur penjualan...
                     </td>
                   </tr>
                 ) : filteredReturns.length === 0 ? (
                   <tr>
-                    <td colSpan="7" className="text-center p-16 text-slate-500">
-                      Belum ada dokumen Retur Penjualan (Sales Return).
+                    <td colSpan="7" className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-col items-center justify-center space-y-2">
+                        <RotateCcw className="w-10 h-10 text-slate-400 dark:text-slate-500" />
+                        <p className="font-medium">
+                          {searchTerm
+                            ? `Tidak ada Sales Return yang cocok dengan "${searchTerm}".`
+                            : 'Belum ada dokumen Retur Penjualan (Sales Return).'}
+                        </p>
+                      </div>
                     </td>
                   </tr>
                 ) : (
                   pagination.paginatedItems.map((item) => {
                     const rowValue = Number(item.amount ?? calcTotalReturn(item.items));
                     return (
-                      <tr key={item.id} className="hover:bg-slate-800/50 transition">
-                        <td className="p-5 font-mono font-bold text-sky-400">{item.returnNo}</td>
-                        <td className="p-5 text-slate-300">{item.date}</td>
-                        <td className="p-5 font-semibold text-white">{item.customerName}</td>
-                        <td className="p-5 font-mono text-indigo-400">{item.invoiceNo || '-'}</td>
-                        <td className="p-5">
-                          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-800 text-slate-200 border border-slate-700">
+                      <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm font-mono font-bold text-blue-600 dark:text-blue-400">
+                          {item.returnNo}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                          {item.date}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
+                          {item.customerName}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-indigo-600 dark:text-indigo-400">
+                          {item.invoiceNo || '-'}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm">
+                          <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-700/60 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 inline-flex items-center w-max">
                             {item.settlementType || 'Potong Piutang'}
                           </span>
                         </td>
-                        <td className="p-5 text-right font-bold text-sky-400">
+                        <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-bold text-slate-900 dark:text-white">
                           {formatRupiah(rowValue)}
                         </td>
-                        <td className="p-5 text-center">
+                        <td className="px-6 py-4 whitespace-nowrap text-center text-xs font-medium">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => setSelectedReturn(item)}
-                              className="inline-flex items-center gap-1 text-indigo-300 hover:text-white text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-600 px-3 py-1.5 rounded-lg transition cursor-pointer"
+                              className="text-indigo-700 dark:text-indigo-200 bg-indigo-100 dark:bg-indigo-600/30 hover:bg-indigo-200 dark:hover:bg-indigo-600/50 border border-indigo-200 dark:border-indigo-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                              title="Lihat Detail Retur"
                             >
-                              <Eye className="w-3.5 h-3.5" /> Detail
+                              <Eye className="h-3.5 w-3.5" /> Detail
                             </button>
                             <button
                               type="button"
                               onClick={() => handlePrint(item)}
                               title="Cetak Nota Retur"
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                              className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 transition cursor-pointer"
                             >
-                              <Printer className="w-4 h-4" />
+                              <Printer className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
                               onClick={() => handleOpenEditForm(item)}
                               title="Edit Retur"
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition cursor-pointer"
+                              className="p-1.5 rounded-md text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-500/30 transition cursor-pointer"
                             >
-                              <Edit3 className="w-4 h-4" />
+                              <Edit3 className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
                               onClick={() => handleDelete(item.id)}
                               title="Hapus Retur"
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-rose-400 hover:text-white transition cursor-pointer"
+                              className="p-1.5 rounded-md text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-200 dark:border-rose-500/30 transition cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
@@ -1253,38 +1370,38 @@ export default function SalesReturn() {
                 )}
               </tbody>
             </table>
-          </div>
 
-          <Pagination
-            currentPage={pagination.currentPage}
-            totalItems={pagination.totalItems}
-            pageSize={pagination.pageSize}
-            onPageChange={pagination.setCurrentPage}
-            onPageSizeChange={pagination.setPageSize}
-          />
+            <Pagination
+              currentPage={pagination.currentPage}
+              totalItems={pagination.totalItems}
+              pageSize={pagination.pageSize}
+              onPageChange={pagination.setCurrentPage}
+              onPageSizeChange={pagination.setPageSize}
+            />
+          </div>
         </div>
       ) : (
-        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+        /* ---------- TAB 2: HISTORY PER BULAN ---------- */
+        <div className="space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 Catatan History Sales Return Per Bulan
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Rekap retur penjualan otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk membuka rinciannya.
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
                 onChange={(e) => {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm font-semibold cursor-pointer"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
@@ -1293,18 +1410,18 @@ export default function SalesReturn() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-xl">
-            <table className="min-w-full divide-y divide-slate-800">
-              <thead className="bg-slate-950">
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
                 <tr>
-                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Jumlah Retur</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Barang Kembali</th>
-                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total Nilai Retur</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Jumlah Retur</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Barang Kembali</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Nilai Retur</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                 </tr>
               </thead>
-              <tbody className="bg-slate-900 divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {monthlyHistoryRecords.map((rec) => {
                   const isSelected = expandedHistoryMonthKey === rec.key;
                   return (
@@ -1313,32 +1430,32 @@ export default function SalesReturn() {
                         onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
                         className={`transition cursor-pointer ${
                           isSelected
-                            ? 'bg-sky-500/10'
-                            : 'hover:bg-slate-800/50'
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                            : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                         }`}
                       >
-                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                           <div className="flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-sky-400" />
+                            <Calendar className="h-4 w-4 text-blue-500 dark:text-blue-400" />
                             <span>{rec.label}</span>
                             {rec.isPastMonth ? (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 border border-slate-700">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 Arsip Bulan Lalu
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                 Bulan Berjalan
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-200 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                           {rec.totalReturns} Nota Retur
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-emerald-600 dark:text-emerald-400">
                           {rec.totalUnits} Unit
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-sky-400">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-blue-600 dark:text-blue-400">
                           {formatRupiah(rec.totalAmount)}
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1348,7 +1465,7 @@ export default function SalesReturn() {
                               e.stopPropagation();
                               setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                           >
                             <FileText className="h-3.5 w-3.5" />
                             <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1359,35 +1476,35 @@ export default function SalesReturn() {
 
                       {isSelected && (
                         <tr>
-                          <td colSpan={5} className="p-4 bg-slate-950 border-t border-sky-500/30">
-                            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                          <td colSpan={5} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                 <div>
-                                  <h3 className="text-sm font-bold text-white">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                     Rincian Sales Return — {rec.label}
                                   </h3>
-                                  <p className="text-xs text-slate-400">
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
                                     Total {rec.totalReturns} nota retur ({rec.totalUnits} unit) • Total Nilai: {formatRupiah(rec.totalAmount)}
                                   </p>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                 >
                                   Tutup
                                 </button>
                               </div>
 
                               {rec.items.length === 0 ? (
-                                <p className="text-sm text-slate-500 py-4 text-center">
+                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                   Tidak ada catatan Sales Return pada bulan {rec.label}.
                                 </p>
                               ) : (
                                 <div className="overflow-x-auto">
-                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                  <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                     <thead>
-                                      <tr className="text-left text-xs uppercase text-slate-400">
+                                      <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                         <th className="py-2 px-3">Tanggal</th>
                                         <th className="py-2 px-3">No. Retur</th>
                                         <th className="py-2 px-3">Customer</th>
@@ -1397,52 +1514,61 @@ export default function SalesReturn() {
                                         <th className="py-2 px-3 text-center">Aksi</th>
                                       </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800">
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                       {rec.items.map((retItem, i) => {
                                         const rowValue = Number(retItem.amount ?? calcTotalReturn(retItem.items));
                                         return (
-                                          <tr key={retItem.id || retItem.returnNo || i} className="hover:bg-slate-800/40">
-                                            <td className="py-2 px-3 text-slate-300 whitespace-nowrap">{extractCleanDate(retItem)}</td>
-                                            <td className="py-2 px-3 font-mono font-bold text-sky-400 whitespace-nowrap">
+                                          <tr
+                                            key={retItem.id || retItem.returnNo || i}
+                                            className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                          >
+                                            <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                              {extractCleanDate(retItem)}
+                                            </td>
+                                            <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                                               {retItem.returnNo}
                                             </td>
-                                            <td className="py-2 px-3 text-white font-medium">{retItem.customerName}</td>
-                                            <td className="py-2 px-3 font-mono text-indigo-400 text-xs">{retItem.invoiceNo || '-'}</td>
-                                            <td className="py-2 px-3 text-slate-300 text-xs">{retItem.settlementType || 'Potong Piutang'}</td>
-                                            <td className="py-2 px-3 text-right font-bold text-sky-400 whitespace-nowrap">
+                                            <td className="py-2 px-3 text-slate-800 dark:text-white font-medium">
+                                              {retItem.customerName}
+                                            </td>
+                                            <td className="py-2 px-3 font-mono text-indigo-600 dark:text-indigo-400 text-xs">
+                                              {retItem.invoiceNo || '-'}
+                                            </td>
+                                            <td className="py-2 px-3 text-slate-600 dark:text-slate-300 text-xs">
+                                              {retItem.settlementType || 'Potong Piutang'}
+                                            </td>
+                                            <td className="py-2 px-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                                               {formatRupiah(rowValue)}
                                             </td>
-                                            <td className="py-2 px-3 text-center whitespace-nowrap">
-                                              <div className="inline-flex items-center gap-1.5">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => setSelectedReturn(retItem)}
-                                                  className="text-indigo-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                                >
-                                                  <Eye className="h-3.5 w-3.5" /> Detail
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handlePrint(retItem)}
-                                                  className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                                >
-                                                  <Printer className="h-3.5 w-3.5" /> Cetak
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleOpenEditForm(retItem)}
-                                                  className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                                >
-                                                  <Edit3 className="h-3.5 w-3.5" /> Edit
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleDelete(retItem.id)}
-                                                  className="text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                                >
-                                                  <Trash2 className="h-3.5 w-3.5" /> Hapus
-                                                </button>
-                                              </div>
+                                            <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => setSelectedReturn(retItem)}
+                                                className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Eye className="h-3.5 w-3.5" /> Detail
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePrint(retItem)}
+                                                className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Printer className="h-3.5 w-3.5" /> Cetak
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleOpenEditForm(retItem)}
+                                                className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Edit3 className="h-3.5 w-3.5" /> Edit
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleDelete(retItem.id)}
+                                                className="text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              >
+                                                <Trash2 className="h-3.5 w-3.5" /> Hapus
+                                              </button>
                                             </td>
                                           </tr>
                                         );

@@ -24,6 +24,14 @@ const isValidDbId = (id) => {
 
 const emptyItem = () => ({ product_id: null, part_number: '', description: '', qty: 1, unit: 'PCS' });
 
+const getTodayLocalDate = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 const extractCleanDate = (item) => {
   const raw = String(item?.date || item?.receive_date || item?.created_at || '');
   return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
@@ -39,6 +47,47 @@ const formatMonthLabel = (ymKey) => {
   const parsed = extractYearMonth(ymKey);
   if (!parsed) return ymKey;
   return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
+
+const getRiNumberText = (item) =>
+  String(item?.receive_no || item?.ri_number || item?.document_number || item?.receiveNo || '').trim();
+
+const generateNextRiNumber = (riList = [], dateStr = '') => {
+  const targetDate = String(dateStr || '').trim() || getTodayLocalDate();
+  const matchDate = targetDate.match(/^(\d{4})-(\d{2})/);
+  const now = new Date();
+  const yy = matchDate ? matchDate[1].slice(-2) : String(now.getFullYear()).slice(-2);
+  const mm = matchDate ? matchDate[2] : String(now.getMonth() + 1).padStart(2, '0');
+  const prefix = `RI-${yy}${mm}`;
+  const pattern = new RegExp(`^RI-${yy}${mm}(\\d{4,})$`, 'i');
+
+  let maxSeq = 0;
+  (Array.isArray(riList) ? riList : []).forEach((ri) => {
+    const candidates = [
+      ri?.receiveNo,
+      ri?.receive_no,
+      ri?.receive_number,
+      ri?.ri_number,
+      ri?.document_number,
+      ri?.number,
+    ];
+    candidates.forEach((rawNo) => {
+      const m = String(rawNo || '').trim().match(pattern);
+      if (!m) return;
+      const seq = parseInt(m[1], 10);
+      if (Number.isFinite(seq) && seq > maxSeq) {
+        maxSeq = seq;
+      }
+    });
+  });
+
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+};
+
+const getRiNumericOrder = (item) => {
+  const raw = getRiNumberText(item);
+  const m = raw.match(/^RI-(\d{8,})$/i);
+  return m ? Number(m[1]) : 0;
 };
 
 const parseVendorAndPo = (item) => {
@@ -66,13 +115,48 @@ const parseVendorAndPo = (item) => {
 
 const sortReceiveItemsLatest = (list = []) => {
   return [...list].sort((a, b) => {
+    const ymA = extractYearMonth(extractCleanDate(a))?.key || '';
+    const ymB = extractYearMonth(extractCleanDate(b))?.key || '';
+    if (ymB !== ymA) return ymB.localeCompare(ymA);
+
+    const numA = getRiNumericOrder(a);
+    const numB = getRiNumericOrder(b);
+    if (numA && numB && numB !== numA) return numB - numA;
+
     const dateA = extractCleanDate(a);
     const dateB = extractCleanDate(b);
     if (dateA !== dateB) return dateB.localeCompare(dateA);
+
+    if (numB !== numA) return numB - numA;
+
     const idA = Number(a?.id) || 0;
     const idB = Number(b?.id) || 0;
     return idB - idA;
   });
+};
+
+const readLocalReceiveItems = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+};
+
+const createEmptyForm = (riList = [], targetDate = '') => {
+  const date = String(targetDate || '').trim() || getTodayLocalDate();
+  return {
+    receiveNo: generateNextRiNumber(riList, date),
+    date,
+    vendorName: '',
+    poRef: '',
+    deliveryOrder: '',
+    spkSupplier: '',
+    status: 'Completed',
+    notes: '',
+    items: [emptyItem()],
+  };
 };
 
 const syncReceivedPoStatus = (poRefNumber) => {
@@ -115,6 +199,7 @@ export default function ReceiveItem() {
 
   const [activeMenuId, setActiveMenuId] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  const [riNoManuallyEdited, setRiNoManuallyEdited] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const [products, setProducts] = useState(() => {
@@ -125,37 +210,27 @@ export default function ReceiveItem() {
     }
   });
 
-  const [receiveItems, setReceiveItems] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? sortReceiveItemsLatest(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [receiveItems, setReceiveItems] = useState(() => sortReceiveItemsLatest(readLocalReceiveItems()));
   const [loading, setLoading] = useState(false);
 
-  const [formData, setFormData] = useState({
-    receiveNo: 'RI-' + Math.floor(100000 + Math.random() * 900000),
-    date: new Date().toISOString().split('T')[0],
-    vendorName: '',
-    poRef: '',
-    deliveryOrder: '',
-    spkSupplier: '',
-    status: 'Completed',
-    notes: '',
-    items: [emptyItem()],
-  });
+  const [formData, setFormData] = useState(() => createEmptyForm(receiveItems));
 
   useEffect(() => {
     fetchReceiveItems();
     fetchProductsList();
   }, []);
 
+  // Sinkronkan nomor RI berurutan otomatis saat tambah baru (mis. saat ganti bulan atau data server selesai dimuat)
+  useEffect(() => {
+    if (viewMode !== 'form' || editingId || riNoManuallyEdited) return;
+    const nextNo = generateNextRiNumber(receiveItems, formData.date);
+    setFormData((prev) => (prev.receiveNo === nextNo ? prev : { ...prev, receiveNo: nextNo }));
+  }, [viewMode, editingId, riNoManuallyEdited, receiveItems, formData.date]);
+
   const fetchProductsList = async () => {
     try {
       const res = await getProducts('').catch(() => api.get('/products').catch(() => null));
-      const rows = res?.data?.data || res?.data || [];
+      const rows = res?.data?.data?.data ?? res?.data?.data ?? res?.data ?? [];
       if (Array.isArray(rows) && rows.length > 0) {
         setProducts(rows);
         localStorage.setItem('aldigens_products_cache', JSON.stringify(rows));
@@ -169,17 +244,17 @@ export default function ReceiveItem() {
     if (receiveItems.length === 0) setLoading(true);
     try {
       const response = await api.get('/receive-items').catch(() => null);
-      const apiData = response?.data?.data || response?.data;
-      const localData = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
+      const apiData = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
+      const localData = readLocalReceiveItems();
 
       if (Array.isArray(apiData)) {
         const mergedMap = new Map();
         localData.forEach((it) => {
-          const key = it.receive_no || it.ri_number || it.document_number || it.id;
+          const key = (getRiNumberText(it) || String(it?.id ?? '')).toLowerCase();
           mergedMap.set(key, it);
         });
         apiData.forEach((it) => {
-          const key = it.receive_no || it.ri_number || it.document_number || it.id;
+          const key = (getRiNumberText(it) || String(it?.id ?? '')).toLowerCase();
           const existingLocal = mergedMap.get(key) || {};
           mergedMap.set(key, { ...existingLocal, ...it });
         });
@@ -187,12 +262,10 @@ export default function ReceiveItem() {
         setReceiveItems(merged);
         localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(merged));
       } else {
-        const sortedLocal = sortReceiveItemsLatest(Array.isArray(localData) ? localData : []);
-        setReceiveItems(sortedLocal);
+        setReceiveItems(sortReceiveItemsLatest(localData));
       }
     } catch {
-      const localData = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
-      setReceiveItems(sortReceiveItemsLatest(Array.isArray(localData) ? localData : []));
+      setReceiveItems(sortReceiveItemsLatest(readLocalReceiveItems()));
     } finally {
       setLoading(false);
     }
@@ -215,7 +288,7 @@ export default function ReceiveItem() {
         if (ym?.key !== monthFilter) return false;
       }
       if (!term) return true;
-      const receiveNo = String(item.receive_no || item.ri_number || item.document_number || '');
+      const receiveNo = getRiNumberText(item);
       const { vendor, poRef } = parseVendorAndPo(item);
       return (
         receiveNo.toLowerCase().includes(term) ||
@@ -251,7 +324,7 @@ export default function ReceiveItem() {
     const records = [];
     for (let m = maxMonth; m >= 1; m -= 1) {
       const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
-      const list = grouped.get(key) || [];
+      const list = sortReceiveItemsLatest(grouped.get(key) || []);
       const completedCount = list.filter((it) => {
         const st = String(it.status || '').toUpperCase();
         return st.includes('COMPLETED') || st === 'DITERIMA PENUH';
@@ -277,7 +350,13 @@ export default function ReceiveItem() {
     return records;
   }, [receiveItems, selectedHistoryYear, currentYear, currentMonth]);
 
-  const handleInputChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
+  const handleInputChange = (e) => {
+    const { name, value } = e.target;
+    if (name === 'receiveNo' && !editingId) {
+      setRiNoManuallyEdited(true);
+    }
+    setFormData((prev) => ({ ...prev, [name]: value }));
+  };
 
   const handleItemChange = (index, field, value) => {
     setFormData((prev) => {
@@ -313,23 +392,16 @@ export default function ReceiveItem() {
 
   const handleOpenAddForm = () => {
     setEditingId(null);
-    setFormData({
-      receiveNo: 'RI-' + Math.floor(100000 + Math.random() * 900000),
-      date: new Date().toISOString().split('T')[0],
-      vendorName: '',
-      poRef: '',
-      deliveryOrder: '',
-      spkSupplier: '',
-      status: 'Completed',
-      notes: '',
-      items: [emptyItem()],
-    });
+    setRiNoManuallyEdited(false);
+    setFormData(createEmptyForm(receiveItems));
     setViewMode('form');
+    fetchReceiveItems();
   };
 
   const handleEdit = (item) => {
     setActiveMenuId(null);
     setEditingId(item.id);
+    setRiNoManuallyEdited(true);
     const { vendor: parsedVendor, poRef: parsedPoRef, cleanNotes } = parseVendorAndPo(item);
     const cleanDate = extractCleanDate(item);
 
@@ -345,7 +417,7 @@ export default function ReceiveItem() {
         : [emptyItem()];
 
     setFormData({
-      receiveNo: item.receive_no || item.ri_number || item.document_number || '',
+      receiveNo: getRiNumberText(item),
       date: cleanDate,
       vendorName: parsedVendor,
       poRef: parsedPoRef,
@@ -362,15 +434,19 @@ export default function ReceiveItem() {
     e.preventDefault();
     setSaving(true);
 
+    const finalReceiveNo =
+      String(formData.receiveNo || '').trim() ||
+      generateNextRiNumber(receiveItems, formData.date);
+
     const formattedNotes = `PO Ref: ${formData.poRef || '-'} | Vendor: ${formData.vendorName || '-'}${
       formData.notes.trim() ? ` | ${formData.notes.trim()}` : ''
     }`;
 
     const payload = {
-      document_number: formData.receiveNo,
-      receive_no: formData.receiveNo,
-      ri_number: formData.receiveNo,
-      receiveNo: formData.receiveNo,
+      document_number: finalReceiveNo,
+      receive_no: finalReceiveNo,
+      ri_number: finalReceiveNo,
+      receiveNo: finalReceiveNo,
       date: formData.date,
       receive_date: formData.date,
       vendor_name: formData.vendorName,
@@ -398,14 +474,16 @@ export default function ReceiveItem() {
       if (editingId && isValidDbId(editingId)) {
         const res = await api.put(`/receive-items/${editingId}`, payload);
         if (res?.data?.data) savedRecord = res.data.data;
-        swalSuccess('Berhasil', 'Data Penerimaan Barang berhasil diperbarui!');
+        const savedNo = getRiNumberText(savedRecord) || finalReceiveNo;
+        swalSuccess('Berhasil', `Data Penerimaan Barang ${savedNo} berhasil diperbarui!`);
       } else {
         const res = await api.post('/receive-items', payload);
         if (res?.data?.data) savedRecord = res.data.data;
-        swalSuccess('Berhasil', 'Data Penerimaan Barang berhasil disimpan & stok masuk ke Inventory!');
+        const savedNo = getRiNumberText(savedRecord) || finalReceiveNo;
+        swalSuccess('Berhasil', `Data Penerimaan Barang ${savedNo} berhasil disimpan & stok masuk ke Inventory!`);
       }
 
-      const existingRIs = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
+      const existingRIs = readLocalReceiveItems();
       const updatedLocal = sortReceiveItemsLatest(
         editingId
           ? existingRIs.map((i) => (i.id === editingId ? savedRecord : i))
@@ -444,9 +522,11 @@ export default function ReceiveItem() {
         await api.delete(`/receive-items/${id}`);
       }
 
-      const existingRIs = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
-      const updatedRIs = existingRIs.filter(
-        (item) => item.id !== id && item.receive_no !== id && item.ri_number !== id
+      const existingRIs = readLocalReceiveItems();
+      const updatedRIs = sortReceiveItemsLatest(
+        existingRIs.filter(
+          (item) => item.id !== id && item.receive_no !== id && item.ri_number !== id
+        )
       );
       localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(updatedRIs));
       setReceiveItems(updatedRIs);
@@ -458,7 +538,7 @@ export default function ReceiveItem() {
 
   const handlePrint = (item) => {
     setActiveMenuId(null);
-    const receiveNo = item.receive_no || item.ri_number || item.document_number || '-';
+    const receiveNo = getRiNumberText(item) || '-';
     const { vendor: rawVendor, poRef: rawPoRef } = parseVendorAndPo(item);
     const vendor = rawVendor || '-';
     const poRef = rawPoRef || '-';
@@ -546,10 +626,11 @@ export default function ReceiveItem() {
                   required
                   type="text"
                   name="receiveNo"
+                  placeholder="Contoh: RI-26120001"
                   value={formData.receiveNo}
                   onChange={handleInputChange}
                   disabled={!!editingId}
-                  className={`w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-lg dark:text-white outline-none focus:ring-2 focus:ring-blue-500 ${
+                  className={`w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-lg dark:text-white font-mono font-bold outline-none focus:ring-2 focus:ring-blue-500 ${
                     editingId ? 'bg-slate-100 dark:bg-slate-800 cursor-not-allowed' : 'bg-slate-50 dark:bg-slate-950'
                   }`}
                 />
@@ -857,7 +938,7 @@ export default function ReceiveItem() {
                       </tr>
                     ) : (
                       pagination.paginatedItems.map((item, idx) => {
-                        const receiveNo = item.receive_no || item.ri_number || item.document_number;
+                        const receiveNo = getRiNumberText(item);
                         const { vendor, poRef } = parseVendorAndPo(item);
                         const cleanDate = extractCleanDate(item);
                         const deliveryOrder = item.delivery_order || '-';
@@ -870,7 +951,7 @@ export default function ReceiveItem() {
                         return (
                           <tr key={keyId} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 relative">
                             <td className="px-6 py-3">{cleanDate}</td>
-                            <td className="px-6 py-3 font-medium text-blue-600 dark:text-blue-400">{receiveNo}</td>
+                            <td className="px-6 py-3 font-mono font-bold text-blue-600 dark:text-blue-400">{receiveNo}</td>
                             <td className="px-6 py-3 font-semibold">{vendor || '-'}</td>
                             <td className="px-6 py-3 text-slate-500">{poRef || '-'}</td>
                             <td className="px-6 py-3 text-slate-500">{deliveryOrder}</td>
@@ -1073,7 +1154,7 @@ export default function ReceiveItem() {
                                       </thead>
                                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                         {rec.items.map((ri, i) => {
-                                          const receiveNo = ri.receive_no || ri.ri_number || ri.document_number;
+                                          const receiveNo = getRiNumberText(ri);
                                           const { vendor, poRef } = parseVendorAndPo(ri);
                                           const stUpper = String(ri.status || '').toUpperCase();
                                           const completed = stUpper.includes('COMPLETED') || stUpper === 'DITERIMA PENUH';

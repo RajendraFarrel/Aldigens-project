@@ -1,8 +1,8 @@
 ﻿import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
-  Truck, Plus, ArrowLeft, Save, Trash2, Printer, Package, RefreshCw,
+  Truck, Plus, PlusCircle, ArrowLeft, Save, Trash2, Printer, Package, RefreshCw,
   Calendar, CheckCircle2, BadgeCheck, Factory, AlertTriangle, Wrench,
-  List, History, ChevronRight, FileText
+  List, History, ChevronRight, FileText, Search, Eye, X, Clock,
 } from 'lucide-react';
 import api, { approveDeliveryOrder } from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
@@ -16,15 +16,30 @@ const SO_STORAGE_KEY = 'aldigens_sales_orders';
 const INACTIVE_DO_STATUSES = ['cancelled', 'batal', 'void', 'rejected'];
 const CLOSED_SO_STATUSES = [
   'diproses do', 'terkirim', 'closed', 'selesai', 'shipped',
-  'delivered', 'invoiced', 'batal', 'cancelled', 'do created'
+  'delivered', 'invoiced', 'batal', 'cancelled', 'do created',
 ];
 
 const normKey = (val) => String(val ?? '').trim().toLowerCase();
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
+
+const readCacheArray = (keys = []) => {
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // abaikan
+    }
+  }
+  return [];
+};
 
 const extractCleanDate = (item) => {
   const raw = String(item?.do_date || item?.date || item?.created_at || '');
@@ -55,6 +70,9 @@ const sortNewestDO = (list = []) =>
 
     return Number(b.id || 0) - Number(a.id || 0);
   });
+
+const sumDoQty = (doItem) =>
+  (doItem?.items || []).reduce((sum, it) => sum + Number(it?.qty_sent ?? it?.qty ?? 0), 0);
 
 const DO_COMPANY = {
   name: 'PT. ALDIGENS PUTERA PERSADA',
@@ -113,6 +131,32 @@ const generateNextDoNumber = (existingDOs = [], dateValue = '') => {
   });
 
   return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+};
+
+const statusBadgeClass = (status) => {
+  const s = normKey(status);
+  if (s === 'ready' || s === 'shipped') {
+    return 'bg-blue-500/20 text-blue-700 dark:text-blue-300 border-blue-500/30';
+  }
+  if (s === 'waiting production') {
+    return 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/30';
+  }
+  if (s === 'in production' || s === 'draft') {
+    return 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30';
+  }
+  if (s === 'ready to ship') {
+    return 'bg-teal-500/20 text-teal-700 dark:text-teal-300 border-teal-500/30';
+  }
+  if (s === 'approved' || s === 'delivered') {
+    return 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+  }
+  if (s === 'invoiced') {
+    return 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border-indigo-500/30';
+  }
+  if (s === 'cancelled' || s === 'batal' || s === 'void' || s === 'rejected') {
+    return 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-600';
+  }
+  return 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600';
 };
 
 const PRINT_DO_STYLE = `
@@ -276,26 +320,12 @@ export default function DeliveryOrder() {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
 
-  const [deliveryOrders, setDeliveryOrders] = useState(() => {
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem(DO_STORAGE_KEY) || localStorage.getItem('delivery_orders') || '[]'
-      );
-      return Array.isArray(saved) ? sortNewestDO(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [salesOrders, setSalesOrders] = useState(() => {
-    try {
-      const saved = JSON.parse(
-        localStorage.getItem(SO_STORAGE_KEY) || localStorage.getItem('sales_orders') || '[]'
-      );
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  const [deliveryOrders, setDeliveryOrders] = useState(() =>
+    sortNewestDO(readCacheArray([DO_STORAGE_KEY, 'delivery_orders']))
+  );
+  const [salesOrders, setSalesOrders] = useState(() =>
+    readCacheArray([SO_STORAGE_KEY, 'sales_orders'])
+  );
   const [loading, setLoading] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [selectedDO, setSelectedDO] = useState(null);
@@ -304,11 +334,10 @@ export default function DeliveryOrder() {
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Menandai apakah nomor DO diubah manual agar tidak tertimpa sinkronisasi otomatis
   const isDoNoEditedRef = useRef(false);
 
-  // Tab & Filter Bulan
-  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
+  const [searchTerm, setSearchTerm] = useState('');
+  const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
   const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
@@ -353,14 +382,41 @@ export default function DeliveryOrder() {
   }, [deliveryOrders]);
 
   const filteredDeliveryOrders = useMemo(() => {
-    if (monthFilter === 'ALL') return deliveryOrders;
+    const keyword = searchTerm.trim().toLowerCase();
     return deliveryOrders.filter((item) => {
-      const ym = extractYearMonth(extractCleanDate(item));
-      return ym?.key === monthFilter;
+      if (monthFilter !== 'ALL') {
+        const ym = extractYearMonth(extractCleanDate(item));
+        if (ym?.key !== monthFilter) return false;
+      }
+      if (!keyword) return true;
+      return (
+        String(item.do_number || '').toLowerCase().includes(keyword) ||
+        String(item.customer_name || '').toLowerCase().includes(keyword) ||
+        String(item.so_number || '').toLowerCase().includes(keyword) ||
+        String(item.ref_po || '').toLowerCase().includes(keyword) ||
+        String(item.warehouse || '').toLowerCase().includes(keyword) ||
+        String(item.vehicle_number || item.driver_name || '').toLowerCase().includes(keyword)
+      );
     });
-  }, [deliveryOrders, monthFilter]);
+  }, [deliveryOrders, monthFilter, searchTerm]);
 
   const pagination = usePagination(filteredDeliveryOrders, 10);
+
+  // KPI Summary
+  const completedCount = deliveryOrders.filter((d) =>
+    ['approved', 'delivered', 'invoiced'].includes(normKey(d.status))
+  ).length;
+  const totalQtyAll = deliveryOrders.reduce((sum, d) => sum + sumDoQty(d), 0);
+  const waitingProductionCount = deliveryOrders.filter(
+    (d) => normKey(d.status) === 'waiting production'
+  ).length;
+  const inProductionCount = deliveryOrders.filter(
+    (d) => normKey(d.status) === 'in production'
+  ).length;
+  const readyApproveCount = deliveryOrders.filter((d) =>
+    ['ready', 'ready to ship', 'shipped'].includes(normKey(d.status))
+  ).length;
+  const pendingActionCount = waitingProductionCount + inProductionCount + readyApproveCount;
 
   // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
   const availableYears = useMemo(() => {
@@ -387,11 +443,10 @@ export default function DeliveryOrder() {
     for (let m = maxMonth; m >= 1; m -= 1) {
       const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
       const list = grouped.get(key) || [];
-      const approvedCount = list.filter((d) => ['Approved', 'Delivered'].includes(d.status)).length;
-      const totalQtySent = list.reduce(
-        (sum, d) => sum + (d.items || []).reduce((s, it) => s + Number(it.qty_sent ?? it.qty ?? 0), 0),
-        0
-      );
+      const approvedCount = list.filter((d) =>
+        ['approved', 'delivered', 'invoiced'].includes(normKey(d.status))
+      ).length;
+      const totalQtySent = list.reduce((sum, d) => sum + sumDoQty(d), 0);
 
       records.push({
         key,
@@ -426,7 +481,6 @@ export default function DeliveryOrder() {
     };
   });
 
-  // Sinkronkan nomor DO otomatis saat daftar DO dari API selesai dimuat atau tanggal berubah
   useEffect(() => {
     if (!isCreating || isDoNoEditedRef.current) return;
     const nextNo = generateNextDoNumber(deliveryOrders, formData.do_date);
@@ -446,11 +500,9 @@ export default function DeliveryOrder() {
       const rawApi = res.data?.data?.data || res.data?.data || res.data || [];
       const apiData = Array.isArray(rawApi) ? rawApi : [];
 
-      const localSaved = JSON.parse(
-        localStorage.getItem(DO_STORAGE_KEY) || localStorage.getItem('delivery_orders') || '[]'
-      );
+      const localSaved = readCacheArray([DO_STORAGE_KEY, 'delivery_orders']);
       const localMap = new Map(
-        (Array.isArray(localSaved) ? localSaved : [])
+        localSaved
           .filter((item) => item?.do_number)
           .map((item) => [item.do_number, item])
       );
@@ -476,6 +528,11 @@ export default function DeliveryOrder() {
       const mergedList = sortNewestDO(Array.from(mergedMap.values()));
       setDeliveryOrders(mergedList);
       localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(mergedList));
+
+      setSelectedDO((prev) => {
+        if (!prev) return null;
+        return mergedList.find((d) => d.do_number === prev.do_number || (d.id && prev.id && d.id === prev.id)) || null;
+      });
     } catch (err) {
       console.error('Gagal memuat Delivery Order dari server:', err.response?.data || err.message);
     } finally {
@@ -550,20 +607,31 @@ export default function DeliveryOrder() {
   };
 
   const handleItemChange = (index, field, value) => {
-    const items = [...formData.items];
-    items[index][field] = field === 'qty_sent' ? Number(value) : value;
-    setFormData({ ...formData, items });
-  };
-
-  const handleAddItem = () => {
-    setFormData({
-      ...formData,
-      items: [...formData.items, { part_number: '', description: '', qty_sent: 1, unit: 'PCS', unit_price: 0, tax_code: '', notes: '' }],
+    setFormData((prev) => {
+      const items = [...prev.items];
+      items[index] = {
+        ...items[index],
+        [field]: field === 'qty_sent' ? Number(value) : value,
+      };
+      return { ...prev, items };
     });
   };
 
+  const handleAddItem = () => {
+    setFormData((prev) => ({
+      ...prev,
+      items: [
+        ...prev.items,
+        { part_number: '', description: '', qty_sent: 1, unit: 'PCS', unit_price: 0, tax_code: '', notes: '' },
+      ],
+    }));
+  };
+
   const handleRemoveItem = (index) => {
-    setFormData({ ...formData, items: formData.items.filter((_, i) => i !== index) });
+    setFormData((prev) => ({
+      ...prev,
+      items: prev.items.filter((_, i) => i !== index),
+    }));
   };
 
   const resetForm = (sourceDOs = deliveryOrders) => {
@@ -656,14 +724,13 @@ export default function DeliveryOrder() {
         })),
       };
 
-      const existing = JSON.parse(localStorage.getItem(DO_STORAGE_KEY) || '[]').filter(
+      const existing = readCacheArray([DO_STORAGE_KEY]).filter(
         (d) => d.do_number !== createdDO.do_number
       );
       const updatedList = sortNewestDO([createdDO, ...existing]);
       localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(updatedList));
       setDeliveryOrders(updatedList);
 
-      // Sinkronkan status SO secara lokal agar langsung ter-filter di dropdown
       if (matchedSO) {
         const targetSoNum = normKey(matchedSO.so_number || matchedSO.soNo);
         const updatedSOs = salesOrders.map((so) =>
@@ -678,6 +745,7 @@ export default function DeliveryOrder() {
       setSuccessMsg(serverMessage);
       swalToast(serverMessage, createdDO.status === 'Waiting Production' ? 'warning' : 'success');
       setIsCreating(false);
+      setActiveTab('list');
       resetForm(updatedList);
       fetchDOs(true);
       fetchSOs();
@@ -700,20 +768,6 @@ export default function DeliveryOrder() {
     }
   };
 
-  const statusBadge = (status) => {
-    const map = {
-      'Ready': 'bg-blue-50 text-blue-700 border-blue-200',
-      'Shipped': 'bg-blue-50 text-blue-700 border-blue-200',
-      'Waiting Production': 'bg-rose-50 text-rose-700 border-rose-200',
-      'In Production': 'bg-amber-50 text-amber-700 border-amber-200',
-      'Ready to Ship': 'bg-teal-50 text-teal-700 border-teal-200',
-      'Approved': 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      'Delivered': 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      'Cancelled': 'bg-slate-800 text-slate-300 border-slate-700',
-    };
-    return map[status] || 'bg-slate-800 text-slate-300 border-slate-700';
-  };
-
   const updateDoStatusLocally = (doNumber, newStatus) => {
     setDeliveryOrders((prev) =>
       prev.map((d) => (d.do_number === doNumber ? { ...d, status: newStatus } : d))
@@ -721,7 +775,7 @@ export default function DeliveryOrder() {
     if (selectedDO && selectedDO.do_number === doNumber) {
       setSelectedDO((prev) => ({ ...prev, status: newStatus }));
     }
-    const updatedLocal = JSON.parse(localStorage.getItem(DO_STORAGE_KEY) || '[]').map((d) =>
+    const updatedLocal = readCacheArray([DO_STORAGE_KEY]).map((d) =>
       d.do_number === doNumber ? { ...d, status: newStatus } : d
     );
     localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(updatedLocal));
@@ -754,7 +808,7 @@ export default function DeliveryOrder() {
         })),
       };
 
-      const existingWO = JSON.parse(localStorage.getItem('aldigens_work_orders') || '[]');
+      const existingWO = readCacheArray(['aldigens_work_orders']);
       localStorage.setItem('aldigens_work_orders', JSON.stringify([newWO, ...existingWO]));
 
       try {
@@ -791,7 +845,8 @@ export default function DeliveryOrder() {
 
       if (!targetId) {
         const listRes = await api.get('/delivery-orders');
-        const foundInApi = (listRes.data?.data || listRes.data || []).find(
+        const rows = listRes.data?.data?.data || listRes.data?.data || listRes.data || [];
+        const foundInApi = (Array.isArray(rows) ? rows : []).find(
           (item) => item.do_number === doData.do_number
         );
         if (foundInApi && isValidDbId(foundInApi.id)) {
@@ -826,7 +881,7 @@ export default function DeliveryOrder() {
   const printSuratJalan = (doData) => {
     if (!doData) return;
 
-    const logoUrl = new URL(logoPerusahaan, window.location.origin).href;
+    const logoUrl = new URL(logoPerusahaan, window.location.href).href;
     const htmlContent = buildDeliveryOrderHtml(doData, { autoPrint: false, logoUrl });
 
     const oldFrame = document.getElementById('print-do-frame');
@@ -873,55 +928,95 @@ export default function DeliveryOrder() {
   };
 
   return (
-    <div className="p-4 md:p-8 w-full max-w-full space-y-6">
+    <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
       {!isCreating && !selectedDO && (
         <>
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-800">
-            <div className="flex items-center gap-4">
-              <div className="bg-orange-500 p-3 rounded-xl shadow">
-                <Truck className="h-6 w-6 text-white" />
+          {/* KPI Summary Cards & Search Bar */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Total Surat Jalan
+                </span>
+                <Truck className="h-5 w-5 text-blue-500 dark:text-blue-400" />
               </div>
-              <div>
-                <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Delivery Order</h1>
-                <p className="text-sm text-slate-500 mt-1">Terbitkan Surat Jalan dari SO untuk mengawal pengiriman fisik barang.</p>
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+                  {deliveryOrders.length} DO
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {completedCount} Approved / Invoiced • {totalQtyAll.toLocaleString('id-ID')} Unit/Pcs
+                </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => { fetchDOs(false); fetchSOs(); }}
-                title="Refresh data dari server"
-                className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer"
-              >
-                <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={() => { resetForm(deliveryOrders); fetchDOs(true); fetchSOs(); setIsCreating(true); }}
-                className="flex items-center gap-2 bg-orange-600 hover:bg-orange-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-orange-500/20 transition-all cursor-pointer"
-              >
-                <Plus className="w-5 h-5" />
-                <span>Buat Surat Jalan</span>
-              </button>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Menunggu Produksi / Approve
+                </span>
+                <Clock className="h-5 w-5 text-amber-400" />
+              </div>
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-amber-500 dark:text-amber-400">
+                  {pendingActionCount} DO
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {waitingProductionCount} Waiting Production • {readyApproveCount} Siap Approve
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                Cari No. DO / Pelanggan / Ref. SO / PO
+              </label>
+              <div className="relative">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    pagination.setCurrentPage(1);
+                    if (activeTab !== 'list') setActiveTab('list');
+                  }}
+                  placeholder="Ketik No. DO, Pelanggan, SO, PO..."
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                    title="Hapus pencarian"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Switcher Tab Daftar & History Per Bulan */}
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white p-4 rounded-2xl shadow-sm border border-slate-800">
+          {/* Switcher Tab & Actions */}
+          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setActiveTab('list')}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'list'
-                    ? 'bg-orange-600 text-white shadow'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <List className="h-4 w-4" />
                 <span>Daftar Delivery Order</span>
-                <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/20' : 'bg-slate-200'}`}>
-                  {deliveryOrders.length}
+                <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+                  {filteredDeliveryOrders.length}
                 </span>
               </button>
 
@@ -931,10 +1026,10 @@ export default function DeliveryOrder() {
                   setActiveTab('history');
                   setExpandedHistoryMonthKey(null);
                 }}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'history'
                     ? 'bg-indigo-600 text-white shadow'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <History className="h-4 w-4" />
@@ -942,319 +1037,440 @@ export default function DeliveryOrder() {
               </button>
             </div>
 
-            {activeTab === 'list' && (
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-slate-400" />
-                <select
-                  value={monthFilter}
-                  onChange={(e) => {
-                    setMonthFilter(e.target.value);
-                    pagination.setCurrentPage(1);
-                  }}
-                  className="px-3 py-2 bg-slate-50 border border-slate-700 text-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-orange-500"
-                >
-                  <option value="ALL">Semua Bulan</option>
-                  {availableMonthOptions.map((ymKey) => (
-                    <option key={ymKey} value={ymKey}>
-                      {formatMonthLabel(ymKey)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+              {activeTab === 'list' && (
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-slate-400" />
+                  <select
+                    value={monthFilter}
+                    onChange={(e) => {
+                      setMonthFilter(e.target.value);
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm"
+                  >
+                    <option value="ALL">Semua Bulan</option>
+                    {availableMonthOptions.map((ymKey) => (
+                      <option key={ymKey} value={ymKey}>
+                        {formatMonthLabel(ymKey)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  fetchDOs(false);
+                  fetchSOs();
+                }}
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                title="Muat ulang data dari server"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  resetForm(deliveryOrders);
+                  fetchDOs(true);
+                  fetchSOs();
+                  setIsCreating(true);
+                }}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Buat Surat Jalan</span>
+              </button>
+            </div>
           </div>
         </>
       )}
 
       {successMsg && (
-        <div className="bg-emerald-50 border border-emerald-500/30 text-emerald-700 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4" /> {successMsg}
+        <div className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-sm px-4 py-3 rounded-lg flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 flex-shrink-0" /> {successMsg}
         </div>
       )}
       {error && (
-        <div className="bg-red-50 border border-red-500/30 text-red-600 text-sm px-4 py-3 rounded-xl">{error}</div>
+        <div className="bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-sm px-4 py-3 rounded-lg">
+          {error}
+        </div>
       )}
 
+      {/* ---------- FORM INPUT DELIVERY ORDER ---------- */}
       {isCreating ? (
-        <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
-            <div className="flex items-center gap-4">
-              <button type="button" onClick={() => setIsCreating(false)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
-                <ArrowLeft className="w-5 h-5" />
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setIsCreating(false)}
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+              >
+                <ArrowLeft className="h-5 w-5 text-slate-500 dark:text-slate-300" />
               </button>
               <div>
-                <h2 className="text-xl font-bold text-slate-800">Formulir Delivery Order Baru</h2>
-                <p className="text-sm text-slate-500">Isi sesuai format Surat Jalan (Pelanggan, Dikirim Ke, Reff PO, Gudang, dan Rincian Barang).</p>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Formulir Delivery Order Baru
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Isi sesuai format Surat Jalan (Pelanggan, Dikirim Ke, Reff PO, Gudang, dan Rincian Barang).
+                </p>
               </div>
             </div>
-            <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-emerald-500/20 transition cursor-pointer">
-              {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>{saving ? 'Menyimpan...' : 'Simpan DO'}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Referensi Sales Order <span className="text-red-500">*</span></label>
-              <select
-                required
-                value={formData.sales_order_id}
-                onChange={(e) => handleSelectSO(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition cursor-pointer"
+            <div className="flex items-center gap-3">
+              <span className="px-3 py-1 bg-blue-500/15 border border-blue-500/30 text-blue-600 dark:text-blue-400 rounded-full text-xs font-mono font-bold">
+                {formData.do_number}
+              </span>
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
               >
-                <option value="">
-                  {availableSalesOrders.length === 0
-                    ? '-- Semua SO sudah dibuatkan DO --'
-                    : '-- Pilih SO --'}
-                </option>
-                {availableSalesOrders.map((so) => {
-                  const soNum = so.so_number || so.soNo || so.id;
-                  const custName = so.customer_name || so.customer || '';
-                  return (
-                    <option key={so.id || soNum} value={soNum}>
-                      {soNum} {custName ? `- ${custName}` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">No. Delivery Order <span className="text-red-500">*</span></label>
-              <input
-                type="text"
-                required
-                placeholder="26120001"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                value={formData.do_number}
-                onChange={(e) => {
-                  isDoNoEditedRef.current = true;
-                  setFormData((prev) => ({ ...prev, do_number: e.target.value }));
-                }}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Tanggal <span className="text-red-500">*</span></label>
-              <input
-                type="date"
-                required
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                value={formData.do_date}
-                onChange={(e) => {
-                  const newDate = e.target.value;
-                  setFormData((prev) => ({
-                    ...prev,
-                    do_date: newDate,
-                    ...(isDoNoEditedRef.current
-                      ? {}
-                      : { do_number: generateNextDoNumber(deliveryOrders, newDate) }),
-                  }));
-                }}
-              />
+                {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>{saving ? 'Menyimpan...' : 'Simpan DO'}</span>
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Reff PO No</label>
-              <input
-                type="text"
-                placeholder="4600019767"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                value={formData.ref_po}
-                onChange={(e) => setFormData({ ...formData, ref_po: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Dikirim Oleh (No. Kendaraan / Kurir)</label>
-              <input
-                type="text"
-                placeholder="B 1234 SZT"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                value={formData.vehicle_number}
-                onChange={(e) => setFormData({ ...formData, vehicle_number: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Gudang</label>
-              <input
-                type="text"
-                list="warehouse-options"
-                placeholder="GUDANG ELECTRICAL"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                value={formData.warehouse}
-                onChange={(e) => setFormData({ ...formData, warehouse: e.target.value })}
-              />
-              <datalist id="warehouse-options">
-                <option value="GUDANG ELECTRICAL" />
-                <option value="GUDANG UTAMA" />
-                <option value="GUDANG MECHANICAL" />
-              </datalist>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Pelanggan (Nama Perusahaan) <span className="text-red-500">*</span></label>
+          <div className="space-y-5 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Referensi Sales Order <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  required
+                  value={formData.sales_order_id}
+                  onChange={(e) => handleSelectSO(e.target.value)}
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
+                >
+                  <option value="">
+                    {availableSalesOrders.length === 0
+                      ? '-- Semua SO sudah dibuatkan DO --'
+                      : '-- Pilih SO --'}
+                  </option>
+                  {availableSalesOrders.map((so) => {
+                    const soNum = so.so_number || so.soNo || so.id;
+                    const custName = so.customer_name || so.customer || '';
+                    return (
+                      <option key={so.id || soNum} value={soNum}>
+                        {soNum} {custName ? `- ${custName}` : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  No. Delivery Order <span className="text-rose-500">*</span>
+                </label>
                 <input
                   type="text"
                   required
-                  placeholder="PT. UNITED TRACTORS Tbk"
-                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                  value={formData.customer_name}
-                  onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
+                  placeholder="26120001"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-mono font-semibold text-blue-600 dark:text-blue-400 outline-none focus:border-blue-500"
+                  value={formData.do_number}
+                  onChange={(e) => {
+                    isDoNoEditedRef.current = true;
+                    setFormData((prev) => ({ ...prev, do_number: e.target.value }));
+                  }}
                 />
               </div>
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Alamat Pelanggan</label>
-                <textarea
-                  rows={3}
-                  placeholder={'Jl. Raya Bekasi Km.22\nCakung, Jakarta Timur\nJAKARTA 13910'}
-                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                  value={formData.customer_address}
-                  onChange={(e) => setFormData({ ...formData, customer_address: e.target.value })}
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Tanggal <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="date"
+                  required
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                  value={formData.do_date}
+                  onChange={(e) => {
+                    const newDate = e.target.value;
+                    setFormData((prev) => ({
+                      ...prev,
+                      do_date: newDate,
+                      ...(isDoNoEditedRef.current
+                        ? {}
+                        : { do_number: generateNextDoNumber(deliveryOrders, newDate) }),
+                    }));
+                  }}
                 />
               </div>
             </div>
 
-            <div className="space-y-1.5 flex flex-col">
-              <div className="flex justify-between items-center">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Dikirim Ke (Tujuan Pengiriman) <span className="text-red-500">*</span></label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      delivery_address: [prev.customer_name, prev.customer_address].filter(Boolean).join('\n'),
-                    }))
-                  }
-                  className="text-[11px] font-semibold text-orange-600 hover:underline cursor-pointer"
-                >
-                  Salin dari Pelanggan
-                </button>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-blue-600 dark:text-blue-400 mb-1.5">
+                  Reff PO No
+                </label>
+                <input
+                  type="text"
+                  placeholder="4600019767"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-blue-400 dark:border-blue-500/60 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                  value={formData.ref_po}
+                  onChange={(e) => setFormData({ ...formData, ref_po: e.target.value })}
+                />
               </div>
-              <textarea
-                rows={6}
-                required
-                placeholder={'PT. UNITED TRACTORS Tbk\nJl. Raya Bekasi Km.22\nCakung, Jakarta Timur\nJAKARTA 13910 021-24579999'}
-                className="w-full flex-1 bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
-                value={formData.delivery_address}
-                onChange={(e) => setFormData({ ...formData, delivery_address: e.target.value })}
-              />
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Dikirim Oleh (No. Kendaraan / Kurir)
+                </label>
+                <input
+                  type="text"
+                  placeholder="B 1234 SZT"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                  value={formData.vehicle_number}
+                  onChange={(e) => setFormData({ ...formData, vehicle_number: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Gudang
+                </label>
+                <input
+                  type="text"
+                  list="warehouse-options"
+                  placeholder="GUDANG ELECTRICAL"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                  value={formData.warehouse}
+                  onChange={(e) => setFormData({ ...formData, warehouse: e.target.value })}
+                />
+                <datalist id="warehouse-options">
+                  <option value="GUDANG ELECTRICAL" />
+                  <option value="GUDANG UTAMA" />
+                  <option value="GUDANG MECHANICAL" />
+                </datalist>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                    Pelanggan (Nama Perusahaan) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="PT. UNITED TRACTORS Tbk"
+                    className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    value={formData.customer_name}
+                    onChange={(e) => setFormData({ ...formData, customer_name: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                    Alamat Pelanggan
+                  </label>
+                  <textarea
+                    rows={3}
+                    placeholder={'Jl. Raya Bekasi Km.22\nCakung, Jakarta Timur\nJAKARTA 13910'}
+                    className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none"
+                    value={formData.customer_address}
+                    onChange={(e) => setFormData({ ...formData, customer_address: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col">
+                <div className="flex justify-between items-center mb-1.5">
+                  <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
+                    Dikirim Ke (Tujuan Pengiriman) <span className="text-rose-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        delivery_address: [prev.customer_name, prev.customer_address].filter(Boolean).join('\n'),
+                      }))
+                    }
+                    className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Salin dari Pelanggan
+                  </button>
+                </div>
+                <textarea
+                  rows={6}
+                  required
+                  placeholder={'PT. UNITED TRACTORS Tbk\nJl. Raya Bekasi Km.22\nCakung, Jakarta Timur\nJAKARTA 13910 021-24579999'}
+                  className="w-full flex-1 px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none"
+                  value={formData.delivery_address}
+                  onChange={(e) => setFormData({ ...formData, delivery_address: e.target.value })}
+                />
+              </div>
             </div>
           </div>
 
-          <div className="space-y-4 pt-6 border-t border-slate-800">
+          <div className="space-y-4">
             <div className="flex justify-between items-center">
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
-                <Package className="w-4 h-4 text-orange-500" /> Rincian Barang (Tanpa Harga)
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                <Package className="w-4 h-4 text-blue-500 dark:text-blue-400" />
+                Rincian Barang (Tanpa Harga)
               </h3>
-              <button type="button" onClick={handleAddItem} className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs px-4 py-2 rounded-xl transition cursor-pointer">
+              <button
+                type="button"
+                onClick={handleAddItem}
+                className="flex items-center gap-1.5 bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition cursor-pointer"
+              >
                 <Plus className="w-4 h-4" /> Tambah Baris
               </button>
             </div>
 
             {formData.items.length === 0 ? (
-              <p className="text-sm text-slate-400 bg-slate-50 border border-dashed border-slate-700 rounded-xl p-6 text-center">
+              <p className="text-sm text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-600 rounded-xl p-6 text-center">
                 Pilih Sales Order di atas untuk memuat daftar barang secara otomatis.
               </p>
             ) : (
-              <div className="space-y-3">
-                {formData.items.map((item, index) => (
-                  <div key={index} className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-800 items-center">
-                    <div className="md:col-span-3">
-                      <label className="block text-[11px] font-bold text-slate-400 mb-1">KODE BARANG</label>
-                      <input
-                        type="text"
-                        placeholder="A_FE6KG1PCE_KCME"
-                        className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
-                        value={item.part_number}
-                        onChange={(e) => handleItemChange(index, 'part_number', e.target.value)}
-                      />
-                    </div>
-                    <div className="md:col-span-4">
-                      <label className="block text-[11px] font-bold text-slate-400 mb-1">NAMA BARANG <span className="text-red-500">*</span></label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="FIRE EXTINGUISHER 6 KG 1 PCS"
-                        className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
-                        value={item.description}
-                        onChange={(e) => handleItemChange(index, 'description', e.target.value)}
-                      />
-                    </div>
-                    <div className="md:col-span-1">
-                      <label className="block text-[11px] font-bold text-slate-400 mb-1">QTY</label>
-                      <input
-                        type="number"
-                        min="1"
-                        required
-                        className="w-full bg-white border border-slate-700 rounded-xl px-2 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500 text-center"
-                        value={item.qty_sent}
-                        onChange={(e) => handleItemChange(index, 'qty_sent', e.target.value)}
-                      />
-                    </div>
-                    <div className="md:col-span-1">
-                      <label className="block text-[11px] font-bold text-slate-400 mb-1">SATUAN</label>
-                      <input
-                        type="text"
-                        placeholder="SET"
-                        className="w-full bg-white border border-slate-700 rounded-xl px-2 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500 text-center uppercase"
-                        value={item.unit}
-                        onChange={(e) => handleItemChange(index, 'unit', e.target.value)}
-                      />
-                    </div>
-                    <div className="md:col-span-2">
-                      <label className="block text-[11px] font-bold text-slate-400 mb-1">KETERANGAN ITEM</label>
-                      <input
-                        type="text"
-                        placeholder="Opsional"
-                        className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-orange-500"
-                        value={item.notes || ''}
-                        onChange={(e) => handleItemChange(index, 'notes', e.target.value)}
-                      />
-                    </div>
-                    <div className="md:col-span-1 text-right">
-                      {formData.items.length > 1 && (
-                        <button type="button" onClick={() => handleRemoveItem(index)} className="p-2 text-rose-500 hover:bg-rose-500/10 rounded-xl transition cursor-pointer mt-4 md:mt-4">
-                          <Trash2 className="w-5 h-5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+              <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-x-auto">
+                <table className="w-full text-left text-sm whitespace-nowrap">
+                  <thead className="bg-gray-50 dark:bg-slate-900 text-gray-500 dark:text-slate-400 text-xs uppercase font-medium">
+                    <tr>
+                      <th className="px-4 py-3 w-12 text-center">#</th>
+                      <th className="px-4 py-3 min-w-[180px]">Kode Barang</th>
+                      <th className="px-4 py-3 min-w-[240px]">Nama Barang</th>
+                      <th className="px-4 py-3 w-24 text-center">Qty</th>
+                      <th className="px-4 py-3 w-24 text-center">Satuan</th>
+                      <th className="px-4 py-3 min-w-[180px]">Keterangan Item</th>
+                      <th className="px-4 py-3 w-16 text-center">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200 dark:divide-slate-700 bg-white dark:bg-slate-800">
+                    {formData.items.map((item, index) => (
+                      <tr key={index} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
+                        <td className="px-4 py-3 text-center text-slate-400 font-medium text-xs">
+                          {index + 1}
+                        </td>
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            placeholder="A_FE6KG1PCE_KCME"
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                            value={item.part_number}
+                            onChange={(e) => handleItemChange(index, 'part_number', e.target.value)}
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            required
+                            placeholder="FIRE EXTINGUISHER 6 KG 1 PCS"
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                            value={item.description}
+                            onChange={(e) => handleItemChange(index, 'description', e.target.value)}
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <input
+                            type="number"
+                            min="1"
+                            required
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-center text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                            value={item.qty_sent}
+                            onChange={(e) => handleItemChange(index, 'qty_sent', e.target.value)}
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            placeholder="SET"
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-center uppercase text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                            value={item.unit}
+                            onChange={(e) => handleItemChange(index, 'unit', e.target.value)}
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <input
+                            type="text"
+                            placeholder="Opsional"
+                            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                            value={item.notes || ''}
+                            onChange={(e) => handleItemChange(index, 'notes', e.target.value)}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          {formData.items.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveItem(index)}
+                              className="p-1.5 text-rose-500 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/20 rounded-lg transition cursor-pointer"
+                              title="Hapus Baris"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
 
-          <div className="space-y-1.5 pt-4 border-t border-slate-800">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Keterangan (Kotak Catatan Bawah Surat Jalan)</label>
+          <div className="bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+            <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+              Keterangan (Kotak Catatan Bawah Surat Jalan)
+            </label>
             <textarea
               rows={2}
               placeholder="Contoh: SPK 1X GD535 SN J10450"
-              className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-orange-500 transition"
+              className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 resize-none"
               value={formData.notes}
               onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
             />
           </div>
+
+          <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setIsCreating(false)}
+              className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              <span>{saving ? 'Menyimpan...' : 'Simpan DO'}</span>
+            </button>
+          </div>
         </form>
       ) : selectedDO ? (
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
-            <div className="flex items-center gap-4">
-              <button type="button" onClick={() => setSelectedDO(null)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
+        /* ---------- DETAIL DELIVERY ORDER ---------- */
+        <div className="space-y-5">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-200 dark:border-slate-700 pb-4 gap-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSelectedDO(null)}
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+              >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div>
-                <h2 className="text-2xl font-black text-slate-800 tracking-tight">Delivery Order: {selectedDO.do_number}</h2>
-                <p className="text-sm text-slate-500 flex items-center gap-1.5 mt-1">
-                  <Calendar className="w-4 h-4" /> {formatDate(selectedDO.do_date)}
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Detail Delivery Order —{' '}
+                  <span className="font-mono text-blue-600 dark:text-blue-400">
+                    {selectedDO.do_number}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
+                  <Calendar className="w-3.5 h-3.5" /> Tanggal: {formatDate(selectedDO.do_date)} | Ref. SO: {selectedDO.so_number || '-'}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <span className={`px-4 py-2 rounded-xl text-sm font-bold border ${statusBadge(selectedDO.status)}`}>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${statusBadgeClass(selectedDO.status)}`}>
                 {selectedDO.status}
               </span>
 
@@ -1262,21 +1478,25 @@ export default function DeliveryOrder() {
                 <button
                   type="button"
                   onClick={() => handleCreateWO(selectedDO)}
-                  className="flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer shadow-lg shadow-rose-500/20"
+                  className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
                 >
-                  <Factory className="w-4 h-4" /> Buat Work Order (WO)
+                  <Factory className="w-3.5 h-3.5" /> Buat Work Order (WO)
                 </button>
               )}
 
               {selectedDO.status === 'In Production' && (
                 <>
-                  <button type="button" disabled className="flex items-center gap-2 bg-amber-100 text-amber-700 px-5 py-2.5 rounded-xl font-medium cursor-not-allowed">
-                    <Wrench className="w-4 h-4" /> Sedang Dirakit...
+                  <button
+                    type="button"
+                    disabled
+                    className="flex items-center gap-1.5 bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-not-allowed"
+                  >
+                    <Wrench className="w-3.5 h-3.5" /> Sedang Dirakit...
                   </button>
                   <button
                     type="button"
                     onClick={() => simulateProductionFinish(selectedDO)}
-                    className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white px-3 py-2.5 rounded-xl text-xs font-medium transition cursor-pointer"
+                    className="flex items-center gap-1.5 bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
                     title="Simulasi penyelesaian produksi"
                   >
                     (Simulasi: Produksi Selesai)
@@ -1289,166 +1509,284 @@ export default function DeliveryOrder() {
                   type="button"
                   disabled={approving}
                   onClick={() => handleApprove(selectedDO)}
-                  className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer"
+                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
                 >
-                  <BadgeCheck className="w-4 h-4" /> {approving ? 'Memproses...' : 'Approve DO'}
+                  <BadgeCheck className="w-3.5 h-3.5" /> {approving ? 'Memproses...' : 'Approve DO'}
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={() => printSuratJalan(selectedDO)}
-                className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
               >
-                <Printer className="w-4 h-4" /> Cetak Delivery Order
+                <Printer className="w-3.5 h-3.5" /> Cetak Delivery Order
               </button>
             </div>
           </div>
 
           {selectedDO.status === 'Waiting Production' && (
-            <div className="bg-rose-50 border border-rose-500/30 text-rose-800 p-4 rounded-xl flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-rose-600 mt-0.5 flex-shrink-0" />
+            <div className="bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 p-4 rounded-xl flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-rose-500 dark:text-rose-400 mt-0.5 flex-shrink-0" />
               <div>
                 <h4 className="font-bold text-sm">Stok Gudang Tidak Mencukupi!</h4>
-                <p className="text-xs mt-1 text-rose-700">Delivery Order ini ditahan sementara. Silakan terbitkan Work Order (WO) agar bagian pabrik segera memproduksi barang pesanan ini.</p>
+                <p className="text-xs mt-1 opacity-90">
+                  Delivery Order ini ditahan sementara. Silakan terbitkan Work Order (WO) agar bagian pabrik segera memproduksi barang pesanan ini.
+                </p>
               </div>
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-50 p-6 rounded-2xl border border-slate-800">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm">
             <div>
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Pelanggan</p>
-              <p className="font-bold text-slate-800">{selectedDO.customer_name}</p>
-              <p className="text-xs text-slate-600 whitespace-pre-line mt-1">{selectedDO.customer_address || '-'}</p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                Pelanggan
+              </p>
+              <p className="font-bold text-slate-900 dark:text-white text-base">
+                {selectedDO.customer_name}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line mt-1">
+                {selectedDO.customer_address || '-'}
+              </p>
             </div>
             <div>
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">Dikirim Ke</p>
-              <p className="text-xs font-medium text-slate-800 whitespace-pre-line">{selectedDO.delivery_address || '-'}</p>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                Dikirim Ke
+              </p>
+              <p className="text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                {selectedDO.delivery_address || '-'}
+              </p>
             </div>
-            <div className="space-y-2">
-              <div>
-                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Reff PO No / Ref. SO</p>
-                <p className="font-bold text-orange-600 text-sm">{selectedDO.ref_po || '-'} <span className="text-slate-400 font-normal">({selectedDO.so_number || '-'})</span></p>
-              </div>
-              <div>
-                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Dikirim Oleh / Gudang</p>
-                <p className="font-semibold text-slate-800 text-sm">{selectedDO.vehicle_number || selectedDO.driver_name || '-'} — {selectedDO.warehouse || '-'}</p>
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                    Reff PO No
+                  </p>
+                  <p className="font-mono font-semibold text-blue-600 dark:text-blue-400 mt-0.5">
+                    {selectedDO.ref_po || '-'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                    Ref. SO
+                  </p>
+                  <p className="font-mono font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                    {selectedDO.so_number || '-'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                    Dikirim Oleh
+                  </p>
+                  <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                    {selectedDO.vehicle_number || selectedDO.driver_name || '-'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase">
+                    Gudang
+                  </p>
+                  <p className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                    {selectedDO.warehouse || '-'}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-2xl">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-800 text-slate-500 text-[11px] uppercase tracking-wider">
-                  <th className="p-4 font-bold w-14 text-center">No.</th>
-                  <th className="p-4 font-bold w-48">Kode Barang</th>
-                  <th className="p-4 font-bold">Nama Barang</th>
-                  <th className="p-4 font-bold text-center w-32">Qty</th>
-                  <th className="p-4 font-bold w-56">Keterangan</th>
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-14">No.</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-48">Kode Barang</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Nama Barang</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-32">Qty</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-56">Keterangan</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700 text-sm">
                 {(selectedDO.items || []).length === 0 ? (
-                  <tr><td colSpan="5" className="p-12 text-center text-sm text-slate-400">Tidak ada item pengiriman.</td></tr>
-                ) : selectedDO.items.map((it, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50/50 transition">
-                    <td className="p-4 text-sm text-center font-semibold text-slate-500">{idx + 1}</td>
-                    <td className="p-4 text-sm font-semibold text-slate-700">{it.part_number || '-'}</td>
-                    <td className="p-4 text-sm font-medium text-slate-700">{it.description}</td>
-                    <td className="p-4 text-sm text-center font-bold text-slate-800">{it.qty_sent} {it.unit || 'PCS'}</td>
-                    <td className="p-4 text-sm text-slate-600">{it.notes || '-'}</td>
+                  <tr>
+                    <td colSpan="5" className="px-6 py-10 text-center text-slate-500 dark:text-slate-400">
+                      Tidak ada item pengiriman.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  selectedDO.items.map((it, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                      <td className="px-4 py-3 text-center text-slate-500 dark:text-slate-400 font-semibold">{idx + 1}</td>
+                      <td className="px-4 py-3 font-mono text-slate-700 dark:text-slate-300">{it.part_number || '-'}</td>
+                      <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-100">{it.description}</td>
+                      <td className="px-4 py-3 text-center font-bold text-slate-900 dark:text-white">{it.qty_sent} {it.unit || 'PCS'}</td>
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{it.notes || '-'}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
+
+            <div className="bg-slate-50 dark:bg-slate-900/80 border-t border-gray-200 dark:border-slate-700 px-5 py-3 flex justify-end items-center gap-4 text-sm">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">Total Qty Dikirim:</span>
+              <span className="font-extrabold text-blue-600 dark:text-blue-400 text-base">
+                {sumDoQty(selectedDO).toLocaleString('id-ID')} Unit/Pcs
+              </span>
+            </div>
           </div>
 
           {selectedDO.notes && (
-            <div className="bg-slate-50 p-4 rounded-xl border border-slate-800">
-              <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Keterangan</p>
-              <p className="text-sm font-medium text-slate-700 whitespace-pre-line">{selectedDO.notes}</p>
+            <div className="bg-slate-50 dark:bg-slate-900/70 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">
+                Keterangan
+              </p>
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                {selectedDO.notes}
+              </p>
             </div>
           )}
         </div>
       ) : activeTab === 'list' ? (
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 overflow-hidden w-full">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 text-slate-500 text-[11px] uppercase tracking-wider border-b border-slate-800">
-                  <th className="p-5 font-bold">No. DO</th>
-                  <th className="p-5 font-bold">Pelanggan</th>
-                  <th className="p-5 font-bold">Ref. SO</th>
-                  <th className="p-5 font-bold text-orange-600">Reff PO No</th>
-                  <th className="p-5 font-bold">Tanggal</th>
-                  <th className="p-5 font-bold text-center">Status</th>
-                  <th className="p-5 font-bold text-center">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {loading && deliveryOrders.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center p-12 text-slate-400 text-sm">
-                    <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data...
-                  </td></tr>
-                ) : filteredDeliveryOrders.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center p-16 text-slate-400 text-sm">
-                    <div className="flex flex-col items-center justify-center space-y-3">
-                      <Truck className="w-12 h-12 text-slate-500" />
-                      <p className="font-medium">Belum ada Surat Jalan yang diterbitkan.</p>
-                    </div>
-                  </td></tr>
-                ) : pagination.paginatedItems.map((d, index) => (
-                  <tr key={d.id || index} className="hover:bg-slate-50/80 transition text-sm">
-                    <td className="p-5 font-bold text-slate-800">{d.do_number}</td>
-                    <td className="p-5 text-slate-700 font-medium">{d.customer_name}</td>
-                    <td className="p-5 text-slate-500">{d.so_number || '-'}</td>
-                    <td className="p-5 text-orange-600 font-medium">{d.ref_po || '-'}</td>
-                    <td className="p-5 text-slate-500">{formatDate(d.do_date)}</td>
-                    <td className="p-5 text-center">
-                      <span className={`px-3 py-1 rounded-full text-[11px] font-bold border ${statusBadge(d.status)}`}>{d.status}</span>
-                    </td>
-                    <td className="p-5 text-center space-x-2 whitespace-nowrap">
-                      <button type="button" onClick={() => setSelectedDO(d)} className="text-orange-600 hover:text-white font-semibold text-xs bg-orange-50 hover:bg-orange-600 px-4 py-2 rounded-xl transition-all cursor-pointer">
-                        Lihat Detail
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        /* ---------- TAB 1: TABEL DAFTAR UTAMA ---------- */
+        <div>
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {monthFilter === 'ALL'
+                ? 'Semua Delivery Order'
+                : `Delivery Order Bulan ${formatMonthLabel(monthFilter)}`}
+            </h2>
+            {(monthFilter !== 'ALL' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMonthFilter('ALL');
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Reset Filter
+              </button>
+            )}
           </div>
 
-          <Pagination
-            currentPage={pagination.currentPage}
-            totalItems={pagination.totalItems}
-            pageSize={pagination.pageSize}
-            onPageChange={pagination.setCurrentPage}
-            onPageSizeChange={pagination.setPageSize}
-          />
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. DO / Pelanggan</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Ref. SO</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Reff PO No</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Tanggal</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Status</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
+                {loading && deliveryOrders.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="px-6 py-8 text-center text-sm text-slate-400">
+                      <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data Delivery Order...
+                    </td>
+                  </tr>
+                ) : filteredDeliveryOrders.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-col items-center justify-center space-y-2">
+                        <Truck className="w-10 h-10 text-slate-400 dark:text-slate-500" />
+                        <p className="font-medium">
+                          {searchTerm
+                            ? `Tidak ada Delivery Order yang cocok dengan "${searchTerm}".`
+                            : 'Belum ada Surat Jalan yang diterbitkan.'}
+                        </p>
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  pagination.paginatedItems.map((d, index) => (
+                    <tr
+                      key={d.id || d.do_number || index}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition"
+                    >
+                      <td className="px-6 py-4 whitespace-nowrap text-sm">
+                        <div className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                          {d.do_number}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {d.customer_name}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-slate-600 dark:text-slate-300">
+                        {d.so_number || '-'}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm font-mono text-blue-600 dark:text-blue-400">
+                        {d.ref_po || '-'}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                        {formatDate(d.do_date)}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
+                        <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border inline-flex items-center gap-1 w-max ${statusBadgeClass(d.status)}`}>
+                          {d.status}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-center text-xs font-medium">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDO(d)}
+                            className="text-indigo-700 dark:text-indigo-200 bg-indigo-100 dark:bg-indigo-600/30 hover:bg-indigo-200 dark:hover:bg-indigo-600/50 border border-indigo-200 dark:border-indigo-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                            title="Lihat Detail Delivery Order"
+                          >
+                            <Eye className="h-3.5 w-3.5" /> Detail
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => printSuratJalan(d)}
+                            className="text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                            title="Cetak Delivery Order"
+                          >
+                            <Printer className="h-3.5 w-3.5" /> Cetak
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+
+            <Pagination
+              currentPage={pagination.currentPage}
+              totalItems={pagination.totalItems}
+              pageSize={pagination.pageSize}
+              onPageChange={pagination.setCurrentPage}
+              onPageSizeChange={pagination.setPageSize}
+            />
+          </div>
         </div>
       ) : (
-        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 p-6 space-y-4">
+        /* ---------- TAB 2: HISTORY PER BULAN ---------- */
+        <div className="space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 Catatan History Delivery Order Per Bulan
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Rekap surat jalan otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Tahun:</span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
                 onChange={(e) => {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-50 border border-slate-700 text-slate-800 rounded-xl text-sm font-semibold"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
@@ -1457,18 +1795,18 @@ export default function DeliveryOrder() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-xl">
-            <table className="min-w-full divide-y divide-slate-800">
-              <thead className="bg-slate-50 border-b border-slate-800">
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
                 <tr>
-                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase">Periode Bulan</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Jumlah DO</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Approved / Delivered</th>
-                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-500 uppercase">Total Qty Dikirim</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Catatan / Detail</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Jumlah DO</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Approved / Invoiced</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Qty Dikirim</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                 </tr>
               </thead>
-              <tbody className="bg-white divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {monthlyHistoryRecords.map((rec) => {
                   const isSelected = expandedHistoryMonthKey === rec.key;
                   return (
@@ -1477,32 +1815,32 @@ export default function DeliveryOrder() {
                         onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
                         className={`transition cursor-pointer ${
                           isSelected
-                            ? 'bg-indigo-50/70'
-                            : 'hover:bg-slate-50'
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                            : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                         }`}
                       >
-                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                           <div className="flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-orange-600" />
+                            <Calendar className="h-4 w-4 text-blue-500 dark:text-blue-400" />
                             <span>{rec.label}</span>
                             {rec.isPastMonth ? (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-100 text-slate-600 border border-slate-700">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 Arsip Bulan Lalu
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-orange-50 text-orange-700 border border-orange-500/30">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                 Bulan Berjalan
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-700 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                           {rec.totalDO} DO
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 dark:text-emerald-400 font-semibold">
                           {rec.approvedCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-slate-800">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-blue-600 dark:text-blue-400">
                           {rec.totalQtySent.toLocaleString('id-ID')} Unit/Pcs
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1512,7 +1850,7 @@ export default function DeliveryOrder() {
                               e.stopPropagation();
                               setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-500/30 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                           >
                             <FileText className="h-3.5 w-3.5" />
                             <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1523,35 +1861,35 @@ export default function DeliveryOrder() {
 
                       {isSelected && (
                         <tr>
-                          <td colSpan={5} className="p-4 bg-slate-50 border-t border-slate-800">
-                            <div className="p-4 rounded-xl bg-white border border-slate-800 space-y-3 shadow-xs">
-                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                          <td colSpan={5} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                 <div>
-                                  <h3 className="text-sm font-bold text-slate-900">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                     Rincian Delivery Order — {rec.label}
                                   </h3>
-                                  <p className="text-xs text-slate-500">
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
                                     Total {rec.totalDO} surat jalan • Total Qty Dikirim: {rec.totalQtySent.toLocaleString('id-ID')} Unit/Pcs
                                   </p>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded bg-slate-100 cursor-pointer"
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                 >
                                   Tutup
                                 </button>
                               </div>
 
                               {rec.items.length === 0 ? (
-                                <p className="text-sm text-slate-400 py-4 text-center">
+                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                   Tidak ada catatan Delivery Order pada bulan {rec.label}.
                                 </p>
                               ) : (
                                 <div className="overflow-x-auto">
-                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                  <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                     <thead>
-                                      <tr className="text-left text-xs uppercase text-slate-400 border-b border-slate-800">
+                                      <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                         <th className="py-2 px-3">Tanggal</th>
                                         <th className="py-2 px-3">No. DO</th>
                                         <th className="py-2 px-3">Pelanggan</th>
@@ -1560,19 +1898,23 @@ export default function DeliveryOrder() {
                                         <th className="py-2 px-3 text-center">Aksi</th>
                                       </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800">
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                       {rec.items.map((dItem, i) => (
-                                        <tr key={dItem.id || i} className="hover:bg-slate-50">
-                                          <td className="py-2 px-3 text-slate-500 whitespace-nowrap">{extractCleanDate(dItem)}</td>
-                                          <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">
+                                        <tr key={dItem.id || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                            {extractCleanDate(dItem)}
+                                          </td>
+                                          <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                                             {dItem.do_number}
                                           </td>
-                                          <td className="py-2 px-3 text-slate-700 font-medium">{dItem.customer_name}</td>
-                                          <td className="py-2 px-3 text-slate-500 text-xs">
+                                          <td className="py-2 px-3 text-slate-800 dark:text-white font-medium">
+                                            {dItem.customer_name}
+                                          </td>
+                                          <td className="py-2 px-3 font-mono text-slate-500 dark:text-slate-400 text-xs">
                                             {dItem.so_number || '-'} / {dItem.ref_po || '-'}
                                           </td>
                                           <td className="py-2 px-3 text-center whitespace-nowrap">
-                                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${statusBadge(dItem.status)}`}>
+                                            <span className={`px-2 py-0.5 rounded-full text-xs font-semibold border ${statusBadgeClass(dItem.status)}`}>
                                               {dItem.status}
                                             </span>
                                           </td>
@@ -1580,14 +1922,14 @@ export default function DeliveryOrder() {
                                             <button
                                               type="button"
                                               onClick={() => setSelectedDO(dItem)}
-                                              className="text-orange-600 hover:text-orange-800 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                             >
-                                              Detail
+                                              <Eye className="h-3.5 w-3.5" /> Detail
                                             </button>
                                             <button
                                               type="button"
                                               onClick={() => printSuratJalan(dItem)}
-                                              className="text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                             >
                                               <Printer className="h-3.5 w-3.5" /> Cetak
                                             </button>

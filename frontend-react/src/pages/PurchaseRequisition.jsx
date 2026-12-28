@@ -3,7 +3,7 @@ import {
   Search, Plus, ArrowLeft, Save, Edit3, Trash2,
   Printer, FileText, CheckCircle2, Clock, ShoppingCart,
   RefreshCw, Calendar, Eye, XCircle, List, History,
-  ChevronRight, ClipboardList,
+  ChevronRight, X, PlusCircle,
 } from 'lucide-react';
 import Select from 'react-select';
 import Pagination from '../components/Pagination';
@@ -60,28 +60,33 @@ const normalizeStatus = (raw) => {
 
 const STATUS_META = {
   DRAFT: {
-    label: 'Draf (Draft)',
-    badge: 'bg-slate-700/60 text-slate-200 border border-slate-600',
+    label: 'DRAFT',
+    fullLabel: 'Draf (Draft)',
+    badge: 'bg-slate-500/20 text-slate-600 dark:text-slate-300 border-slate-500/30',
     icon: FileText,
   },
   'WAITING APPROVAL': {
-    label: 'Menunggu Persetujuan',
-    badge: 'bg-amber-500/15 text-amber-300 border border-amber-500/30',
+    label: 'WAITING',
+    fullLabel: 'Menunggu Persetujuan',
+    badge: 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30',
     icon: Clock,
   },
   APPROVED: {
-    label: 'Disetujui (Siap PO)',
-    badge: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30',
+    label: 'APPROVED',
+    fullLabel: 'Disetujui (Siap PO)',
+    badge: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
     icon: CheckCircle2,
   },
   REJECTED: {
-    label: 'Ditolak',
-    badge: 'bg-rose-500/15 text-rose-300 border border-rose-500/30',
+    label: 'REJECTED',
+    fullLabel: 'Ditolak',
+    badge: 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/30',
     icon: XCircle,
   },
   COMPLETED: {
-    label: 'Diproses ke PO',
-    badge: 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30',
+    label: 'ORDERED',
+    fullLabel: 'Diproses ke PO',
+    badge: 'bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
     icon: ShoppingCart,
   },
 };
@@ -215,7 +220,7 @@ function buildPurchaseRequestHtml(item, { logoUrl = '' } = {}) {
 
   <div class="meta">
     <div><strong>Tanggal Permintaan:</strong> ${pEsc(item.date)}</div>
-    <div><strong>Status Dokumen:</strong> ${pEsc(stMeta.label)}</div>
+    <div><strong>Status Dokumen:</strong> ${pEsc(stMeta.fullLabel)}</div>
     <div><strong>Departemen / Jenis:</strong> ${pEsc(item.department)}</div>
     <div><strong>Pemohon (Requester):</strong> ${pEsc(item.requester)}</div>
     <div><strong>Rekomendasi Supplier:</strong> ${pEsc(item.supplierName || '-')}</div>
@@ -288,7 +293,6 @@ export default function PurchaseRequisition() {
   const [hasQueuedDraft, setHasQueuedDraft] = useState(false);
   const rowSeq = useRef(1);
 
-  // Tab & Filter Bulan
   const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
@@ -378,7 +382,6 @@ export default function PurchaseRequisition() {
       });
   }, [inventoryItems]);
 
-  // Baca draf antrean dari Inventory / Smart Repeat Order (jangan dihapus sebelum disimpan/dibatalkan)
   useEffect(() => {
     const rawQueue = localStorage.getItem(PR_QUEUE_KEY);
     if (!rawQueue) return;
@@ -458,7 +461,6 @@ export default function PurchaseRequisition() {
 
   const pagination = usePagination(filteredPRs, 10);
 
-  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
   const availableYears = useMemo(() => {
     const years = new Set([currentYear]);
     prList.forEach((item) => {
@@ -676,7 +678,7 @@ export default function PurchaseRequisition() {
     };
     const ok = await swalConfirm(
       labelMap[nextStatus] || 'Ubah Status PR?',
-      `Dokumen ${prItem.prNo} akan diubah statusnya menjadi ${STATUS_META[nextStatus]?.label || nextStatus}.`
+      `Dokumen ${prItem.prNo} akan diubah statusnya menjadi ${STATUS_META[nextStatus]?.fullLabel || nextStatus}.`
     );
     if (!ok) return;
 
@@ -858,113 +860,106 @@ export default function PurchaseRequisition() {
   const renderStatusBadge = (status) => {
     const norm = normalizeStatus(status);
     const meta = STATUS_META[norm] || STATUS_META['WAITING APPROVAL'];
-    const IconComp = meta.icon;
     return (
-      <span className={`px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 w-max ${meta.badge}`}>
-        <IconComp className="h-3.5 w-3.5" />
+      <span
+        className={`px-2.5 py-1 rounded-full text-xs font-semibold border inline-flex items-center w-max ${meta.badge}`}
+        title={meta.fullLabel}
+      >
         {meta.label}
       </span>
     );
   };
 
   return (
-    <div className="p-4 md:p-8 w-full max-w-full space-y-6">
+    <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
       {viewMode === 'list' && !selectedPR && (
         <>
-          {/* Header */}
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
-            <div className="flex items-center gap-4">
-              <div className="bg-blue-600 p-3 rounded-xl shadow">
-                <ClipboardList className="h-6 w-6 text-white" />
+          {/* KPI Summary Cards & Search Bar (seragam dengan Purchase Invoice) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Menunggu Persetujuan / Draf
+                </span>
+                <Clock className="h-5 w-5 text-amber-400" />
               </div>
-              <div>
-                <h1 className="text-2xl font-extrabold text-white tracking-tight">Purchase Requisition</h1>
-                <p className="text-sm text-slate-400 mt-1">
-                  Pengajuan kebutuhan barang internal, persetujuan pembelian, &amp; konversi ke Purchase Order (PO).
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-amber-500 dark:text-amber-400">
+                  {pendingApprovalCount} Dokumen PR
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Perlu review &amp; approval manajemen
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => loadAllData(false)}
-                className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
-                title="Muat ulang"
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenAddForm}
-                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-semibold shadow-lg shadow-blue-600/25 transition cursor-pointer"
-              >
-                <Plus className="w-5 h-5" />
-                <span>Buat PR Baru</span>
-              </button>
-            </div>
-          </div>
-
-          {/* 3 Kartu KPI */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Menunggu Persetujuan / Draf</p>
-                <p className="text-xl font-extrabold text-amber-400 mt-1">{pendingApprovalCount} Dokumen PR</p>
-                <p className="text-xs text-slate-500 mt-1">Perlu review &amp; approval manajemen</p>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Disetujui &amp; Diproses ke PO
+                </span>
+                <CheckCircle2 className="h-5 w-5 text-emerald-400" />
               </div>
-              <div className="p-3 bg-amber-500/15 text-amber-400 rounded-xl">
-                <Clock className="w-6 h-6" />
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                  {approvedOrCompletedCount} Dokumen PR
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Dari total {prList.length} pengajuan pembelian
+                </p>
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Disetujui &amp; Diproses ke PO</p>
-                <p className="text-xl font-extrabold text-emerald-400 mt-1">{approvedOrCompletedCount} Dokumen PR</p>
-                <p className="text-xs text-slate-500 mt-1">Dari total {prList.length} pengajuan pembelian</p>
-              </div>
-              <div className="p-3 bg-emerald-500/15 text-emerald-400 rounded-xl">
-                <CheckCircle2 className="w-6 h-6" />
-              </div>
-            </div>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-center">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
                 Cari No. PR / Departemen / Supplier
               </label>
               <div className="relative">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="No. PR, Departemen, Pemohon, Supplier..."
                   value={searchTerm}
                   onChange={(e) => {
                     setSearchTerm(e.target.value);
                     pagination.setCurrentPage(1);
+                    if (activeTab !== 'list') setActiveTab('list');
                   }}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="Ketik No. PR, Departemen, Supplier..."
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
                 />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                    title="Hapus pencarian"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Switcher Tab Daftar & History Per Bulan */}
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-900 p-4 rounded-2xl border border-slate-800 shadow-sm">
+          {/* Switcher Tab & Actions */}
+          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setActiveTab('list')}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'list'
                     ? 'bg-blue-600 text-white shadow'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <List className="h-4 w-4" />
                 <span>Daftar Purchase Requisition</span>
-                <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/25' : 'bg-slate-950'}`}>
-                  {prList.length}
+                <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+                  {filteredPRs.length}
                 </span>
               </button>
 
@@ -974,10 +969,10 @@ export default function PurchaseRequisition() {
                   setActiveTab('history');
                   setExpandedHistoryMonthKey(null);
                 }}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'history'
-                    ? 'bg-blue-600 text-white shadow'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <History className="h-4 w-4" />
@@ -985,98 +980,118 @@ export default function PurchaseRequisition() {
               </button>
             </div>
 
-            {activeTab === 'list' && (
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-slate-400" />
-                <select
-                  value={monthFilter}
-                  onChange={(e) => {
-                    setMonthFilter(e.target.value);
-                    pagination.setCurrentPage(1);
-                  }}
-                  className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                >
-                  <option value="ALL">Semua Bulan</option>
-                  {availableMonthOptions.map((ymKey) => (
-                    <option key={ymKey} value={ymKey}>
-                      {formatMonthLabel(ymKey)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+              {activeTab === 'list' && (
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-slate-400" />
+                  <select
+                    value={monthFilter}
+                    onChange={(e) => {
+                      setMonthFilter(e.target.value);
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm"
+                  >
+                    <option value="ALL">Semua Bulan</option>
+                    {availableMonthOptions.map((ymKey) => (
+                      <option key={ymKey} value={ymKey}>
+                        {formatMonthLabel(ymKey)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => loadAllData(false)}
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                title="Muat ulang"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenAddForm}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Buat PR Baru</span>
+              </button>
+            </div>
           </div>
         </>
       )}
 
       {/* Mode Form Buat / Edit PR */}
       {viewMode === 'form' ? (
-        <div className="bg-slate-900 rounded-2xl shadow-xl border border-slate-800 p-8 w-full">
-          <div className="flex items-center justify-between mb-8 pb-4 border-b border-slate-800">
+        <div className="space-y-6">
+          <div className="flex items-center justify-between pb-4 border-b border-gray-200 dark:border-slate-700">
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={handleCancelForm}
-                className="p-2 hover:bg-slate-800 rounded-xl transition cursor-pointer"
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
               >
-                <ArrowLeft className="h-5 w-5 text-slate-400" />
+                <ArrowLeft className="h-5 w-5 text-slate-500 dark:text-slate-300" />
               </button>
               <div>
-                <h2 className="text-xl font-bold text-white">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                   {editingId ? 'Edit Permintaan Pembelian (PR)' : 'Buat Permintaan Pembelian Baru'}
                 </h2>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Formulir pengajuan kebutuhan barang dan material perusahaan
                 </p>
               </div>
             </div>
-            <span className="px-3 py-1 bg-blue-500/15 border border-blue-500/30 text-blue-400 rounded-full text-xs font-mono font-bold">
+            <span className="px-3 py-1 bg-blue-500/15 border border-blue-500/30 text-blue-600 dark:text-blue-400 rounded-full text-xs font-mono font-bold">
               {formData.prNo}
             </span>
           </div>
 
           <form onSubmit={handleSave} className="space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-950 p-5 rounded-xl border border-slate-800">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">No. PR *</label>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">No. PR *</label>
                 <input
                   required
                   type="text"
                   value={formData.prNo}
                   onChange={(e) => setFormData({ ...formData, prNo: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm font-mono font-bold text-blue-400 outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-mono font-bold text-blue-600 dark:text-blue-400 outline-none focus:border-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Tanggal Permintaan *</label>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">Tanggal Permintaan *</label>
                 <input
                   required
                   type="date"
                   value={formData.date}
                   onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Departemen / Jenis Pengajuan *</label>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">Departemen / Jenis Pengajuan *</label>
                 <input
                   required
                   type="text"
                   placeholder="Contoh: Inventory & Gudang"
                   value={formData.department}
                   onChange={(e) => setFormData({ ...formData, department: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Rekomendasi Supplier (Opsional)</label>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">Rekomendasi Supplier (Opsional)</label>
                 <select
                   value={formData.supplierId}
                   onChange={(e) => setFormData({ ...formData, supplierId: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                 >
                   <option value="">-- Pilih Supplier ({suppliers.length}) --</option>
                   {suppliers.map((sup) => (
@@ -1088,23 +1103,23 @@ export default function PurchaseRequisition() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Pemohon (Requester)</label>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">Pemohon (Requester)</label>
                 <input
                   required
                   type="text"
                   placeholder="Nama pemohon..."
                   value={formData.requester}
                   onChange={(e) => setFormData({ ...formData, requester: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Status Pengajuan</label>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">Status Pengajuan</label>
                 <select
                   value={formData.status}
                   onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                 >
                   <option value="WAITING APPROVAL">Ajukan Persetujuan (Waiting Approval)</option>
                   <option value="DRAFT">Simpan sebagai Draf (Draft)</option>
@@ -1112,34 +1127,34 @@ export default function PurchaseRequisition() {
               </div>
 
               <div className="md:col-span-3">
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Keterangan / Catatan</label>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">Keterangan / Catatan</label>
                 <textarea
                   rows="2"
                   placeholder="Catatan atau alasan permintaan..."
                   value={formData.remarks}
                   onChange={(e) => setFormData({ ...formData, remarks: e.target.value })}
-                  className="w-full px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
               </div>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                  <FileText className="h-4 w-4 text-blue-400" /> Daftar Item yang Diminta
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-blue-500" /> Daftar Item yang Diminta
                 </h3>
                 <button
                   type="button"
                   onClick={handleAddItemRow}
-                  className="flex items-center gap-1.5 text-xs bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-3 py-1.5 rounded-lg font-medium flex items-center gap-1 cursor-pointer transition"
                 >
                   <Plus className="h-3.5 w-3.5" /> Tambah Baris Item
                 </button>
               </div>
 
-              <div className="border border-slate-800 rounded-xl overflow-x-auto">
+              <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-950 text-slate-400 text-xs uppercase font-semibold">
+                  <thead className="bg-gray-50 dark:bg-slate-900 text-gray-500 dark:text-slate-400 text-xs uppercase font-semibold">
                     <tr>
                       <th className="px-4 py-3 w-12 text-center">#</th>
                       <th className="px-4 py-3 min-w-[280px]">Part Number / Nama Barang *</th>
@@ -1149,7 +1164,7 @@ export default function PurchaseRequisition() {
                       <th className="px-4 py-3 w-16 text-center">Aksi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800 bg-slate-900">
+                  <tbody className="divide-y divide-gray-200 dark:divide-slate-700 bg-white dark:bg-slate-800">
                     {formData.items.map((item, index) => {
                       const matchedOption =
                         productOptions.find((o) => String(o.value) === String(item.productId)) ||
@@ -1158,7 +1173,7 @@ export default function PurchaseRequisition() {
                           : null);
 
                       return (
-                        <tr key={item.id} className="hover:bg-slate-800/30">
+                        <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30">
                           <td className="px-4 py-3 text-center text-slate-400 font-medium text-xs">{index + 1}</td>
                           <td className="px-4 py-3">
                             <Select
@@ -1178,11 +1193,11 @@ export default function PurchaseRequisition() {
                               styles={{
                                 control: (provided, state) => ({
                                   ...provided,
-                                  backgroundColor: '#020617',
-                                  borderColor: state.isFocused ? '#3b82f6' : '#1e293b',
+                                  backgroundColor: '#0f172a',
+                                  borderColor: state.isFocused ? '#3b82f6' : '#475569',
                                   color: '#ffffff',
                                   borderRadius: '0.5rem',
-                                  padding: '2px',
+                                  padding: '1px',
                                   boxShadow: 'none',
                                 }),
                                 menu: (provided) => ({
@@ -1213,14 +1228,14 @@ export default function PurchaseRequisition() {
                               step="any"
                               value={item.quantity}
                               onChange={(e) => handleItemChange(item.id, 'quantity', Number(e.target.value))}
-                              className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 text-white"
+                              className="w-full px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm outline-none focus:border-blue-500 text-slate-900 dark:text-white"
                             />
                           </td>
                           <td className="px-4 py-3">
                             <select
                               value={item.unit}
                               onChange={(e) => handleItemChange(item.id, 'unit', e.target.value)}
-                              className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 text-white cursor-pointer"
+                              className="w-full px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm outline-none focus:border-blue-500 text-slate-900 dark:text-white cursor-pointer"
                             >
                               <option value="PCS">PCS</option>
                               <option value="Unit">Unit</option>
@@ -1238,14 +1253,14 @@ export default function PurchaseRequisition() {
                               placeholder="Opsional..."
                               value={item.notes || ''}
                               onChange={(e) => handleItemChange(item.id, 'notes', e.target.value)}
-                              className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500 text-white"
+                              className="w-full px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg text-sm outline-none focus:border-blue-500 text-slate-900 dark:text-white"
                             />
                           </td>
                           <td className="px-4 py-3 text-center">
                             <button
                               type="button"
                               onClick={() => handleRemoveItemRow(item.id)}
-                              className="p-1.5 hover:bg-rose-500/20 text-rose-400 rounded-lg transition cursor-pointer"
+                              className="p-1.5 hover:bg-rose-500/20 text-rose-500 dark:text-rose-400 rounded-lg transition cursor-pointer"
                               title="Hapus Baris"
                             >
                               <Trash2 className="h-4 w-4" />
@@ -1259,18 +1274,18 @@ export default function PurchaseRequisition() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 pt-6 border-t border-slate-800">
+            <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
               <button
                 type="button"
                 onClick={handleCancelForm}
-                className="px-6 py-2.5 text-slate-300 hover:bg-slate-800 rounded-xl font-medium transition cursor-pointer"
+                className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-6 py-2.5 rounded-xl font-semibold shadow-lg shadow-blue-600/25 transition cursor-pointer"
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
               >
                 {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                 <span>{saving ? 'Menyimpan...' : 'Simpan Permintaan (PR)'}</span>
@@ -1280,27 +1295,27 @@ export default function PurchaseRequisition() {
         </div>
       ) : selectedPR ? (
         /* Mode Detail PR */
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-8 space-y-6 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
-            <div className="flex items-center gap-4">
+        <div className="space-y-5">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-200 dark:border-slate-700 pb-4 gap-4">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setSelectedPR(null)}
-                className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div>
-                <h2 className="text-2xl font-black text-white tracking-tight">
-                  Purchase Requisition: {selectedPR.prNo}
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Detail PR — <span className="font-mono text-blue-600 dark:text-blue-400">{selectedPR.prNo}</span>
                 </h2>
-                <p className="text-sm text-slate-400 flex items-center gap-1.5 mt-1">
-                  <Calendar className="w-4 h-4" /> {selectedPR.date}
+                <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
+                  <Calendar className="w-3.5 h-3.5" /> {selectedPR.date}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               {renderStatusBadge(selectedPR.status)}
 
               {(selectedPR.status === 'DRAFT' || selectedPR.status === 'WAITING APPROVAL') && (
@@ -1308,16 +1323,16 @@ export default function PurchaseRequisition() {
                   <button
                     type="button"
                     onClick={() => handleChangeStatus(selectedPR, 'APPROVED')}
-                    className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer"
+                    className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
                   >
-                    <CheckCircle2 className="w-4 h-4" /> Setujui PR
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Setujui PR
                   </button>
                   <button
                     type="button"
                     onClick={() => handleChangeStatus(selectedPR, 'REJECTED')}
-                    className="flex items-center gap-1.5 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 px-4 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
+                    className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-600 text-rose-600 dark:text-rose-300 hover:text-white border border-rose-200 dark:border-rose-500/30 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
                   >
-                    <XCircle className="w-4 h-4" /> Tolak
+                    <XCircle className="w-3.5 h-3.5" /> Tolak
                   </button>
                   <button
                     type="button"
@@ -1326,9 +1341,9 @@ export default function PurchaseRequisition() {
                       setSelectedPR(null);
                       handleOpenEditForm(target);
                     }}
-                    className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
+                    className="flex items-center gap-1.5 bg-amber-100 dark:bg-amber-600/25 hover:bg-amber-200 dark:hover:bg-amber-600/40 text-amber-700 dark:text-amber-200 border border-amber-200 dark:border-amber-500/40 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
                   >
-                    <Edit3 className="w-4 h-4 text-blue-400" /> Edit
+                    <Edit3 className="w-3.5 h-3.5" /> Edit
                   </button>
                 </>
               )}
@@ -1337,58 +1352,58 @@ export default function PurchaseRequisition() {
                 <button
                   type="button"
                   onClick={() => handleConvertToPO(selectedPR)}
-                  className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer"
+                  className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
                 >
-                  <ShoppingCart className="w-4 h-4" /> Proses ke PO
+                  <ShoppingCart className="w-3.5 h-3.5" /> Proses ke PO
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={() => handlePrint(selectedPR)}
-                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white px-4 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
               >
-                <Printer className="w-4 h-4" /> Cetak PR
+                <Printer className="w-3.5 h-3.5" /> Cetak PR
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-950 p-6 rounded-2xl border border-slate-800 text-sm">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm">
             <div>
-              <p className="text-xs text-slate-500 uppercase font-bold">Departemen / Jenis</p>
-              <p className="text-base font-bold text-white mt-0.5">{selectedPR.department}</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Departemen / Jenis</p>
+              <p className="font-bold text-slate-900 dark:text-white mt-0.5">{selectedPR.department}</p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 uppercase font-bold">Pemohon &amp; Supplier</p>
-              <p className="text-slate-200 font-semibold mt-0.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Pemohon &amp; Supplier</p>
+              <p className="text-slate-800 dark:text-slate-200 font-semibold mt-0.5">
                 {selectedPR.requester} {selectedPR.supplierName ? `• ${selectedPR.supplierName}` : ''}
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 uppercase font-bold">Keterangan</p>
-              <p className="text-slate-300 mt-0.5">{selectedPR.remarks || '-'}</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Keterangan</p>
+              <p className="text-slate-600 dark:text-slate-300 mt-0.5">{selectedPR.remarks || '-'}</p>
             </div>
           </div>
 
-          <div className="border border-slate-800 rounded-2xl overflow-hidden">
+          <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
+              <thead className="bg-gray-50 dark:bg-slate-900 text-gray-500 dark:text-slate-400 text-xs uppercase border-b border-gray-200 dark:border-slate-700">
                 <tr>
-                  <th className="p-4 w-12 text-center">#</th>
-                  <th className="p-4">Part Number / Barang</th>
-                  <th className="p-4 text-center">Qty Diminta</th>
-                  <th className="p-4 text-center">Satuan</th>
-                  <th className="p-4">Catatan Item</th>
+                  <th className="px-4 py-3 w-12 text-center">#</th>
+                  <th className="px-4 py-3">Part Number / Barang</th>
+                  <th className="px-4 py-3 text-center">Qty Diminta</th>
+                  <th className="px-4 py-3 text-center">Satuan</th>
+                  <th className="px-4 py-3">Catatan Item</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800">
+              <tbody className="divide-y divide-gray-200 dark:divide-slate-700">
                 {(selectedPR.items || []).map((it, idx) => (
                   <tr key={it.id || idx}>
-                    <td className="p-4 text-center text-slate-400">{idx + 1}</td>
-                    <td className="p-4 font-semibold text-white">{it.partNumber}</td>
-                    <td className="p-4 text-center font-bold text-blue-400">{it.quantity}</td>
-                    <td className="p-4 text-center text-slate-300">{it.unit}</td>
-                    <td className="p-4 text-slate-400">{it.notes || '-'}</td>
+                    <td className="px-4 py-3 text-center text-slate-400">{idx + 1}</td>
+                    <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">{it.partNumber}</td>
+                    <td className="px-4 py-3 text-center font-bold text-blue-600 dark:text-blue-400">{it.quantity}</td>
+                    <td className="px-4 py-3 text-center text-slate-600 dark:text-slate-300">{it.unit}</td>
+                    <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{it.notes || '-'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1397,62 +1412,119 @@ export default function PurchaseRequisition() {
         </div>
       ) : activeTab === 'list' ? (
         /* ---------- TAB 1: TABEL DAFTAR UTAMA ---------- */
-        <div className="bg-slate-900 rounded-2xl shadow-sm border border-slate-800 overflow-hidden">
+        <div>
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {monthFilter === 'ALL'
+                ? 'Semua Purchase Requisition'
+                : `Purchase Requisition Bulan ${formatMonthLabel(monthFilter)}`}
+            </h2>
+            {(monthFilter !== 'ALL' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMonthFilter('ALL');
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Reset Filter
+              </button>
+            )}
+          </div>
+
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm whitespace-nowrap">
-              <thead className="bg-slate-950 text-slate-400 border-b border-slate-800 text-xs uppercase font-semibold">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
                 <tr>
-                  <th className="px-6 py-3.5">Tanggal</th>
-                  <th className="px-6 py-3.5">No. PR</th>
-                  <th className="px-6 py-3.5">Departemen</th>
-                  <th className="px-6 py-3.5">Supplier</th>
-                  <th className="px-6 py-3.5 text-center">Item</th>
-                  <th className="px-6 py-3.5">Status</th>
-                  <th className="px-6 py-3.5 text-center">Aksi</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. PR / Departemen</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Tanggal</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Supplier</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Item</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Status</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Aksi</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800 text-slate-300">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {loading && prList.length === 0 ? (
                   <tr>
-                    <td colSpan="7" className="px-6 py-12 text-center text-slate-400">
-                      <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data Purchase Requisition...
+                    <td colSpan="6" className="px-6 py-8 text-center text-sm text-slate-400">
+                      <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data Purchase Requisition...
                     </td>
                   </tr>
                 ) : pagination.paginatedItems.length === 0 ? (
                   <tr>
-                    <td colSpan="7" className="px-6 py-12 text-center text-slate-500">
-                      Tidak ada data Permintaan Pembelian (PR) ditemukan.
+                    <td colSpan="6" className="px-6 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                      {searchTerm
+                        ? `Tidak ada dokumen PR yang cocok dengan "${searchTerm}".`
+                        : 'Tidak ada data Permintaan Pembelian (PR) ditemukan.'}
                     </td>
                   </tr>
                 ) : (
                   pagination.paginatedItems.map((item) => {
                     const canEditOrDelete = item.status === 'DRAFT' || item.status === 'WAITING APPROVAL';
                     return (
-                      <tr key={item.id} className="hover:bg-slate-800/40 transition">
-                        <td className="px-6 py-4">{item.date}</td>
-                        <td className="px-6 py-4 font-mono font-bold text-blue-400">{item.prNo}</td>
-                        <td className="px-6 py-4 font-semibold text-white">{item.department}</td>
-                        <td className="px-6 py-4 text-slate-300">{item.supplierName || '-'}</td>
-                        <td className="px-6 py-4 text-center text-xs text-slate-400">{item.items?.length || 0} item</td>
-                        <td className="px-6 py-4">{renderStatusBadge(item.status)}</td>
-                        <td className="px-6 py-4 text-center">
+                      <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm">
+                          <div className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                            {item.prNo}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {item.department}
+                          </div>
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                          {item.date}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                          {item.supplierName || '-'}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-center text-slate-600 dark:text-slate-300">
+                          {item.items?.length || 0} item
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
+                          {renderStatusBadge(item.status)}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-center text-xs font-medium">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => setSelectedPR(item)}
-                              className="inline-flex items-center gap-1 text-indigo-300 hover:text-white text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-600 px-3 py-1.5 rounded-lg transition cursor-pointer"
+                              className="text-indigo-700 dark:text-indigo-200 bg-indigo-100 dark:bg-indigo-600/30 hover:bg-indigo-200 dark:hover:bg-indigo-600/50 border border-indigo-200 dark:border-indigo-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                              title="Lihat Detail PR"
                             >
-                              <Eye className="w-3.5 h-3.5" /> Detail
+                              <Eye className="h-3.5 w-3.5" /> Detail
+                            </button>
+
+                            {canEditOrDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditForm(item)}
+                                className="text-amber-700 dark:text-amber-200 bg-amber-100 dark:bg-amber-600/25 hover:bg-amber-200 dark:hover:bg-amber-600/40 border border-amber-200 dark:border-amber-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                                title="Edit PR"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" /> Edit
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handlePrint(item)}
+                              className="text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                              title="Cetak PR"
+                            >
+                              <Printer className="h-3.5 w-3.5" /> Cetak
                             </button>
 
                             {canEditOrDelete && (
                               <button
                                 type="button"
                                 onClick={() => handleChangeStatus(item, 'APPROVED')}
+                                className="text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 rounded-md transition cursor-pointer"
                                 title="Setujui PR"
-                                className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 text-emerald-400 hover:text-white transition cursor-pointer"
                               >
-                                <CheckCircle2 className="h-4 w-4" />
+                                Setujui
                               </button>
                             )}
 
@@ -1460,41 +1532,21 @@ export default function PurchaseRequisition() {
                               <button
                                 type="button"
                                 onClick={() => handleConvertToPO(item)}
+                                className="text-white bg-indigo-600 hover:bg-indigo-700 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
                                 title="Proses ke PO"
-                                className="inline-flex items-center gap-1 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 rounded-lg transition cursor-pointer"
                               >
                                 <ShoppingCart className="h-3.5 w-3.5" /> PO
                               </button>
                             )}
 
-                            {canEditOrDelete && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditForm(item)}
-                                title="Edit PR"
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition cursor-pointer"
-                              >
-                                <Edit3 className="h-4 w-4" />
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() => handlePrint(item)}
-                              title="Cetak PR"
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
-                            >
-                              <Printer className="h-4 w-4" />
-                            </button>
-
                             {(canEditOrDelete || item.status === 'REJECTED') && (
                               <button
                                 type="button"
                                 onClick={() => handleDelete(item)}
+                                className="text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/35 border border-rose-200 dark:border-rose-500/30 p-1.5 rounded-md transition cursor-pointer inline-flex items-center"
                                 title="Hapus PR"
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-rose-400 hover:text-white transition cursor-pointer"
                               >
-                                <Trash2 className="h-4 w-4" />
+                                <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             )}
                           </div>
@@ -1505,38 +1557,38 @@ export default function PurchaseRequisition() {
                 )}
               </tbody>
             </table>
-          </div>
 
-          <Pagination
-            currentPage={pagination.currentPage}
-            totalItems={pagination.totalItems}
-            pageSize={pagination.pageSize}
-            onPageChange={pagination.setCurrentPage}
-            onPageSizeChange={pagination.setPageSize}
-          />
+            <Pagination
+              currentPage={pagination.currentPage}
+              totalItems={pagination.totalItems}
+              pageSize={pagination.pageSize}
+              onPageChange={pagination.setCurrentPage}
+              onPageSizeChange={pagination.setPageSize}
+            />
+          </div>
         </div>
       ) : (
-        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+        /* ---------- TAB 2: HISTORY PER BULAN ---------- */
+        <div className="space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 Catatan History Purchase Requisition Per Bulan
               </h2>
-              <p className="text-xs text-slate-400">
-                Rekap pengajuan PR otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk membuka rinciannya.
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Rekap pengajuan PR otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung melihat rinciannya.
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
                 onChange={(e) => {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm font-semibold cursor-pointer"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
@@ -1545,18 +1597,18 @@ export default function PurchaseRequisition() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-xl">
-            <table className="min-w-full divide-y divide-slate-800">
-              <thead className="bg-slate-950">
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
                 <tr>
-                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Jumlah PR</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Total Item</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Disetujui / Selesai</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Jumlah PR</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Item</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Disetujui / Selesai</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                 </tr>
               </thead>
-              <tbody className="bg-slate-900 divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {monthlyHistoryRecords.map((rec) => {
                   const isSelected = expandedHistoryMonthKey === rec.key;
                   return (
@@ -1565,32 +1617,32 @@ export default function PurchaseRequisition() {
                         onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
                         className={`transition cursor-pointer ${
                           isSelected
-                            ? 'bg-blue-500/10'
-                            : 'hover:bg-slate-800/50'
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                            : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                         }`}
                       >
-                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                           <div className="flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-blue-400" />
+                            <Calendar className="h-4 w-4 text-indigo-400" />
                             <span>{rec.label}</span>
                             {rec.isPastMonth ? (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 border border-slate-700">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 Arsip Bulan Lalu
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                 Bulan Berjalan
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-200 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                           {rec.totalPR} Dokumen
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-300">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-slate-600 dark:text-slate-300">
                           {rec.totalItemsCount} Item
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 dark:text-emerald-400 font-semibold">
                           {rec.completedCount} PR
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1600,7 +1652,7 @@ export default function PurchaseRequisition() {
                               e.stopPropagation();
                               setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/30 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                           >
                             <FileText className="h-3.5 w-3.5" />
                             <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1611,35 +1663,35 @@ export default function PurchaseRequisition() {
 
                       {isSelected && (
                         <tr>
-                          <td colSpan={5} className="p-4 bg-slate-950 border-t border-blue-500/30">
-                            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                          <td colSpan={5} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                 <div>
-                                  <h3 className="text-sm font-bold text-white">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                     Rincian Purchase Requisition — {rec.label}
                                   </h3>
-                                  <p className="text-xs text-slate-400">
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
                                     Total {rec.totalPR} dokumen PR ({rec.totalItemsCount} item)
                                   </p>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                 >
                                   Tutup
                                 </button>
                               </div>
 
                               {rec.items.length === 0 ? (
-                                <p className="text-sm text-slate-500 py-4 text-center">
+                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                   Tidak ada catatan Purchase Requisition pada bulan {rec.label}.
                                 </p>
                               ) : (
                                 <div className="overflow-x-auto">
-                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                  <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                     <thead>
-                                      <tr className="text-left text-xs uppercase text-slate-400">
+                                      <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                         <th className="py-2 px-3">Tanggal</th>
                                         <th className="py-2 px-3">No. PR</th>
                                         <th className="py-2 px-3">Departemen</th>
@@ -1648,29 +1700,29 @@ export default function PurchaseRequisition() {
                                         <th className="py-2 px-3 text-center">Aksi</th>
                                       </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800">
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                       {rec.items.map((prItem, i) => (
-                                        <tr key={prItem.id || prItem.prNo || i} className="hover:bg-slate-800/40">
-                                          <td className="py-2 px-3 text-slate-300 whitespace-nowrap">{extractCleanDate(prItem)}</td>
-                                          <td className="py-2 px-3 font-mono font-bold text-blue-400 whitespace-nowrap">
+                                        <tr key={prItem.id || prItem.prNo || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">{extractCleanDate(prItem)}</td>
+                                          <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                                             {prItem.prNo}
                                           </td>
-                                          <td className="py-2 px-3 text-white font-medium">{prItem.department}</td>
-                                          <td className="py-2 px-3 text-slate-300">{prItem.supplierName || '-'}</td>
+                                          <td className="py-2 px-3 text-slate-800 dark:text-white font-medium">{prItem.department}</td>
+                                          <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{prItem.supplierName || '-'}</td>
                                           <td className="py-2 px-3">{renderStatusBadge(prItem.status)}</td>
                                           <td className="py-2 px-3 text-center whitespace-nowrap">
                                             <div className="inline-flex items-center gap-2">
                                               <button
                                                 type="button"
                                                 onClick={() => setSelectedPR(prItem)}
-                                                className="text-indigo-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                               >
                                                 <Eye className="h-3.5 w-3.5" /> Detail
                                               </button>
                                               <button
                                                 type="button"
                                                 onClick={() => handlePrint(prItem)}
-                                                className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                               >
                                                 <Printer className="h-3.5 w-3.5" /> Cetak
                                               </button>

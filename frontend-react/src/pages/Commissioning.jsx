@@ -1,6 +1,8 @@
 ﻿import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-    ClipboardCheck, Plus, Calendar, List, History, ChevronRight, FileText, Printer, Pencil, RotateCcw, RefreshCw
+    ClipboardCheck, CheckCircle2, Search, X, Plus, PlusCircle, Save,
+    Calendar, List, History, ChevronRight, FileText, Printer, Edit3,
+    Trash2, RotateCcw, RefreshCw,
 } from 'lucide-react';
 import api from '../services/api';
 import { swalError, swalToast } from '../utils/swal';
@@ -15,7 +17,7 @@ const DEFAULT_INSPECTOR_NAME = 'PT ALDIGENS PUTERA PERSADA';
 
 const MONTHS_ID = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
 const TOTAL_PRINT_ROWS = 26;
@@ -117,6 +119,22 @@ const isGroupHeaderItem = (it) => {
     return /^[A-Z]$/i.test(noStr);
 };
 
+const renumberChecklistGroups = (list = []) => {
+    let groupIndex = 0;
+    let itemNumber = 0;
+
+    return list.map((it) => {
+        if (isGroupHeaderItem(it)) {
+            itemNumber = 0;
+            const letter = groupIndex < 26 ? String.fromCharCode(65 + groupIndex) : 'Z';
+            groupIndex += 1;
+            return { ...it, no: letter, isGroup: true };
+        }
+        itemNumber += 1;
+        return { ...it, no: String(itemNumber), isGroup: false };
+    });
+};
+
 const getNextGroupLetter = (list = []) => {
     let maxCode = 64;
     list.forEach((it) => {
@@ -130,17 +148,16 @@ const getNextGroupLetter = (list = []) => {
     return maxCode >= 90 ? 'Z' : String.fromCharCode(maxCode + 1);
 };
 
-const extractDoChecklistItems = (selectedDo, baseItems = []) => {
+const extractDoChecklistItems = (selectedDo) => {
     const rawItems = Array.isArray(selectedDo?.items) ? selectedDo.items : [];
     const validItems = rawItems.filter(
         (it) => String(it?.description || it?.name || it?.part_number || '').trim() !== ''
     );
     if (validItems.length === 0) return [];
 
-    const nextLetter = getNextGroupLetter(baseItems);
     return [
         {
-            no: nextLetter,
+            no: 'A',
             check_item: 'ITEM PENGIRIMAN DO',
             isGroup: true,
             physical: '',
@@ -225,6 +242,7 @@ const normalizeChecklistItems = (rawItems) => {
             physical: group ? '' : (it?.physical ?? it?.result ?? ''),
             function: group ? '' : (it?.function ?? ''),
             remarks: group ? '' : (it?.remarks ?? ''),
+            ...(it?.fromDo ? { fromDo: true } : {}),
         };
     });
 };
@@ -553,11 +571,40 @@ export default function Commissioning() {
     const [showModal, setShowModal] = useState(false);
     const [editingId, setEditingId] = useState(null);
 
-    // Tab & Filter Bulan
+    const [searchTerm, setSearchTerm] = useState('');
     const [activeTab, setActiveTab] = useState('list');
     const [monthFilter, setMonthFilter] = useState('ALL');
     const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
     const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
+
+    const [reportNo, setReportNo] = useState('002/08/26/UT/APP');
+    const [doNumber, setDoNumber] = useState('');
+    const [soNumber, setSoNumber] = useState('');
+    const [refPo, setRefPo] = useState('');
+    const [qq, setQq] = useState('');
+    const [customerId, setCustomerId] = useState('');
+    const [unitModel, setUnitModel] = useState('');
+    const [serialNo, setSerialNo] = useState('');
+    const [installationDate, setInstallationDate] = useState('');
+    const [commissioningDate, setCommissioningDate] = useState('');
+    const [originalInstallationDate, setOriginalInstallationDate] = useState('');
+    const [originalCommissioningDate, setOriginalCommissioningDate] = useState('');
+    const [customerApproval, setCustomerApproval] = useState('');
+    const [notes, setNotes] = useState('');
+    const [items, setItems] = useState(DEFAULT_ITEMS);
+
+    const statusSummary = useMemo(() => {
+        let completed = 0;
+        let approved = 0;
+        let pending = 0;
+        commissionings.forEach((c) => {
+            const st = c.status || 'COMPLETED';
+            if (st === 'APPROVED') approved += 1;
+            else if (st === 'COMPLETED') completed += 1;
+            else pending += 1;
+        });
+        return { completed, approved, pending };
+    }, [commissionings]);
 
     const availableMonthOptions = useMemo(() => {
         const set = new Set();
@@ -569,16 +616,28 @@ export default function Commissioning() {
     }, [commissionings]);
 
     const filteredCommissionings = useMemo(() => {
-        if (monthFilter === 'ALL') return commissionings;
+        const q = searchTerm.trim().toLowerCase();
         return commissionings.filter((item) => {
-            const ym = extractYearMonth(extractCleanDate(item));
-            return ym?.key === monthFilter;
+            if (monthFilter !== 'ALL') {
+                const ym = extractYearMonth(extractCleanDate(item));
+                if (ym?.key !== monthFilter) return false;
+            }
+            if (!q) return true;
+            return (
+                String(item.commissioning_code || item.comm_number || item.report_no || '').toLowerCase().includes(q) ||
+                String(item.customer?.customer_name || item.customer_approval || '').toLowerCase().includes(q) ||
+                String(item.do_number || '').toLowerCase().includes(q) ||
+                String(item.ref_po || '').toLowerCase().includes(q) ||
+                String(item.so_number || '').toLowerCase().includes(q) ||
+                String(item.unit_model || item.unit || item.model || item.unit_name || '').toLowerCase().includes(q) ||
+                String(item.serial_no || item.serial_number || item.sn || '').toLowerCase().includes(q) ||
+                String(item.technician_name || '').toLowerCase().includes(q)
+            );
         });
-    }, [commissionings, monthFilter]);
+    }, [commissionings, monthFilter, searchTerm]);
 
     const pagination = usePagination(filteredCommissionings, 10);
 
-    // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
     const availableYears = useMemo(() => {
         const years = new Set([currentYear]);
         commissionings.forEach((item) => {
@@ -623,22 +682,6 @@ export default function Commissioning() {
         return records;
     }, [commissionings, selectedHistoryYear, currentYear, currentMonth]);
 
-    const [reportNo, setReportNo] = useState('002/08/26/UT/APP');
-    const [doNumber, setDoNumber] = useState('');
-    const [soNumber, setSoNumber] = useState('');
-    const [refPo, setRefPo] = useState('');
-    const [qq, setQq] = useState('');
-    const [customerId, setCustomerId] = useState('');
-    const [unitModel, setUnitModel] = useState('');
-    const [serialNo, setSerialNo] = useState('');
-    const [installationDate, setInstallationDate] = useState('');
-    const [commissioningDate, setCommissioningDate] = useState('');
-    const [originalInstallationDate, setOriginalInstallationDate] = useState('');
-    const [originalCommissioningDate, setOriginalCommissioningDate] = useState('');
-    const [customerApproval, setCustomerApproval] = useState('');
-    const [notes, setNotes] = useState('');
-    const [items, setItems] = useState(DEFAULT_ITEMS);
-
     const getCustomerNameById = useCallback((id) => {
         if (!id) return '';
         const found = customersList.find((c) => String(c.id) === String(id));
@@ -661,9 +704,15 @@ export default function Commissioning() {
             if (commRes.status === 'fulfilled') {
                 const raw = commRes.value?.data?.data || commRes.value?.data || [];
                 const apiComms = Array.isArray(raw) ? raw : [];
-                const localComms = JSON.parse(localStorage.getItem(COMM_STORAGE_KEY) || '[]');
+                let localComms = [];
+                try {
+                    const parsed = JSON.parse(localStorage.getItem(COMM_STORAGE_KEY) || '[]');
+                    localComms = Array.isArray(parsed) ? parsed : [];
+                } catch {
+                    localComms = [];
+                }
                 const localMap = new Map(
-                    (Array.isArray(localComms) ? localComms : []).map((c) => [
+                    localComms.map((c) => [
                         c?.commissioning_code || c?.comm_number || String(c?.id),
                         c,
                     ])
@@ -684,7 +733,11 @@ export default function Commissioning() {
                 });
 
                 setCommissionings(mergedComms);
-                localStorage.setItem(COMM_STORAGE_KEY, JSON.stringify(mergedComms));
+                try {
+                    localStorage.setItem(COMM_STORAGE_KEY, JSON.stringify(mergedComms));
+                } catch {
+                    // abaikan jika kuota storage penuh
+                }
             }
 
             if (custRes.status === 'fulfilled') {
@@ -692,7 +745,11 @@ export default function Commissioning() {
                 const custArray = Array.isArray(rawCust) ? rawCust : [];
                 setCustomersList(custArray);
                 if (custArray.length > 0) {
-                    localStorage.setItem(CUSTOMER_STORAGE_KEY, JSON.stringify(custArray));
+                    try {
+                        localStorage.setItem(CUSTOMER_STORAGE_KEY, JSON.stringify(custArray));
+                    } catch {
+                        // abaikan jika kuota storage penuh
+                    }
                 }
             }
 
@@ -719,7 +776,7 @@ export default function Commissioning() {
             setRefPo('');
             setCustomerId('');
             setCustomerApproval('');
-            setItems((prev) => prev.filter((it) => !it.fromDo));
+            setItems((prev) => renumberChecklistGroups(prev.filter((it) => !it.fromDo)));
             return;
         }
 
@@ -742,11 +799,10 @@ export default function Commissioning() {
                 ''
             );
 
-            // Item DO dimasukkan ke checklist bawah (Unit Model tetap manual untuk tipe unit seperti PC 200, PC 300)
             setItems((prev) => {
                 const baseItems = prev.filter((it) => !it.fromDo);
-                const doChecklistRows = extractDoChecklistItems(selected, baseItems);
-                return [...baseItems, ...doChecklistRows];
+                const doChecklistRows = extractDoChecklistItems(selected);
+                return renumberChecklistGroups([...doChecklistRows, ...baseItems]);
             });
 
             if (selected.customer_id) {
@@ -794,11 +850,12 @@ export default function Commissioning() {
     };
 
     const handleResetTemplateItems = () => {
-        setItems(DEFAULT_ITEMS.map((item) => ({ ...item })));
+        const doRows = items.filter((it) => it.fromDo);
+        setItems(renumberChecklistGroups([...doRows, ...DEFAULT_ITEMS.map((item) => ({ ...item }))]));
     };
 
     const handleRemoveItem = (index) => {
-        setItems(items.filter((_, i) => i !== index));
+        setItems(renumberChecklistGroups(items.filter((_, i) => i !== index)));
     };
 
     const handleItemChange = (index, field, value) => {
@@ -821,7 +878,9 @@ export default function Commissioning() {
 
     const handleOpenCreate = () => {
         setEditingId(null);
-        setReportNo(`00${commissionings.length + 1}/${String(currentMonth).padStart(2, '0')}/${String(currentYear).slice(-2)}/UT/APP`);
+        setReportNo(
+            `${String(commissionings.length + 1).padStart(3, '0')}/${String(currentMonth).padStart(2, '0')}/${String(currentYear).slice(-2)}/UT/APP`
+        );
         setDoNumber('');
         setSoNumber('');
         setRefPo('');
@@ -935,15 +994,21 @@ export default function Commissioning() {
                 : [mergedRecord, ...commissionings];
 
             setCommissionings(updatedList);
-            localStorage.setItem(COMM_STORAGE_KEY, JSON.stringify(updatedList));
+            try {
+                localStorage.setItem(COMM_STORAGE_KEY, JSON.stringify(updatedList));
+            } catch {
+                // abaikan jika kuota storage penuh
+            }
 
             if (!editingId && doNumber) {
                 try {
                     const savedDOs = JSON.parse(localStorage.getItem(DO_STORAGE_KEY) || '[]');
-                    const updatedDOs = savedDOs.map((doItem) =>
-                        doItem.do_number === doNumber ? { ...doItem, status: 'Delivered' } : doItem
-                    );
-                    localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(updatedDOs));
+                    if (Array.isArray(savedDOs)) {
+                        const updatedDOs = savedDOs.map((doItem) =>
+                            doItem.do_number === doNumber ? { ...doItem, status: 'Delivered' } : doItem
+                        );
+                        localStorage.setItem(DO_STORAGE_KEY, JSON.stringify(updatedDOs));
+                    }
                 } catch {
                     // Abaikan error sinkronisasi cache DO lokal
                 }
@@ -973,60 +1038,105 @@ export default function Commissioning() {
     };
 
     const statusBadgeClass = (status) => {
-        if (status === 'APPROVED') return 'bg-blue-600 text-white border-blue-500';
-        if (status === 'COMPLETED' || !status) return 'bg-emerald-600 text-white border-emerald-500';
-        return 'bg-amber-500 text-white border-amber-400';
+        if (status === 'APPROVED') {
+            return 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30';
+        }
+        if (status === 'COMPLETED' || !status) {
+            return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30';
+        }
+        return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30';
     };
 
     return (
-        <div className="p-4 md:p-8 w-full max-w-full space-y-6">
-            {/* Header */}
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-800">
-                <div className="flex items-center gap-4">
-                    <div className="bg-emerald-500 p-3 rounded-xl shadow">
-                        <ClipboardCheck className="h-6 w-6 text-white" />
+        <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
+            {/* KPI Summary Cards & Search Bar */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Total Dokumen Komisioning
+                        </span>
+                        <ClipboardCheck className="h-5 w-5 text-blue-500 dark:text-blue-400" />
                     </div>
-                    <div>
-                        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Komisioning & Installation Report</h1>
-                        <p className="text-sm text-slate-500 mt-1">Manajemen pengujian unit, fisik, fungsional, dan Berita Acara</p>
+                    <div className="mt-2">
+                        <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+                            {commissionings.length} Dokumen
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            {monthFilter === 'ALL'
+                                ? 'Laporan pengujian & instalasi unit'
+                                : `Filter: ${formatMonthLabel(monthFilter)}`}
+                        </p>
                     </div>
                 </div>
-                <div className="flex items-center gap-2">
-                    <button
-                        type="button"
-                        onClick={() => fetchData(false)}
-                        title="Refresh data dari server"
-                        className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer"
-                    >
-                        <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handleOpenCreate}
-                        className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-emerald-500/20 transition-all cursor-pointer"
-                    >
-                        <Plus className="w-5 h-5" />
-                        <span>Buat Komisioning Baru</span>
-                    </button>
+
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Status Penyelesaian
+                        </span>
+                        <CheckCircle2 className="h-5 w-5 text-emerald-500 dark:text-emerald-400" />
+                    </div>
+                    <div className="mt-2">
+                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                            {statusSummary.completed} Completed
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            {statusSummary.approved} approved • {statusSummary.pending} lainnya
+                        </p>
+                    </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                        Cari Dokumen / Customer / DO / PO
+                    </label>
+                    <div className="relative">
+                        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                            type="text"
+                            placeholder="No. Dokumen, Customer, DO, PO, Unit..."
+                            value={searchTerm}
+                            onChange={(e) => {
+                                setSearchTerm(e.target.value);
+                                pagination.setCurrentPage(1);
+                                if (activeTab !== 'list') setActiveTab('list');
+                            }}
+                            className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                        />
+                        {searchTerm && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchTerm('');
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                                title="Hapus pencarian"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        )}
+                    </div>
                 </div>
             </div>
 
-            {/* Switcher Tab Daftar & History Per Bulan */}
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white p-4 rounded-2xl shadow-sm border border-slate-800">
+            {/* Switcher Tab & Actions */}
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
                 <div className="flex flex-wrap items-center gap-2">
                     <button
                         type="button"
                         onClick={() => setActiveTab('list')}
-                        className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                        className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                             activeTab === 'list'
-                                ? 'bg-emerald-600 text-white shadow'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                ? 'bg-blue-600 text-white shadow'
+                                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                         }`}
                     >
                         <List className="h-4 w-4" />
                         <span>Daftar Komisioning</span>
-                        <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/20' : 'bg-slate-200'}`}>
-                            {commissionings.length}
+                        <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+                            {filteredCommissionings.length}
                         </span>
                     </button>
 
@@ -1036,10 +1146,10 @@ export default function Commissioning() {
                             setActiveTab('history');
                             setExpandedHistoryMonthKey(null);
                         }}
-                        className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                        className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                             activeTab === 'history'
                                 ? 'bg-indigo-600 text-white shadow'
-                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                         }`}
                     >
                         <History className="h-4 w-4" />
@@ -1047,85 +1157,163 @@ export default function Commissioning() {
                     </button>
                 </div>
 
-                {activeTab === 'list' && (
-                    <div className="flex items-center gap-2">
-                        <Calendar className="h-4 w-4 text-slate-400" />
-                        <select
-                            value={monthFilter}
-                            onChange={(e) => {
-                                setMonthFilter(e.target.value);
-                                pagination.setCurrentPage(1);
-                            }}
-                            className="px-3 py-2 bg-slate-50 border border-slate-700 text-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-emerald-500"
-                        >
-                            <option value="ALL">Semua Bulan</option>
-                            {availableMonthOptions.map((ymKey) => (
-                                <option key={ymKey} value={ymKey}>
-                                    {formatMonthLabel(ymKey)}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                )}
+                <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+                    {activeTab === 'list' && (
+                        <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-slate-400" />
+                            <select
+                                value={monthFilter}
+                                onChange={(e) => {
+                                    setMonthFilter(e.target.value);
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm cursor-pointer"
+                            >
+                                <option value="ALL">Semua Bulan</option>
+                                {availableMonthOptions.map((ymKey) => (
+                                    <option key={ymKey} value={ymKey}>
+                                        {formatMonthLabel(ymKey)}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
+
+                    <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => fetchData(false)}
+                        className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                        title="Refresh data dari server"
+                    >
+                        <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={handleOpenCreate}
+                        className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+                    >
+                        <PlusCircle className="h-4 w-4" />
+                        <span>Buat Komisioning Baru</span>
+                    </button>
+                </div>
             </div>
 
             {activeTab === 'list' ? (
                 /* ---------- TAB 1: DAFTAR KOMISIONING ---------- */
-                <div className="bg-white rounded-2xl shadow-sm overflow-hidden border border-slate-800">
+                <div>
+                    <div className="flex justify-between items-center mb-3">
+                        <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                            {monthFilter === 'ALL'
+                                ? 'Semua Data Komisioning'
+                                : `Komisioning Bulan ${formatMonthLabel(monthFilter)}`}
+                        </h2>
+                        {(monthFilter !== 'ALL' || searchTerm) && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setMonthFilter('ALL');
+                                    setSearchTerm('');
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+                            >
+                                Reset Filter
+                            </button>
+                        )}
+                    </div>
+
                     <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse">
-                            <thead>
-                                <tr className="bg-slate-50 text-slate-600 text-xs uppercase tracking-wider border-b border-slate-800">
-                                    <th className="p-4">No. Dokumen</th>
-                                    <th className="p-4">Customer</th>
-                                    <th className="p-4">No. DO / No. PO</th>
-                                    <th className="p-4">Unit Model / S/N</th>
-                                    <th className="p-4">Tanggal</th>
-                                    <th className="p-4">Inspector</th>
-                                    <th className="p-4">Status</th>
-                                    <th className="p-4 text-center">Aksi</th>
+                        <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+                            <thead className="bg-gray-50 dark:bg-slate-900">
+                                <tr>
+                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">No. Dokumen</th>
+                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Customer</th>
+                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">No. DO / No. PO</th>
+                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Unit Model / S/N</th>
+                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Tanggal</th>
+                                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Inspector</th>
+                                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Status</th>
+                                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Aksi</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-800 text-sm">
+                            <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                                 {loading && commissionings.length === 0 ? (
-                                    <tr><td colSpan="8" className="p-6 text-center text-slate-400">Memuat data...</td></tr>
-                                ) : pagination.paginatedItems.length === 0 ? (
-                                    <tr><td colSpan="8" className="p-10 text-center text-slate-400">Belum ada data komisioning.</td></tr>
+                                    <tr>
+                                        <td colSpan="8" className="px-6 py-8 text-center text-sm text-slate-400">
+                                            <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data komisioning...
+                                        </td>
+                                    </tr>
+                                ) : filteredCommissionings.length === 0 ? (
+                                    <tr>
+                                        <td colSpan="8" className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                                            <div className="flex flex-col items-center justify-center space-y-2">
+                                                <ClipboardCheck className="w-10 h-10 text-slate-400 dark:text-slate-500" />
+                                                <p className="font-medium">
+                                                    {searchTerm
+                                                        ? `Tidak ada data komisioning yang cocok dengan "${searchTerm}".`
+                                                        : 'Belum ada data komisioning.'}
+                                                </p>
+                                            </div>
+                                        </td>
+                                    </tr>
                                 ) : (
                                     pagination.paginatedItems.map((comm) => (
-                                        <tr key={comm.id || comm.commissioning_code} className="hover:bg-slate-50/80 transition">
-                                            <td className="p-4 font-semibold text-slate-700">{comm.commissioning_code || comm.comm_number}</td>
-                                            <td className="p-4 font-medium text-slate-700">{comm.customer?.customer_name || '-'}</td>
-                                            <td className="p-4">
-                                                <div className="text-slate-700">DO: {comm.do_number || '-'}</div>
-                                                <div className="text-xs text-orange-600 font-medium">PO: {comm.ref_po || '-'}</div>
+                                        <tr
+                                            key={comm.id || comm.commissioning_code}
+                                            className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition"
+                                        >
+                                            <td className="px-4 py-3.5 whitespace-nowrap text-sm font-mono font-bold text-blue-600 dark:text-blue-400">
+                                                {comm.commissioning_code || comm.comm_number}
                                             </td>
-                                            <td className="p-4">
-                                                <div className="text-slate-700">{comm.unit_model || comm.unit || comm.model || comm.unit_name || '-'}</div>
-                                                <div className="text-xs text-slate-400">S/N: {comm.serial_no || comm.serial_number || comm.sn || '-'}</div>
+                                            <td className="px-4 py-3.5 text-sm font-semibold text-slate-900 dark:text-white">
+                                                {comm.customer?.customer_name || '-'}
                                             </td>
-                                            <td className="p-4 text-slate-500 whitespace-nowrap">{extractCleanDate(comm) || '-'}</td>
-                                            <td className="p-4">{comm.technician_name || DEFAULT_INSPECTOR_NAME}</td>
-                                            <td className="p-4">
-                                                <span className={`inline-flex items-center whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full border ${statusBadgeClass(comm.status)}`}>
+                                            <td className="px-4 py-3.5 whitespace-nowrap text-xs">
+                                                <div className="text-slate-700 dark:text-slate-200 font-medium">
+                                                    DO: {comm.do_number || '-'}
+                                                </div>
+                                                <div className="font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+                                                    PO: {comm.ref_po || '-'}
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-3.5 whitespace-nowrap text-xs">
+                                                <div className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                                                    {comm.unit_model || comm.unit || comm.model || comm.unit_name || '-'}
+                                                </div>
+                                                <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                                                    S/N: {comm.serial_no || comm.serial_number || comm.sn || '-'}
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-3.5 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                                                {extractCleanDate(comm) || '-'}
+                                            </td>
+                                            <td className="px-4 py-3.5 text-xs text-slate-600 dark:text-slate-300">
+                                                {comm.technician_name || DEFAULT_INSPECTOR_NAME}
+                                            </td>
+                                            <td className="px-4 py-3.5 whitespace-nowrap text-center">
+                                                <span className={`inline-flex items-center whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full ${statusBadgeClass(comm.status)}`}>
                                                     {comm.status || 'COMPLETED'}
                                                 </span>
                                             </td>
-                                            <td className="p-4 text-center">
-                                                <div className="flex justify-center gap-2">
+                                            <td className="px-4 py-3.5 whitespace-nowrap text-center text-xs font-medium">
+                                                <div className="inline-flex items-center gap-1.5">
                                                     <button
                                                         type="button"
                                                         onClick={() => handleOpenEdit(comm)}
-                                                        className="bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition"
+                                                        title="Edit Komisioning"
+                                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-500/30 transition cursor-pointer"
                                                     >
-                                                        Edit
+                                                        <Edit3 className="w-3.5 h-3.5" /> Edit
                                                     </button>
                                                     <button
                                                         type="button"
                                                         onClick={() => handlePrint(comm)}
-                                                        className="bg-slate-700 hover:bg-slate-800 text-white px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition"
+                                                        title="Cetak Installation Report"
+                                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 transition cursor-pointer"
                                                     >
-                                                        Cetak Report
+                                                        <Printer className="w-3.5 h-3.5" /> Cetak
                                                     </button>
                                                 </div>
                                             </td>
@@ -1134,38 +1322,38 @@ export default function Commissioning() {
                                 )}
                             </tbody>
                         </table>
-                    </div>
 
-                    <Pagination
-                        currentPage={pagination.currentPage}
-                        totalItems={pagination.totalItems}
-                        pageSize={pagination.pageSize}
-                        onPageChange={pagination.setCurrentPage}
-                        onPageSizeChange={pagination.setPageSize}
-                    />
+                        <Pagination
+                            currentPage={pagination.currentPage}
+                            totalItems={pagination.totalItems}
+                            pageSize={pagination.pageSize}
+                            onPageChange={pagination.setCurrentPage}
+                            onPageSizeChange={pagination.setPageSize}
+                        />
+                    </div>
                 </div>
             ) : (
-                /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
-                <div className="bg-white rounded-2xl shadow-sm border border-slate-800 p-6 space-y-4">
+                /* ---------- TAB 2: HISTORY PER BULAN ---------- */
+                <div className="space-y-4">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                         <div>
-                            <h2 className="text-lg font-bold text-slate-900">
+                            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                                 Catatan History Komisioning Per Bulan
                             </h2>
-                            <p className="text-xs text-slate-500">
-                                Rekap laporan komisioning otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Rekap laporan komisioning otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk membuka rinciannya.
                             </p>
                         </div>
 
                         <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-slate-500 uppercase">Tahun:</span>
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
                             <select
                                 value={selectedHistoryYear}
                                 onChange={(e) => {
                                     setSelectedHistoryYear(Number(e.target.value));
                                     setExpandedHistoryMonthKey(null);
                                 }}
-                                className="px-3 py-1.5 bg-slate-50 border border-slate-700 text-slate-800 rounded-xl text-sm font-semibold"
+                                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
                             >
                                 {availableYears.map((yr) => (
                                     <option key={yr} value={yr}>{yr}</option>
@@ -1174,19 +1362,19 @@ export default function Commissioning() {
                         </div>
                     </div>
 
-                    <div className="overflow-x-auto border border-slate-800 rounded-xl">
-                        <table className="min-w-full divide-y divide-slate-800">
-                            <thead className="bg-slate-50 border-b border-slate-800">
+                    <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+                        <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+                            <thead className="bg-gray-50 dark:bg-slate-900">
                                 <tr>
-                                    <th className="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase">Periode Bulan</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Total Komisioning</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Completed</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Approved</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Pending / Lainnya</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Catatan / Detail</th>
+                                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Komisioning</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Completed</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Approved</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Pending / Lainnya</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                                 </tr>
                             </thead>
-                            <tbody className="bg-white divide-y divide-slate-800">
+                            <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                                 {monthlyHistoryRecords.map((rec) => {
                                     const isSelected = expandedHistoryMonthKey === rec.key;
                                     return (
@@ -1195,35 +1383,35 @@ export default function Commissioning() {
                                                 onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
                                                 className={`transition cursor-pointer ${
                                                     isSelected
-                                                        ? 'bg-indigo-50/70'
-                                                        : 'hover:bg-slate-50'
+                                                        ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                                                        : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                                                 }`}
                                             >
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                                                     <div className="flex items-center gap-2">
-                                                        <Calendar className="h-4 w-4 text-emerald-600" />
+                                                        <Calendar className="h-4 w-4 text-blue-500 dark:text-blue-400" />
                                                         <span>{rec.label}</span>
                                                         {rec.isPastMonth ? (
-                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-slate-100 text-slate-600 border border-slate-700">
+                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                                                 Arsip Bulan Lalu
                                                             </span>
                                                         ) : (
-                                                            <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-emerald-600 text-white border border-emerald-500">
+                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                                                 Bulan Berjalan
                                                             </span>
                                                         )}
                                                     </div>
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                                                     {rec.totalDocs} Dokumen
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 font-semibold">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-emerald-600 dark:text-emerald-400">
                                                     {rec.completedCount}
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-blue-600 font-semibold">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-blue-600 dark:text-blue-400">
                                                     {rec.approvedCount}
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-600 font-semibold">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-amber-600 dark:text-amber-400">
                                                     {rec.pendingCount}
                                                 </td>
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1233,7 +1421,7 @@ export default function Commissioning() {
                                                             e.stopPropagation();
                                                             setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                                                         }}
-                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-500/30 transition cursor-pointer"
+                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                                                     >
                                                         <FileText className="h-3.5 w-3.5" />
                                                         <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1244,35 +1432,35 @@ export default function Commissioning() {
 
                                             {isSelected && (
                                                 <tr>
-                                                    <td colSpan={6} className="p-4 bg-slate-50 border-t border-slate-800">
-                                                        <div className="p-4 rounded-xl bg-white border border-slate-800 space-y-3 shadow-xs">
-                                                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                                                    <td colSpan={6} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                                                        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                                                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                                                 <div>
-                                                                    <h3 className="text-sm font-bold text-slate-900">
+                                                                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                                                         Rincian Komisioning — {rec.label}
                                                                     </h3>
-                                                                    <p className="text-xs text-slate-500">
-                                                                        Total {rec.totalDocs} laporan komisioning • Completed: {rec.completedCount}
+                                                                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                                        Total {rec.totalDocs} laporan komisioning • Completed: {rec.completedCount} • Approved: {rec.approvedCount}
                                                                     </p>
                                                                 </div>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => setExpandedHistoryMonthKey(null)}
-                                                                    className="text-xs text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded bg-slate-100 cursor-pointer"
+                                                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                                                 >
                                                                     Tutup
                                                                 </button>
                                                             </div>
 
                                                             {rec.items.length === 0 ? (
-                                                                <p className="text-sm text-slate-400 py-4 text-center">
+                                                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                                                     Tidak ada catatan komisioning pada bulan {rec.label}.
                                                                 </p>
                                                             ) : (
                                                                 <div className="overflow-x-auto">
-                                                                    <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                                                    <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                                                         <thead>
-                                                                            <tr className="text-left text-xs uppercase text-slate-400 border-b border-slate-800">
+                                                                            <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                                                                 <th className="py-2 px-3">Tanggal</th>
                                                                                 <th className="py-2 px-3">No. Dokumen</th>
                                                                                 <th className="py-2 px-3">Customer</th>
@@ -1283,29 +1471,42 @@ export default function Commissioning() {
                                                                                 <th className="py-2 px-3 text-center">Aksi</th>
                                                                             </tr>
                                                                         </thead>
-                                                                        <tbody className="divide-y divide-slate-800">
+                                                                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                                                             {rec.items.map((cItem, i) => (
-                                                                                <tr key={cItem.id || cItem.commissioning_code || i} className="hover:bg-slate-50">
-                                                                                    <td className="py-2 px-3 text-slate-500 whitespace-nowrap">
+                                                                                <tr
+                                                                                    key={cItem.id || cItem.commissioning_code || i}
+                                                                                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                                                                >
+                                                                                    <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                                                                                         {extractCleanDate(cItem) || '-'}
                                                                                     </td>
-                                                                                    <td className="py-2 px-3 font-mono font-bold text-slate-800 whitespace-nowrap">
+                                                                                    <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                                                                                         {cItem.commissioning_code || cItem.comm_number}
                                                                                     </td>
-                                                                                    <td className="py-2 px-3 text-slate-700 font-medium">
+                                                                                    <td className="py-2 px-3 text-slate-800 dark:text-white font-medium">
                                                                                         {cItem.customer?.customer_name || '-'}
                                                                                     </td>
-                                                                                    <td className="py-2 px-3 text-xs">
-                                                                                        <div className="text-slate-700">DO: {cItem.do_number || '-'}</div>
-                                                                                        <div className="text-orange-600 font-medium">PO: {cItem.ref_po || '-'}</div>
+                                                                                    <td className="py-2 px-3 text-xs whitespace-nowrap">
+                                                                                        <div className="text-slate-700 dark:text-slate-200">
+                                                                                            DO: {cItem.do_number || '-'}
+                                                                                        </div>
+                                                                                        <div className="font-mono text-amber-600 dark:text-amber-400">
+                                                                                            PO: {cItem.ref_po || '-'}
+                                                                                        </div>
                                                                                     </td>
-                                                                                    <td className="py-2 px-3 text-xs">
-                                                                                        <div className="text-slate-700">{cItem.unit_model || cItem.unit || cItem.model || '-'}</div>
-                                                                                        <div className="text-slate-400">S/N: {cItem.serial_no || cItem.serial_number || cItem.sn || '-'}</div>
+                                                                                    <td className="py-2 px-3 text-xs whitespace-nowrap">
+                                                                                        <div className="text-slate-800 dark:text-slate-100 font-medium">
+                                                                                            {cItem.unit_model || cItem.unit || cItem.model || cItem.unit_name || '-'}
+                                                                                        </div>
+                                                                                        <div className="text-slate-500 dark:text-slate-400">
+                                                                                            S/N: {cItem.serial_no || cItem.serial_number || cItem.sn || '-'}
+                                                                                        </div>
                                                                                     </td>
-                                                                                    <td className="py-2 px-3 text-slate-600">{cItem.technician_name || DEFAULT_INSPECTOR_NAME}</td>
+                                                                                    <td className="py-2 px-3 text-xs text-slate-600 dark:text-slate-300">
+                                                                                        {cItem.technician_name || DEFAULT_INSPECTOR_NAME}
+                                                                                    </td>
                                                                                     <td className="py-2 px-3 text-center whitespace-nowrap">
-                                                                                        <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-semibold border ${statusBadgeClass(cItem.status)}`}>
+                                                                                        <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-semibold ${statusBadgeClass(cItem.status)}`}>
                                                                                             {cItem.status || 'COMPLETED'}
                                                                                         </span>
                                                                                     </td>
@@ -1313,14 +1514,14 @@ export default function Commissioning() {
                                                                                         <button
                                                                                             type="button"
                                                                                             onClick={() => handleOpenEdit(cItem)}
-                                                                                            className="text-amber-500 hover:text-amber-600 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                            className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                                                                         >
-                                                                                            <Pencil className="h-3.5 w-3.5" /> Edit
+                                                                                            <Edit3 className="h-3.5 w-3.5" /> Edit
                                                                                         </button>
                                                                                         <button
                                                                                             type="button"
                                                                                             onClick={() => handlePrint(cItem)}
-                                                                                            className="text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                            className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                                                                         >
                                                                                             <Printer className="h-3.5 w-3.5" /> Cetak
                                                                                         </button>
@@ -1346,35 +1547,51 @@ export default function Commissioning() {
 
             {/* --- MODAL FORM TAMBAH / EDIT --- */}
             {showModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50 overflow-y-auto">
-                    <div className="bg-white rounded-xl max-w-5xl w-full p-6 my-8 shadow-xl max-h-[92vh] overflow-y-auto border border-slate-800">
-                        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 pb-3 mb-4 border-b border-slate-800">
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-4 z-50 overflow-y-auto">
+                    <div className="bg-white dark:bg-slate-800 rounded-xl max-w-5xl w-full p-6 my-8 shadow-2xl max-h-[92vh] overflow-y-auto border border-slate-200 dark:border-slate-700">
+                        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-4 mb-5 border-b border-gray-200 dark:border-slate-700">
                             <div>
-                                <h2 className="text-xl font-bold text-slate-900">
+                                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                                     {editingId ? 'Edit Installation Report & Komisioning' : 'Form Installation Report & Komisioning'}
                                 </h2>
-                                <p className="text-xs text-slate-500">PT. ALDIGENS Putera Persada — Format Standar Installation Report</p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    PT. ALDIGENS Putera Persada — Format Standar Installation Report
+                                </p>
                             </div>
-                            <div className="w-full sm:w-56">
-                                <label className="block text-[11px] font-semibold text-slate-500 mb-1">No. Dokumen</label>
-                                <input
-                                    type="text"
-                                    placeholder="002/08/26/UT/APP"
-                                    value={reportNo ?? ''}
-                                    onChange={(e) => setReportNo(e.target.value)}
-                                    className="w-full border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-                                />
+                            <div className="flex items-center gap-2 w-full sm:w-auto">
+                                <div className="flex-1 sm:w-52">
+                                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                                        No. Dokumen
+                                    </label>
+                                    <input
+                                        type="text"
+                                        placeholder="002/08/26/UT/APP"
+                                        value={reportNo ?? ''}
+                                        onChange={(e) => setReportNo(e.target.value)}
+                                        className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 text-xs font-mono font-semibold text-blue-600 dark:text-blue-400 outline-none focus:border-blue-500"
+                                    />
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowModal(false)}
+                                    className="p-2 mt-4 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer"
+                                    title="Tutup Form"
+                                >
+                                    <X className="w-5 h-5" />
+                                </button>
                             </div>
                         </div>
 
-                        <form onSubmit={handleSubmit} className="space-y-4">
-                            <div className="p-3.5 bg-blue-50/50 border border-blue-200 rounded-lg grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <form onSubmit={handleSubmit} className="space-y-5">
+                            <div className="p-4 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-500/30 rounded-xl grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Tarik Data dari DO (Surat Jalan)</label>
+                                    <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                        Tarik Data dari DO (Surat Jalan)
+                                    </label>
                                     <select
                                         value={doNumber ?? ''}
                                         onChange={(e) => handleDoChange(e.target.value)}
-                                        className="w-full border border-blue-300 rounded-lg p-2 text-sm bg-white focus:ring-2 focus:ring-blue-500"
+                                        className="w-full bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-500/40 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                                     >
                                         <option value="">-- Pilih DO (Opsional) --</option>
                                         {deliveryOrders.map((d) => (
@@ -1385,21 +1602,25 @@ export default function Commissioning() {
                                     </select>
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">No. SO Referensi</label>
+                                    <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                        No. SO Referensi
+                                    </label>
                                     <input
                                         type="text"
                                         value={soNumber ?? ''}
                                         onChange={(e) => setSoNumber(e.target.value)}
                                         placeholder="Terisi otomatis dari DO..."
-                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-slate-50"
+                                        className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                     />
                                 </div>
                             </div>
 
-                            <div className="border-2 border-slate-800 rounded-lg p-4 space-y-3 bg-slate-50/50">
+                            <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-4">
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Customer's Name</label>
+                                        <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                            Customer&apos;s Name <span className="text-rose-500">*</span>
+                                        </label>
                                         <select
                                             value={customerId ?? ''}
                                             onChange={(e) => {
@@ -1407,7 +1628,7 @@ export default function Commissioning() {
                                                 setCustomerId(nextCustId);
                                                 setCustomerApproval(getCustomerNameById(nextCustId));
                                             }}
-                                            className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-white"
+                                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                                             required
                                         >
                                             <option value="">-- Pilih Customer --</option>
@@ -1419,53 +1640,63 @@ export default function Commissioning() {
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">No. PO</label>
+                                        <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                            No. PO
+                                        </label>
                                         <input
                                             type="text"
                                             value={refPo ?? ''}
                                             onChange={(e) => setRefPo(e.target.value)}
                                             placeholder="Contoh: 990618565"
-                                            className="w-full border border-slate-700 rounded-lg p-2 text-sm font-semibold"
+                                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm font-mono font-semibold text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                         />
                                     </div>
                                 </div>
 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">QQ</label>
+                                        <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                            QQ
+                                        </label>
                                         <input
                                             type="text"
                                             placeholder="QQ (Opsional)"
                                             value={qq ?? ''}
                                             onChange={(e) => setQq(e.target.value)}
-                                            className="w-full border border-slate-700 rounded-lg p-2 text-sm"
+                                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Serial No.</label>
+                                        <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                            Serial No.
+                                        </label>
                                         <input
                                             type="text"
                                             placeholder="Contoh: 67054"
                                             value={serialNo ?? ''}
                                             onChange={(e) => setSerialNo(e.target.value)}
-                                            className="w-full border border-slate-700 rounded-lg p-2 text-sm"
+                                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                         />
                                     </div>
                                 </div>
 
                                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Unit Model</label>
+                                        <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                            Unit Model
+                                        </label>
                                         <input
                                             type="text"
                                             placeholder="Contoh: PC 200, PC 300, D65P-12"
                                             value={unitModel ?? ''}
                                             onChange={(e) => setUnitModel(e.target.value)}
-                                            className="w-full border border-slate-700 rounded-lg p-2 text-sm font-semibold"
+                                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm font-semibold text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Installation Date (Tahun)</label>
+                                        <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                            Installation Date (Tahun)
+                                        </label>
                                         <input
                                             type="text"
                                             inputMode="numeric"
@@ -1473,11 +1704,13 @@ export default function Commissioning() {
                                             placeholder="Contoh: 2026"
                                             value={installationDate ?? ''}
                                             onChange={(e) => setInstallationDate(normalizeYearInput(e.target.value))}
-                                            className="w-full border border-slate-700 rounded-lg p-2 text-sm"
+                                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 mb-1">Commissioning Date (Tahun)</label>
+                                        <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                            Commissioning Date (Tahun) <span className="text-rose-500">*</span>
+                                        </label>
                                         <input
                                             type="text"
                                             inputMode="numeric"
@@ -1485,103 +1718,109 @@ export default function Commissioning() {
                                             placeholder="Contoh: 2026"
                                             value={commissioningDate ?? ''}
                                             onChange={(e) => setCommissioningDate(normalizeYearInput(e.target.value))}
-                                            className="w-full border border-slate-700 rounded-lg p-2 text-sm"
+                                            className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                             required
                                         />
                                     </div>
                                 </div>
                             </div>
 
-                            <div className="border-2 border-slate-800 rounded-lg px-3 py-2.5 bg-slate-50 flex flex-col items-center gap-2 text-xs">
-                                <div className="text-center space-y-1 text-slate-800">
-                                    <div className="font-bold">Inspection Note :</div>
-                                    <div className="flex flex-wrap items-center justify-center gap-5 font-medium">
+                            <div className="border border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 bg-slate-50 dark:bg-slate-900/70 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+                                <div className="text-center sm:text-left space-y-0.5 text-slate-700 dark:text-slate-300">
+                                    <div className="font-bold text-slate-900 dark:text-white">Inspection Note :</div>
+                                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-4 font-medium">
                                         <span><strong>V</strong> ....... Good,</span>
                                         <span><strong>X</strong> ....... Bad;</span>
                                         <span><strong>⊗</strong> ....... Correction Made</span>
                                     </div>
                                 </div>
-                                <div className="flex flex-wrap justify-center gap-1.5 pt-2 border-t border-slate-300 w-full">
+                                <div className="flex flex-wrap justify-center gap-2">
                                     <button
                                         type="button"
                                         onClick={handleResetTemplateItems}
-                                        className="inline-flex items-center gap-1 text-xs bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-400 px-2.5 py-1 rounded cursor-pointer font-medium"
+                                        className="inline-flex items-center gap-1 text-xs bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-500/30 px-2.5 py-1.5 rounded-lg cursor-pointer font-semibold transition"
                                     >
-                                        <RotateCcw className="w-3 h-3" />
+                                        <RotateCcw className="w-3.5 h-3.5" />
                                         <span>Reset Template A–D</span>
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => handleAddItem(true)}
-                                        className="text-xs bg-slate-200 hover:bg-slate-300 text-slate-800 px-2.5 py-1 rounded cursor-pointer font-medium"
+                                        className="inline-flex items-center gap-1 text-xs bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 px-2.5 py-1.5 rounded-lg cursor-pointer font-semibold transition"
                                     >
-                                        + Grup (A/B/C)
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>Grup (A/B/C)</span>
                                     </button>
                                     <button
                                         type="button"
                                         onClick={() => handleAddItem(false)}
-                                        className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded cursor-pointer font-medium"
+                                        className="inline-flex items-center gap-1 text-xs bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 rounded-lg cursor-pointer font-semibold transition"
                                     >
-                                        + Baris Item
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>Baris Item</span>
                                     </button>
                                 </div>
                             </div>
 
-                            <div className="border-2 border-slate-800 rounded-lg overflow-hidden">
+                            <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-hidden">
                                 <div className="overflow-x-auto">
                                     <table className="w-full border-collapse text-xs">
-                                        <thead>
-                                            <tr className="bg-slate-200 text-slate-900 font-bold text-center border-b border-slate-800">
-                                                <th className="border-r border-slate-800 p-2 w-16">No.</th>
-                                                <th className="border-r border-slate-800 p-2 text-left">Inspection Item</th>
-                                                <th className="border-r border-slate-800 p-2 w-24">Tipe</th>
-                                                <th className="border-r border-slate-800 p-2 w-32">Phisycal Appearance</th>
-                                                <th className="border-r border-slate-800 p-2 w-32">Function</th>
-                                                <th className="border-r border-slate-800 p-2 w-44 text-left">Remaks</th>
-                                                <th className="p-2 w-10"></th>
+                                        <thead className="bg-gray-50 dark:bg-slate-900 text-gray-500 dark:text-slate-400 uppercase font-semibold border-b border-gray-200 dark:border-slate-700">
+                                            <tr>
+                                                <th className="p-2.5 w-16 text-center">No.</th>
+                                                <th className="p-2.5 min-w-[200px] text-left">Inspection Item</th>
+                                                <th className="p-2.5 w-20 text-center">Tipe</th>
+                                                <th className="p-2.5 w-36 text-center">Phisycal Appearance</th>
+                                                <th className="p-2.5 w-36 text-center">Function</th>
+                                                <th className="p-2.5 min-w-[160px] text-left">Remaks</th>
+                                                <th className="p-2.5 w-12 text-center">Aksi</th>
                                             </tr>
                                         </thead>
-                                        <tbody className="divide-y divide-slate-800">
+                                        <tbody className="divide-y divide-gray-200 dark:divide-slate-700 bg-white dark:bg-slate-800">
                                             {items.map((item, idx) => {
                                                 const group = isGroupHeaderItem(item);
                                                 return (
-                                                    <tr key={idx} className={group ? 'bg-slate-100 font-bold' : 'bg-white'}>
-                                                        <td className="border-r border-slate-800 p-1.5 text-center">
+                                                    <tr
+                                                        key={idx}
+                                                        className={group ? 'bg-slate-100 dark:bg-slate-900/90 font-bold' : 'hover:bg-slate-50 dark:hover:bg-slate-700/30'}
+                                                    >
+                                                        <td className="p-2 text-center">
                                                             <input
                                                                 type="text"
                                                                 placeholder={group ? 'A' : '1'}
                                                                 value={item.no ?? ''}
                                                                 onChange={(e) => handleItemChange(idx, 'no', e.target.value)}
-                                                                className={`w-full border border-slate-600 rounded p-1 text-xs text-center ${group ? 'font-bold uppercase' : ''}`}
+                                                                className={`w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md p-1.5 text-xs text-center text-slate-900 dark:text-white outline-none focus:border-blue-500 ${group ? 'font-bold uppercase' : ''}`}
                                                             />
                                                         </td>
-                                                        <td className="border-r border-slate-800 p-1.5">
+                                                        <td className="p-2">
                                                             <input
                                                                 type="text"
                                                                 placeholder={group ? 'NAMA GRUP (CTH: RELATED TREEWAY)' : 'Nama item inspeksi...'}
                                                                 value={item.check_item ?? ''}
                                                                 onChange={(e) => handleItemChange(idx, 'check_item', e.target.value)}
-                                                                className={`w-full border border-slate-600 rounded p-1 text-xs ${group ? 'font-bold uppercase' : ''}`}
+                                                                className={`w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md p-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-blue-500 ${group ? 'font-bold uppercase' : ''}`}
                                                             />
                                                         </td>
-                                                        <td className="border-r border-slate-800 p-1.5 text-center">
-                                                            <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer select-none">
+                                                        <td className="p-2 text-center">
+                                                            <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
                                                                 <input
                                                                     type="checkbox"
                                                                     checked={group}
                                                                     onChange={(e) => handleItemChange(idx, 'isGroup', e.target.checked)}
+                                                                    className="rounded border-slate-300 dark:border-slate-600"
                                                                 />
                                                                 <span>Grup</span>
                                                             </label>
                                                         </td>
-                                                        <td className="border-r border-slate-800 p-1.5 text-center">
+                                                        <td className="p-2 text-center">
                                                             {group ? (
                                                                 <span className="text-slate-400">-</span>
                                                             ) : (
                                                                 <select
                                                                     value={item.physical ?? ''}
                                                                     onChange={(e) => handleItemChange(idx, 'physical', e.target.value)}
-                                                                    className="w-full border border-slate-600 rounded p-1 text-xs bg-white font-semibold"
+                                                                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md p-1.5 text-xs text-slate-900 dark:text-white font-semibold outline-none focus:border-blue-500 cursor-pointer"
                                                                 >
                                                                     <option value="">Kosong</option>
                                                                     <option value="Good">V (Good)</option>
@@ -1590,14 +1829,14 @@ export default function Commissioning() {
                                                                 </select>
                                                             )}
                                                         </td>
-                                                        <td className="border-r border-slate-800 p-1.5 text-center">
+                                                        <td className="p-2 text-center">
                                                             {group ? (
                                                                 <span className="text-slate-400">-</span>
                                                             ) : (
                                                                 <select
                                                                     value={item.function ?? ''}
                                                                     onChange={(e) => handleItemChange(idx, 'function', e.target.value)}
-                                                                    className="w-full border border-slate-600 rounded p-1 text-xs bg-white font-semibold"
+                                                                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md p-1.5 text-xs text-slate-900 dark:text-white font-semibold outline-none focus:border-blue-500 cursor-pointer"
                                                                 >
                                                                     <option value="">Kosong</option>
                                                                     <option value="Good">V (Good)</option>
@@ -1606,7 +1845,7 @@ export default function Commissioning() {
                                                                 </select>
                                                             )}
                                                         </td>
-                                                        <td className="border-r border-slate-800 p-1.5">
+                                                        <td className="p-2">
                                                             {group ? (
                                                                 <span className="text-slate-400">-</span>
                                                             ) : (
@@ -1615,18 +1854,18 @@ export default function Commissioning() {
                                                                     placeholder="Remaks..."
                                                                     value={item.remarks ?? ''}
                                                                     onChange={(e) => handleItemChange(idx, 'remarks', e.target.value)}
-                                                                    className="w-full border border-slate-600 rounded p-1 text-xs"
+                                                                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-md p-1.5 text-xs text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                                                 />
                                                             )}
                                                         </td>
-                                                        <td className="p-1.5 text-center">
+                                                        <td className="p-2 text-center">
                                                             <button
                                                                 type="button"
                                                                 onClick={() => handleRemoveItem(idx)}
-                                                                className="text-rose-500 hover:bg-rose-500/10 px-1.5 py-0.5 rounded text-xs font-bold cursor-pointer"
+                                                                className="p-1.5 text-rose-500 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/20 rounded-md transition cursor-pointer"
                                                                 title="Hapus baris"
                                                             >
-                                                                ✕
+                                                                <Trash2 className="h-3.5 w-3.5" />
                                                             </button>
                                                         </td>
                                                     </tr>
@@ -1636,56 +1875,61 @@ export default function Commissioning() {
                                     </table>
                                 </div>
 
-                                <div className="border-t-2 border-slate-800 p-3 bg-slate-50/40">
-                                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                <div className="border-t border-gray-200 dark:border-slate-700 p-4 bg-slate-50 dark:bg-slate-900/70">
+                                    <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
                                         Customer Comment &amp; Remaks :
                                     </label>
                                     <textarea
                                         value={notes ?? ''}
                                         onChange={(e) => setNotes(e.target.value)}
-                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-white"
+                                        className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg p-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                                         rows="2"
                                         placeholder="Catatan atau komentar customer..."
                                     ></textarea>
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-700 mb-1">Inspector</label>
+                                    <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                        Inspector
+                                    </label>
                                     <input
                                         type="text"
                                         value={DEFAULT_INSPECTOR_NAME}
                                         readOnly
-                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-slate-100 text-slate-700 font-medium cursor-not-allowed"
+                                        className="w-full bg-slate-100 dark:bg-slate-900/60 border border-slate-300 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm text-slate-700 dark:text-slate-300 font-medium cursor-not-allowed"
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-700 mb-1">Customer Approval</label>
+                                    <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                                        Customer Approval
+                                    </label>
                                     <input
                                         type="text"
                                         placeholder="Otomatis mengikuti Customer's Name"
                                         value={syncedCustomerApproval}
                                         readOnly
-                                        className="w-full border border-slate-700 rounded-lg p-2 text-sm bg-slate-100 text-slate-700 font-medium cursor-not-allowed"
+                                        className="w-full bg-slate-100 dark:bg-slate-900/60 border border-slate-300 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm text-slate-700 dark:text-slate-300 font-medium cursor-not-allowed"
                                     />
                                 </div>
                             </div>
 
-                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                            <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
                                 <button
                                     type="button"
                                     onClick={() => setShowModal(false)}
-                                    className="px-4 py-2 bg-slate-200 text-slate-700 text-sm rounded-lg hover:bg-slate-300 cursor-pointer"
+                                    className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
                                 >
                                     Batal
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={saving}
-                                    className="px-4 py-2 bg-emerald-600 text-white text-sm rounded-lg hover:bg-emerald-700 disabled:opacity-60 cursor-pointer font-medium"
+                                    className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
                                 >
-                                    {saving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Simpan Komisioning'}
+                                    {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                                    <span>{saving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Simpan Komisioning'}</span>
                                 </button>
                             </div>
                         </form>

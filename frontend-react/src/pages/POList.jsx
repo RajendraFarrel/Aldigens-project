@@ -4,7 +4,7 @@ import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
 import {
     PlusCircle, X, Trash2, Plus, Printer, Edit3,
     Calendar, History, List, ChevronRight, FileText,
-    Search, Eye, ShoppingCart, CheckCircle2, Clock, RefreshCw
+    Search, Eye, CheckCircle2, Clock, RefreshCw
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
@@ -22,6 +22,7 @@ const COMPANY = {
 const LOGO_FILE = 'LOGO ALDIGENS2.jpeg';
 const RECEIVED_PO_CACHE_KEY = 'aldigens_received_po_numbers';
 const PO_CACHE_KEY = 'aldigens_purchase_orders_v2';
+const RI_CACHE_KEY = 'aldigens_receive_items';
 const SUPPLIERS_CACHE_KEY = 'aldigens_suppliers_cache';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -61,6 +62,14 @@ const fmtDate = (value) => {
     return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
 };
 
+const getTodayLocalDate = () => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+};
+
 const extractCleanDate = (po) => {
     const raw = String(po?.date || po?.po_date || po?.created_at || '');
     return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
@@ -76,6 +85,84 @@ const formatMonthLabel = (ymKey) => {
     const parsed = extractYearMonth(ymKey);
     if (!parsed) return ymKey;
     return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
+};
+
+const generateNextPoNumber = (poList = [], dateStr = '') => {
+    const targetDate = String(dateStr || '').trim() || getTodayLocalDate();
+    const matchDate = targetDate.match(/^(\d{4})-(\d{2})/);
+    const now = new Date();
+    const yy = matchDate ? matchDate[1].slice(-2) : String(now.getFullYear()).slice(-2);
+    const mm = matchDate ? matchDate[2] : String(now.getMonth() + 1).padStart(2, '0');
+    const prefix = `${yy}${mm}`;
+    const pattern = new RegExp(`^${prefix}(\\d{4,})$`);
+
+    let maxSeq = 0;
+    (Array.isArray(poList) ? poList : []).forEach((po) => {
+        const rawNo = String(po?.po_number || '').trim();
+        const m = rawNo.match(pattern);
+        if (!m) return;
+        const seq = parseInt(m[1], 10);
+        if (Number.isFinite(seq) && seq > maxSeq) {
+            maxSeq = seq;
+        }
+    });
+
+    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+};
+
+const generateNextRiNumber = (riList = [], dateStr = '') => {
+    const targetDate = String(dateStr || '').trim() || getTodayLocalDate();
+    const matchDate = targetDate.match(/^(\d{4})-(\d{2})/);
+    const now = new Date();
+    const yy = matchDate ? matchDate[1].slice(-2) : String(now.getFullYear()).slice(-2);
+    const mm = matchDate ? matchDate[2] : String(now.getMonth() + 1).padStart(2, '0');
+    const prefix = `RI-${yy}${mm}`;
+    const pattern = new RegExp(`^RI-${yy}${mm}(\\d{4,})$`, 'i');
+
+    let maxSeq = 0;
+    (Array.isArray(riList) ? riList : []).forEach((ri) => {
+        const candidates = [
+            ri?.receiveNo,
+            ri?.receive_no,
+            ri?.receive_number,
+            ri?.ri_number,
+            ri?.document_number,
+            ri?.number,
+        ];
+        candidates.forEach((rawNo) => {
+            const m = String(rawNo || '').trim().match(pattern);
+            if (!m) return;
+            const seq = parseInt(m[1], 10);
+            if (Number.isFinite(seq) && seq > maxSeq) {
+                maxSeq = seq;
+            }
+        });
+    });
+
+    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+};
+
+const getPoNumericOrder = (po) => {
+    const raw = String(po?.po_number || '').trim();
+    return /^\d{8,}$/.test(raw) ? Number(raw) : 0;
+};
+
+const comparePoNewestFirst = (a, b) => {
+    const ymA = extractYearMonth(extractCleanDate(a))?.key || '';
+    const ymB = extractYearMonth(extractCleanDate(b))?.key || '';
+    if (ymB !== ymA) return ymB.localeCompare(ymA);
+
+    const numA = getPoNumericOrder(a);
+    const numB = getPoNumericOrder(b);
+    if (numA && numB && numB !== numA) return numB - numA;
+
+    const dateA = extractCleanDate(a);
+    const dateB = extractCleanDate(b);
+    if (dateB !== dateA) return dateB.localeCompare(dateA);
+
+    if (numB !== numA) return numB - numA;
+
+    return Number(b?.id || 0) - Number(a?.id || 0);
 };
 
 const isYes = (v) => v === true || v === 1 || ['1', 'yes', 'true', 'y'].includes(String(v).toLowerCase());
@@ -457,28 +544,35 @@ const addReceivedPoToCache = (poNumbers = []) => {
     }
 };
 
+const isPoReceivedStatus = (po) => {
+    const st = String(po?.status || '').toLowerCase();
+    return st.includes('received') || st === 'processed_to_so' || st === 'sudah diterima';
+};
+
 const isPoAlreadyReceived = (po, receivedSet) => {
-    const statusStr = String(po?.status || '').toLowerCase();
-    if (statusStr.includes('received') || statusStr === 'processed_to_so' || statusStr === 'sudah diterima') return true;
+    if (isPoReceivedStatus(po)) return true;
     const keys = [po?.po_number, po?.customer_po_number, po?.id].filter(Boolean);
     return keys.some((k) => receivedSet.has(String(k).trim().toLowerCase()));
 };
 
-const createEmptyForm = () => ({
-    po_number: 'PO-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + Math.floor(100 + Math.random() * 900),
-    date: new Date().toISOString().split('T')[0],
-    expected_date: '',
-    supplier_id: '',
-    supplier_name: '',
-    supplier_address: 'Jakarta',
-    supplier_phone: '-',
-    supplier_email: '-',
-    subject: '',
-    terms: 'CASH',
-    ship_via: '',
-    tax_percentage: 11,
-    items: [{ product_id: null, part_number: '', description: '', qty: 1, unit: 'PCS', unit_price: 0, tax_code: '' }],
-});
+const createEmptyForm = (poList = [], targetDate = '') => {
+    const date = String(targetDate || '').trim() || getTodayLocalDate();
+    return {
+        po_number: generateNextPoNumber(poList, date),
+        date,
+        expected_date: '',
+        supplier_id: '',
+        supplier_name: '',
+        supplier_address: 'Jakarta',
+        supplier_phone: '-',
+        supplier_email: '-',
+        subject: '',
+        terms: 'CASH',
+        ship_via: '',
+        tax_percentage: 11,
+        items: [{ product_id: null, part_number: '', description: '', qty: 1, unit: 'PCS', unit_price: 0, tax_code: '' }],
+    };
+};
 
 export default function POList() {
     const currentYear = new Date().getFullYear();
@@ -519,7 +613,8 @@ export default function POList() {
     const [selectedPoDetail, setSelectedPoDetail] = useState(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingPo, setEditingPo] = useState(null);
-    const [formData, setFormData] = useState(() => createEmptyForm());
+    const [poNumberManuallyEdited, setPoNumberManuallyEdited] = useState(false);
+    const [formData, setFormData] = useState(() => createEmptyForm(purchaseOrders));
 
     const availableMonthOptions = useMemo(() => {
         const set = new Set();
@@ -530,20 +625,33 @@ export default function POList() {
         return Array.from(set).sort((a, b) => b.localeCompare(a));
     }, [purchaseOrders]);
 
+    const kpiOrders = useMemo(() => {
+        if (monthFilter === 'ALL') return purchaseOrders;
+        return purchaseOrders.filter((po) => extractYearMonth(extractCleanDate(po))?.key === monthFilter);
+    }, [purchaseOrders, monthFilter]);
+
+    const receivedOrders = useMemo(() => kpiOrders.filter(isPoReceivedStatus), [kpiOrders]);
+    const receivedPoTotalCount = receivedOrders.length;
+    const pendingPoTotalCount = kpiOrders.length - receivedPoTotalCount;
+    const totalReceivedPoValue = receivedOrders.reduce((sum, po) => sum + getPoGrandTotal(po), 0);
+    const totalAllPoValue = kpiOrders.reduce((sum, po) => sum + getPoGrandTotal(po), 0);
+
     const filteredPurchaseOrders = useMemo(() => {
         const q = searchTerm.trim().toLowerCase();
-        return purchaseOrders.filter((po) => {
-            if (monthFilter !== 'ALL') {
-                const ym = extractYearMonth(extractCleanDate(po));
-                if (ym?.key !== monthFilter) return false;
-            }
-            if (!q) return true;
-            return (
-                String(po.po_number || '').toLowerCase().includes(q) ||
-                String(po.customer_name || po.supplier_name || '').toLowerCase().includes(q) ||
-                String(po.subject || '').toLowerCase().includes(q)
-            );
-        });
+        return purchaseOrders
+            .filter((po) => {
+                if (monthFilter !== 'ALL') {
+                    const ym = extractYearMonth(extractCleanDate(po));
+                    if (ym?.key !== monthFilter) return false;
+                }
+                if (!q) return true;
+                return (
+                    String(po.po_number || '').toLowerCase().includes(q) ||
+                    String(po.customer_name || po.supplier_name || '').toLowerCase().includes(q) ||
+                    String(po.subject || '').toLowerCase().includes(q)
+                );
+            })
+            .sort(comparePoNewestFirst);
     }, [purchaseOrders, monthFilter, searchTerm]);
 
     const pagination = usePagination(filteredPurchaseOrders, 10);
@@ -572,11 +680,8 @@ export default function POList() {
         const records = [];
         for (let m = maxMonth; m >= 1; m -= 1) {
             const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
-            const list = grouped.get(key) || [];
-            const receivedCount = list.filter((po) => {
-                const st = String(po.status || '').toLowerCase();
-                return st.includes('received') || st === 'processed_to_so' || st === 'sudah diterima';
-            }).length;
+            const list = (grouped.get(key) || []).sort(comparePoNewestFirst);
+            const receivedCount = list.filter(isPoReceivedStatus).length;
             const totalAmount = list.reduce((sum, po) => sum + getPoGrandTotal(po), 0);
             const totalItems = list.reduce((sum, po) => sum + (Array.isArray(po.items) ? po.items.length : 0), 0);
 
@@ -605,6 +710,13 @@ export default function POList() {
         fetchInventoryParts();
         fetchSuppliers();
     }, []);
+
+    // Sinkronkan nomor PO berurutan otomatis saat membuat PO baru
+    useEffect(() => {
+        if (!isModalOpen || editingPo || poNumberManuallyEdited) return;
+        const nextNo = generateNextPoNumber(purchaseOrders, formData.date);
+        setFormData((prev) => (prev.po_number === nextNo ? prev : { ...prev, po_number: nextNo }));
+    }, [isModalOpen, editingPo, poNumberManuallyEdited, purchaseOrders, formData.date]);
 
     const fetchSuppliers = async () => {
         try {
@@ -639,7 +751,7 @@ export default function POList() {
 
             api.get('/receive-items').then((riResponse) => {
                 const riData = riResponse?.data?.data || riResponse?.data || [];
-                const localRiList = JSON.parse(localStorage.getItem('aldigens_receive_items') || localStorage.getItem('receive_items') || '[]');
+                const localRiList = JSON.parse(localStorage.getItem(RI_CACHE_KEY) || localStorage.getItem('receive_items') || '[]');
                 const updatedSet = getReceivedPoSet();
 
                 [...(Array.isArray(riData) ? riData : []), ...(Array.isArray(localRiList) ? localRiList : [])].forEach((ri) => {
@@ -734,13 +846,15 @@ export default function POList() {
         });
     };
 
-    const resetForm = () => {
+    const resetForm = (poListOverride) => {
+        const sourceList = Array.isArray(poListOverride) ? poListOverride : purchaseOrders;
         setEditingPo(null);
-        setFormData(createEmptyForm());
+        setPoNumberManuallyEdited(false);
+        setFormData(createEmptyForm(sourceList));
     };
 
     const handleOpenCreateModal = () => {
-        resetForm();
+        resetForm(purchaseOrders);
         setIsModalOpen(true);
     };
 
@@ -759,10 +873,11 @@ export default function POList() {
             tax_code: it.tax_code || '',
         }));
 
-        const cleanDate = extractCleanDate(po) || new Date().toISOString().split('T')[0];
+        const cleanDate = extractCleanDate(po) || getTodayLocalDate();
         const cleanExpected = po.expected_date ? String(po.expected_date).slice(0, 10) : '';
 
         setEditingPo(po);
+        setPoNumberManuallyEdited(true);
         setFormData({
             po_number: po.po_number || '',
             date: cleanDate,
@@ -806,6 +921,10 @@ export default function POList() {
         e.preventDefault();
         setSaving(true);
         try {
+            const finalPoNumber =
+                String(formData.po_number || '').trim() ||
+                generateNextPoNumber(purchaseOrders, formData.date);
+
             const formattedItems = formData.items.map((item) => {
                 const amount = Number(item.qty) * Number(item.unit_price);
                 return {
@@ -821,8 +940,8 @@ export default function POList() {
             });
 
             const payloadToSend = {
-                po_number: formData.po_number,
-                customer_po_number: formData.po_number,
+                po_number: finalPoNumber,
+                customer_po_number: finalPoNumber,
                 date: formData.date,
                 po_date: formData.date,
                 expected_date: formData.expected_date || null,
@@ -856,7 +975,7 @@ export default function POList() {
                     return updated;
                 });
 
-                swalSuccess('Berhasil', `Purchase Order ${formData.po_number} berhasil diperbarui!`);
+                swalSuccess('Berhasil', `Purchase Order ${finalPoNumber} berhasil diperbarui!`);
             } else {
                 const res = await api.post('/purchase-orders', payloadToSend);
                 const savedPO = res?.data?.data || payloadToSend;
@@ -867,7 +986,7 @@ export default function POList() {
                     return updated;
                 });
 
-                swalSuccess('Berhasil', 'Purchase Order baru berhasil dibuat!');
+                swalSuccess('Berhasil', `Purchase Order ${savedPO.po_number || finalPoNumber} berhasil dibuat!`);
             }
 
             handleCloseModal();
@@ -921,18 +1040,49 @@ export default function POList() {
             if (targetPO) {
                 const poItems = targetPO.items || [];
                 const poRefNumber = targetPO.po_number || targetPO.customer_po_number;
+                const todayDate = getTodayLocalDate();
+                const vendorName = targetPO.customer_name || targetPO.supplier_name || targetPO.vendor_name || 'Supplier Umum';
+
+                let existingRIs = [];
+                try {
+                    const riRes = await api.get('/receive-items');
+                    const riRows = riRes?.data?.data?.data ?? riRes?.data?.data ?? riRes?.data ?? [];
+                    existingRIs = Array.isArray(riRows) ? riRows : [];
+                } catch {
+                    existingRIs = [];
+                }
+
+                try {
+                    const localRIs = JSON.parse(
+                        localStorage.getItem(RI_CACHE_KEY) ||
+                        localStorage.getItem('receive_items') ||
+                        '[]'
+                    );
+                    if (Array.isArray(localRIs) && localRIs.length > 0) {
+                        existingRIs = [...existingRIs, ...localRIs];
+                    }
+                } catch {
+                    // abaikan error storage
+                }
+
+                const nextRiNumber = generateNextRiNumber(existingRIs, todayDate);
 
                 const payload = {
-                    receiveNo: `RI-${Math.floor(100000 + Math.random() * 900000)}`,
-                    date: new Date().toISOString().split('T')[0],
-                    vendorName: targetPO.customer_name || targetPO.supplier_name || targetPO.vendor_name || 'Supplier Umum',
-                    vendor_name: targetPO.customer_name || targetPO.supplier_name || targetPO.vendor_name || 'Supplier Umum',
-                    supplier_name: targetPO.customer_name || targetPO.supplier_name || targetPO.vendor_name || 'Supplier Umum',
+                    document_number: nextRiNumber,
+                    receive_no: nextRiNumber,
+                    ri_number: nextRiNumber,
+                    receiveNo: nextRiNumber,
+                    date: todayDate,
+                    receive_date: todayDate,
+                    vendorName: vendorName,
+                    vendor_name: vendorName,
+                    supplier_name: vendorName,
                     poRef: poRefNumber,
                     po_ref: poRefNumber,
+                    po_reference: poRefNumber,
                     po_id: isValidDbId(targetPO.id) ? Number(targetPO.id) : null,
                     status: 'Completed',
-                    notes: `PO Ref: ${poRefNumber || 'PO'} | Vendor: ${targetPO.customer_name || targetPO.supplier_name || 'Supplier Umum'}`,
+                    notes: `PO Ref: ${poRefNumber || 'PO'} | Vendor: ${vendorName}`,
                     items: poItems.map(item => ({
                         product_id: isValidDbId(item.product_id) ? Number(item.product_id) : null,
                         part_number: item.part_number || '',
@@ -942,7 +1092,29 @@ export default function POList() {
                     }))
                 };
 
-                await api.post('/receive-items', payload);
+                const createRes = await api.post('/receive-items', payload);
+                const savedRecord =
+                    createRes?.data?.data ||
+                    (createRes?.data?.id ? createRes.data : null) ||
+                    { ...payload, id: Date.now() };
+                const savedRiNo =
+                    savedRecord?.receive_no ||
+                    savedRecord?.ri_number ||
+                    savedRecord?.document_number ||
+                    savedRecord?.receiveNo ||
+                    createRes?.data?.receiveNo ||
+                    nextRiNumber;
+
+                try {
+                    const currentLocalRIs = JSON.parse(localStorage.getItem(RI_CACHE_KEY) || '[]');
+                    const updatedLocalRIs = [
+                        savedRecord,
+                        ...(Array.isArray(currentLocalRIs) ? currentLocalRIs : []),
+                    ];
+                    localStorage.setItem(RI_CACHE_KEY, JSON.stringify(updatedLocalRIs));
+                } catch {
+                    // abaikan error storage
+                }
 
                 if (isValidDbId(targetPO.id)) {
                     await api.put(`/purchase-orders/${targetPO.id}`, {
@@ -951,9 +1123,9 @@ export default function POList() {
                 }
 
                 addReceivedPoToCache([targetPO.po_number, targetPO.customer_po_number, targetPO.id]);
+                swalSuccess('Berhasil', `Barang diterima (${savedRiNo}) dan rincian item masuk ke Receive Item!`);
             }
 
-            swalSuccess('Berhasil', 'Barang diterima dan rincian item masuk ke Receive Item!');
             fetchPurchaseOrders();
         } catch (error) {
             console.error(error);
@@ -964,123 +1136,107 @@ export default function POList() {
 
     const handlePrintPO = (po) => printPurchaseOrder(po);
 
-    const receivedPoTotalCount = purchaseOrders.filter((po) => {
-        const st = String(po.status || '').toLowerCase();
-        return st.includes('received') || st === 'processed_to_so' || st === 'sudah diterima';
-    }).length;
-    const pendingPoTotalCount = purchaseOrders.length - receivedPoTotalCount;
-    const totalAllPoValue = purchaseOrders.reduce((sum, po) => sum + getPoGrandTotal(po), 0);
-
     return (
-        <div className="p-4 md:p-8 w-full max-w-full space-y-6">
-            {/* Header Utama */}
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
-                <div className="flex items-center gap-4">
-                    <div className="bg-blue-600 p-3 rounded-xl shadow">
-                        <ShoppingCart className="h-6 w-6 text-white" />
+        <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
+            {/* KPI Summary Cards & Search Bar (seragam dengan Purchase Invoice) */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Menunggu Penerimaan
+                        </span>
+                        <Clock className="h-5 w-5 text-amber-400" />
                     </div>
-                    <div>
-                        <h1 className="text-2xl font-extrabold text-white tracking-tight">Purchase Order (PO)</h1>
-                        <p className="text-sm text-slate-400 mt-1">
-                            Kelola pengadaan barang ke supplier, cetak form PO resmi, &amp; proses penerimaan ke Receive Item (RI).
+                    <div className="mt-2">
+                        <p className="text-2xl font-bold text-amber-500 dark:text-amber-400">
+                            {pendingPoTotalCount} Dokumen PO
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Belum diproses ke Receive Item
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-2.5">
-                    <button
-                        type="button"
-                        onClick={fetchPurchaseOrders}
-                        className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
-                        title="Muat ulang data"
-                    >
-                        <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handleOpenCreateModal}
-                        className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-semibold shadow-lg shadow-blue-600/25 transition cursor-pointer"
-                    >
-                        <PlusCircle className="h-5 w-5" />
-                        <span>Input PO Baru</span>
-                    </button>
-                </div>
-            </div>
-
-            {/* 3 Kartu KPI */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-                    <div>
-                        <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Menunggu Penerimaan</p>
-                        <p className="text-xl font-extrabold text-amber-400 mt-1">{pendingPoTotalCount} Dokumen PO</p>
-                        <p className="text-xs text-slate-500 mt-1">Belum diproses ke Receive Item</p>
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+                    <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Sudah Diterima
+                        </span>
+                        <CheckCircle2 className="h-5 w-5 text-emerald-400" />
                     </div>
-                    <div className="p-3 bg-amber-500/15 text-amber-400 rounded-xl">
-                        <Clock className="w-6 h-6" />
-                    </div>
-                </div>
-
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-                    <div>
-                        <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Sudah Diterima &amp; Total Nilai</p>
-                        <p className="text-xl font-extrabold text-emerald-400 mt-1">
-                            Rp {totalAllPoValue.toLocaleString('id-ID')}
+                    <div className="mt-2">
+                        <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                            Rp {totalReceivedPoValue.toLocaleString('id-ID')}
                         </p>
-                        <p className="text-xs text-slate-500 mt-1">{receivedPoTotalCount} PO diterima dari {purchaseOrders.length} total PO</p>
-                    </div>
-                    <div className="p-3 bg-emerald-500/15 text-emerald-400 rounded-xl">
-                        <CheckCircle2 className="w-6 h-6" />
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            {receivedPoTotalCount} dari {kpiOrders.length} PO • Total semua: Rp {totalAllPoValue.toLocaleString('id-ID')}
+                        </p>
                     </div>
                 </div>
 
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-center">
-                    <label className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+                    <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
                         Cari No. PO / Supplier / Subjek
                     </label>
                     <div className="relative">
-                        <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+                        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                             type="text"
-                            placeholder="Ketik No. PO, Nama Supplier, Subjek..."
                             value={searchTerm}
                             onChange={(e) => {
                                 setSearchTerm(e.target.value);
                                 pagination.setCurrentPage(1);
+                                if (activeTab !== 'list') setActiveTab('list');
                             }}
-                            className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
+                            placeholder="Ketik No. PO, Supplier, Subjek..."
+                            className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
                         />
+                        {searchTerm && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearchTerm('');
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                                title="Hapus pencarian"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        )}
                     </div>
                 </div>
             </div>
 
-            {/* Switcher Tab */}
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-slate-900 p-4 rounded-2xl border border-slate-800 shadow-sm">
+            {/* Switcher Tab & Actions */}
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
                 <div className="flex flex-wrap items-center gap-2">
                     <button
                         type="button"
                         onClick={() => setActiveTab('list')}
-                        className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                        className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                             activeTab === 'list'
                                 ? 'bg-blue-600 text-white shadow'
-                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                         }`}
                     >
                         <List className="h-4 w-4" />
                         <span>Daftar Purchase Order</span>
-                        <span className={`ml-1 px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/25' : 'bg-slate-950'}`}>
-                            {purchaseOrders.length}
+                        <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+                            {filteredPurchaseOrders.length}
                         </span>
                     </button>
+
                     <button
                         type="button"
                         onClick={() => {
                             setActiveTab('history');
                             setSelectedHistoryMonthKey(null);
                         }}
-                        className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                        className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                             activeTab === 'history'
                                 ? 'bg-indigo-600 text-white shadow'
-                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                         }`}
                     >
                         <History className="h-4 w-4" />
@@ -1088,137 +1244,173 @@ export default function POList() {
                     </button>
                 </div>
 
-                {activeTab === 'list' && (
-                    <div className="flex items-center gap-2">
-                        <Calendar className="h-4 w-4 text-slate-400" />
-                        <select
-                            value={monthFilter}
-                            onChange={(e) => {
-                                setMonthFilter(e.target.value);
-                                pagination.setCurrentPage(1);
-                            }}
-                            className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm cursor-pointer"
-                        >
-                            <option value="ALL">Semua Bulan</option>
-                            {availableMonthOptions.map((ymKey) => (
-                                <option key={ymKey} value={ymKey}>
-                                    {formatMonthLabel(ymKey)}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                )}
+                <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+                    {activeTab === 'list' && (
+                        <div className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-slate-400" />
+                            <select
+                                value={monthFilter}
+                                onChange={(e) => {
+                                    setMonthFilter(e.target.value);
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm"
+                            >
+                                <option value="ALL">Semua Bulan</option>
+                                {availableMonthOptions.map((ymKey) => (
+                                    <option key={ymKey} value={ymKey}>
+                                        {formatMonthLabel(ymKey)}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={fetchPurchaseOrders}
+                        className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                        title="Muat ulang data"
+                    >
+                        <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={handleOpenCreateModal}
+                        className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+                    >
+                        <PlusCircle className="h-4 w-4" />
+                        <span>Input PO Baru</span>
+                    </button>
+                </div>
             </div>
 
             {/* TAB 1: DAFTAR PURCHASE ORDER */}
             {activeTab === 'list' && (
-                <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden shadow-sm">
-                    <div className="p-4 border-b border-slate-800 flex justify-between items-center">
-                        <h2 className="text-base font-bold text-white">
+                <div>
+                    <div className="flex justify-between items-center mb-3">
+                        <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                             {monthFilter === 'ALL'
                                 ? 'Semua Transaksi Purchase Order'
                                 : `Purchase Order Bulan ${formatMonthLabel(monthFilter)}`}
                         </h2>
-                        {monthFilter !== 'ALL' && (
+                        {(monthFilter !== 'ALL' || searchTerm) && (
                             <button
                                 type="button"
-                                onClick={() => setMonthFilter('ALL')}
-                                className="text-xs text-blue-400 hover:underline cursor-pointer"
+                                onClick={() => {
+                                    setMonthFilter('ALL');
+                                    setSearchTerm('');
+                                    pagination.setCurrentPage(1);
+                                }}
+                                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
                             >
-                                Reset Filter Bulan
+                                Reset Filter
                             </button>
                         )}
                     </div>
 
                     <div className="overflow-x-auto">
-                        <table className="min-w-full divide-y divide-slate-800">
-                            <thead className="bg-slate-950">
+                        <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+                            <thead className="bg-gray-50 dark:bg-slate-900">
                                 <tr>
-                                    <th className="px-6 py-3.5 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">No. PO / Supplier</th>
-                                    <th className="px-6 py-3.5 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">PO Date</th>
-                                    <th className="px-6 py-3.5 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">Expected Date</th>
-                                    <th className="px-6 py-3.5 text-right text-xs font-semibold text-slate-400 uppercase tracking-wider">Grand Total</th>
-                                    <th className="px-6 py-3.5 text-left text-xs font-semibold text-slate-400 uppercase tracking-wider">Status</th>
-                                    <th className="px-6 py-3.5 text-center text-xs font-semibold text-slate-400 uppercase tracking-wider">Aksi</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. PO / Supplier</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">PO Date</th>
+                                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Expected Date</th>
+                                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Grand Total</th>
+                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Status</th>
+                                    <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Aksi</th>
                                 </tr>
                             </thead>
-                            <tbody className="bg-slate-900 divide-y divide-slate-800">
+                            <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                                 {loading && purchaseOrders.length === 0 ? (
                                     <tr>
-                                        <td colSpan="6" className="px-6 py-10 text-center text-sm text-slate-400">
-                                            <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data Purchase Order...
+                                        <td colSpan="6" className="px-6 py-8 text-center text-sm text-slate-400">
+                                            <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data Purchase Order...
                                         </td>
                                     </tr>
                                 ) : pagination.paginatedItems.length > 0 ? (
                                     pagination.paginatedItems.map((po, idx) => {
-                                        const alreadyReceived = String(po.status || '').toLowerCase().includes('received') || po.status === 'processed_to_so';
+                                        const alreadyReceived = isPoReceivedStatus(po);
+                                        const isCompletedBadge = alreadyReceived || po.status?.includes('Completed') || po.status === 'Sudah Diterima';
                                         return (
-                                            <tr key={po.id || idx} className="hover:bg-slate-800/40 transition">
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-100">
-                                                    <span className="font-mono font-bold text-blue-400">{po.po_number}</span>
-                                                    <br />
-                                                    <span className="text-xs text-slate-400">{po.customer_name || po.supplier_name}</span>
+                                            <tr key={po.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                                    <div className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                                                        {po.po_number}
+                                                    </div>
+                                                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                                                        {po.customer_name || po.supplier_name}
+                                                    </div>
                                                 </td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-400">{extractCleanDate(po)}</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-400">{po.expected_date ? String(po.expected_date).slice(0, 10) : '-'}</td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-bold text-white">
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                                                    {extractCleanDate(po)}
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                                                    {po.expected_date ? String(po.expected_date).slice(0, 10) : '-'}
+                                                </td>
+                                                <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-bold text-slate-900 dark:text-white">
                                                     Rp {getPoGrandTotal(po).toLocaleString('id-ID')}
                                                 </td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-sm">
-                                                    <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
-                                                        alreadyReceived || po.status?.includes('Completed') || po.status === 'Sudah Diterima'
-                                                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                                                            : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                                <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
+                                                    <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border inline-flex items-center w-max ${
+                                                        isCompletedBadge
+                                                            ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                                                            : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30'
                                                     }`}>
                                                         {alreadyReceived ? 'Received (RI)' : (po.status || 'Pending')}
                                                     </span>
                                                 </td>
-                                                <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium">
+                                                <td className="px-6 py-4 whitespace-nowrap text-center text-xs font-medium">
                                                     <div className="inline-flex items-center gap-1.5">
                                                         <button
                                                             type="button"
                                                             onClick={() => setSelectedPoDetail(po)}
-                                                            className="text-indigo-300 bg-indigo-500/15 hover:bg-indigo-600 hover:text-white px-2.5 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer"
+                                                            className="text-indigo-700 dark:text-indigo-200 bg-indigo-100 dark:bg-indigo-600/30 hover:bg-indigo-200 dark:hover:bg-indigo-600/50 border border-indigo-200 dark:border-indigo-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                                                            title="Lihat Detail PO"
                                                         >
-                                                            <Eye className="h-3.5 w-3.5" />
-                                                            <span>Detail</span>
+                                                            <Eye className="h-3.5 w-3.5" /> Detail
                                                         </button>
+
+                                                        {!alreadyReceived && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleOpenEditModal(po)}
+                                                                className="text-amber-700 dark:text-amber-200 bg-amber-100 dark:bg-amber-600/25 hover:bg-amber-200 dark:hover:bg-amber-600/40 border border-amber-200 dark:border-amber-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                                                                title="Edit PO"
+                                                            >
+                                                                <Edit3 className="h-3.5 w-3.5" /> Edit
+                                                            </button>
+                                                        )}
+
                                                         <button
                                                             type="button"
                                                             onClick={() => handlePrintPO(po)}
-                                                            className="text-emerald-300 bg-emerald-500/15 hover:bg-emerald-600 hover:text-white px-2.5 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer"
+                                                            className="text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                                                            title="Cetak PO"
                                                         >
-                                                            <Printer className="h-3.5 w-3.5" />
-                                                            <span>Cetak</span>
+                                                            <Printer className="h-3.5 w-3.5" /> Cetak
                                                         </button>
-                                                        {!alreadyReceived ? (
+
+                                                        {!alreadyReceived && (
                                                             <>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleOpenEditModal(po)}
-                                                                    className="text-amber-300 bg-amber-500/15 hover:bg-amber-600 hover:text-white px-2.5 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer"
-                                                                >
-                                                                    <Edit3 className="h-3.5 w-3.5" />
-                                                                    <span>Edit</span>
-                                                                </button>
-                                                                <button
-                                                                    type="button"
                                                                     onClick={() => handleConvertToReceiveItem(po.id || po.po_number)}
-                                                                    className="text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                                                                    className="text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 rounded-md transition cursor-pointer"
+                                                                    title="Proses ke Receive Item (RI)"
                                                                 >
-                                                                    Proses ke Receive Item
+                                                                    Proses ke RI
                                                                 </button>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => handleDeletePO(po)}
                                                                     title="Hapus PO"
-                                                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-rose-400 hover:text-white transition cursor-pointer"
+                                                                    className="text-rose-600 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/35 border border-rose-200 dark:border-rose-500/30 p-1.5 rounded-md transition cursor-pointer inline-flex items-center"
                                                                 >
                                                                     <Trash2 className="h-3.5 w-3.5" />
                                                                 </button>
                                                             </>
-                                                        ) : (
-                                                            <span className="text-slate-500 text-xs italic px-2">Sudah Diterima</span>
                                                         )}
                                                     </div>
                                                 </td>
@@ -1226,37 +1418,50 @@ export default function POList() {
                                         );
                                     })
                                 ) : (
-                                    <tr><td colSpan="6" className="px-6 py-10 text-center text-sm text-slate-500">Belum ada data Purchase Order.</td></tr>
+                                    <tr>
+                                        <td colSpan="6" className="px-6 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                                            {searchTerm
+                                                ? `Tidak ada Purchase Order yang cocok dengan "${searchTerm}".`
+                                                : 'Belum ada data Purchase Order.'}
+                                        </td>
+                                    </tr>
                                 )}
                             </tbody>
                         </table>
-                        <Pagination currentPage={pagination.currentPage} totalItems={pagination.totalItems} pageSize={pagination.pageSize} onPageChange={pagination.setCurrentPage} onPageSizeChange={pagination.setPageSize} />
+
+                        <Pagination
+                            currentPage={pagination.currentPage}
+                            totalItems={pagination.totalItems}
+                            pageSize={pagination.pageSize}
+                            onPageChange={pagination.setCurrentPage}
+                            onPageSizeChange={pagination.setPageSize}
+                        />
                     </div>
                 </div>
             )}
 
-            {/* TAB 2: HISTORY PER BULAN (INLINE ACCORDION LANGSUNG DI BAWAH BARIS BULAN) */}
+            {/* TAB 2: HISTORY PER BULAN (INLINE ACCORDION) */}
             {activeTab === 'history' && (
-                <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-5">
+                <div className="space-y-4">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                         <div>
-                            <h2 className="text-lg font-bold text-white">
+                            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                                 Catatan History Purchase Order Per Bulan
                             </h2>
-                            <p className="text-xs text-slate-400">
-                                Rekap otomatis setiap bulan dari Januari hingga bulan berjalan. Klik bulan untuk langsung membuka detail PO di bawahnya.
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Rekap otomatis setiap bulan dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka detail PO di bawahnya.
                             </p>
                         </div>
 
                         <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
                             <select
                                 value={selectedHistoryYear}
                                 onChange={(e) => {
                                     setSelectedHistoryYear(Number(e.target.value));
                                     setSelectedHistoryMonthKey(null);
                                 }}
-                                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-white rounded-xl text-sm font-semibold cursor-pointer"
+                                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
                             >
                                 {availableYears.map((yr) => (
                                     <option key={yr} value={yr}>
@@ -1267,19 +1472,19 @@ export default function POList() {
                         </div>
                     </div>
 
-                    <div className="overflow-x-auto border border-slate-800 rounded-xl">
-                        <table className="min-w-full divide-y divide-slate-800">
-                            <thead className="bg-slate-950">
+                    <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+                        <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+                            <thead className="bg-gray-50 dark:bg-slate-900">
                                 <tr>
-                                    <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Total PO</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Sudah Diterima</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Pending</th>
-                                    <th className="px-6 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total Nominal PO</th>
-                                    <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total PO</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Sudah Diterima</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Pending</th>
+                                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Nominal PO</th>
+                                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                                 </tr>
                             </thead>
-                            <tbody className="bg-slate-900 divide-y divide-slate-800">
+                            <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                                 {monthlyHistoryRecords.map((rec) => {
                                     const isSelected = selectedHistoryMonthKey === rec.key;
                                     return (
@@ -1288,35 +1493,35 @@ export default function POList() {
                                                 onClick={() => setSelectedHistoryMonthKey(isSelected ? null : rec.key)}
                                                 className={`transition cursor-pointer ${
                                                     isSelected
-                                                        ? 'bg-indigo-950/50'
-                                                        : 'hover:bg-slate-800/40'
+                                                        ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                                                        : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                                                 }`}
                                             >
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                                                     <div className="flex items-center gap-2">
                                                         <Calendar className="h-4 w-4 text-indigo-400" />
                                                         <span>{rec.label}</span>
                                                         {rec.isPastMonth ? (
-                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 border border-slate-700">
+                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                                                 Arsip Bulan Lalu
                                                             </span>
                                                         ) : (
-                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                                                            <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                                                 Bulan Berjalan
                                                             </span>
                                                         )}
                                                     </div>
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-200">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                                                     {rec.totalPo} PO
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 dark:text-emerald-400 font-semibold">
                                                     {rec.receivedCount}
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-400 font-semibold">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-500 dark:text-amber-400 font-semibold">
                                                     {rec.pendingCount}
                                                 </td>
-                                                <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-white">
+                                                <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-slate-900 dark:text-white">
                                                     Rp {rec.totalAmount.toLocaleString('id-ID')}
                                                 </td>
                                                 <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1326,7 +1531,7 @@ export default function POList() {
                                                             e.stopPropagation();
                                                             setSelectedHistoryMonthKey(isSelected ? null : rec.key);
                                                         }}
-                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                                                        className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                                                     >
                                                         <FileText className="h-3.5 w-3.5" />
                                                         <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1341,35 +1546,35 @@ export default function POList() {
 
                                             {isSelected && (
                                                 <tr>
-                                                    <td colSpan={6} className="p-4 bg-slate-950/80 border-t border-indigo-500/30">
-                                                        <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-                                                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                                                    <td colSpan={6} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                                                        <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                                                            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                                                 <div>
-                                                                    <h3 className="text-sm font-bold text-white">
+                                                                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                                                         Rincian History PO — {rec.label}
                                                                     </h3>
-                                                                    <p className="text-xs text-slate-400">
+                                                                    <p className="text-xs text-slate-500 dark:text-slate-400">
                                                                         Total {rec.totalPo} dokumen PO ({rec.totalItems} item) • Nilai Keseluruhan: Rp {rec.totalAmount.toLocaleString('id-ID')}
                                                                     </p>
                                                                 </div>
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => setSelectedHistoryMonthKey(null)}
-                                                                    className="text-xs text-slate-400 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                                                    className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                                                 >
                                                                     Tutup
                                                                 </button>
                                                             </div>
 
                                                             {rec.orders.length === 0 ? (
-                                                                <p className="text-sm text-slate-400 py-4 text-center">
+                                                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                                                     Tidak ada catatan transaksi Purchase Order pada bulan {rec.label}.
                                                                 </p>
                                                             ) : (
                                                                 <div className="overflow-x-auto">
-                                                                    <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                                                    <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                                                         <thead>
-                                                                            <tr className="text-left text-xs uppercase text-slate-400">
+                                                                            <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                                                                 <th className="py-2 px-3">Tanggal</th>
                                                                                 <th className="py-2 px-3">No. PO</th>
                                                                                 <th className="py-2 px-3">Supplier</th>
@@ -1379,28 +1584,26 @@ export default function POList() {
                                                                                 <th className="py-2 px-3 text-center">Aksi</th>
                                                                             </tr>
                                                                         </thead>
-                                                                        <tbody className="divide-y divide-slate-800">
+                                                                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                                                             {rec.orders.map((po, i) => {
-                                                                                const received =
-                                                                                    String(po.status || '').toLowerCase().includes('received') ||
-                                                                                    po.status === 'processed_to_so';
+                                                                                const received = isPoReceivedStatus(po);
                                                                                 return (
-                                                                                    <tr key={po.id || i} className="hover:bg-slate-800/40">
-                                                                                        <td className="py-2 px-3 text-slate-400 whitespace-nowrap">{extractCleanDate(po)}</td>
-                                                                                        <td className="py-2 px-3 font-mono font-bold text-blue-400 whitespace-nowrap">{po.po_number}</td>
-                                                                                        <td className="py-2 px-3 text-slate-200">{po.customer_name || po.supplier_name}</td>
-                                                                                        <td className="py-2 px-3 text-slate-400 text-xs">
+                                                                                    <tr key={po.id || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                                                        <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">{extractCleanDate(po)}</td>
+                                                                                        <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">{po.po_number}</td>
+                                                                                        <td className="py-2 px-3 text-slate-800 dark:text-slate-200">{po.customer_name || po.supplier_name}</td>
+                                                                                        <td className="py-2 px-3 text-slate-500 dark:text-slate-400 text-xs">
                                                                                             {po.subject || '-'} ({Array.isArray(po.items) ? po.items.length : 0} item)
                                                                                         </td>
-                                                                                        <td className="py-2 px-3 text-right font-semibold text-white whitespace-nowrap">
+                                                                                        <td className="py-2 px-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                                                                                             Rp {getPoGrandTotal(po).toLocaleString('id-ID')}
                                                                                         </td>
                                                                                         <td className="py-2 px-3 text-center whitespace-nowrap">
                                                                                             <span
                                                                                                 className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
                                                                                                     received
-                                                                                                        ? 'bg-emerald-500/20 text-emerald-300'
-                                                                                                        : 'bg-amber-500/20 text-amber-300'
+                                                                                                        ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                                                                                        : 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
                                                                                                 }`}
                                                                                             >
                                                                                                 {received ? 'Received (RI)' : (po.status || 'Pending')}
@@ -1410,14 +1613,14 @@ export default function POList() {
                                                                                             <button
                                                                                                 type="button"
                                                                                                 onClick={() => setSelectedPoDetail(po)}
-                                                                                                className="text-indigo-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                                                                             >
                                                                                                 <Eye className="h-3.5 w-3.5" /> Detail
                                                                                             </button>
                                                                                             <button
                                                                                                 type="button"
                                                                                                 onClick={() => handlePrintPO(po)}
-                                                                                                className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                                                                             >
                                                                                                 <Printer className="h-3.5 w-3.5" /> Cetak
                                                                                             </button>
@@ -1425,7 +1628,7 @@ export default function POList() {
                                                                                                 <button
                                                                                                     type="button"
                                                                                                     onClick={() => handleOpenEditModal(po)}
-                                                                                                    className="text-amber-400 hover:text-amber-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                                                                    className="text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                                                                                 >
                                                                                                     <Edit3 className="h-3.5 w-3.5" /> Edit
                                                                                                 </button>
@@ -1454,13 +1657,13 @@ export default function POList() {
             {/* MODAL DETAIL PURCHASE ORDER */}
             {selectedPoDetail && (
                 <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto">
-                    <div className="bg-slate-900 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden border border-slate-700 my-8">
-                        <div className="flex justify-between items-center px-6 py-4 border-b border-slate-800 bg-slate-950">
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden border border-slate-200 dark:border-slate-700 my-8">
+                        <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
                             <div>
-                                <h3 className="font-bold text-white text-lg">
-                                    Detail Purchase Order — {selectedPoDetail.po_number}
+                                <h3 className="font-bold text-slate-900 dark:text-white text-lg">
+                                    Detail Purchase Order — <span className="font-mono text-blue-600 dark:text-blue-400">{selectedPoDetail.po_number}</span>
                                 </h3>
-                                <p className="text-xs text-slate-400 mt-0.5">
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                                     Tanggal: {extractCleanDate(selectedPoDetail)} • Supplier: {selectedPoDetail.customer_name || selectedPoDetail.supplier_name}
                                 </p>
                             </div>
@@ -1468,14 +1671,14 @@ export default function POList() {
                                 <button
                                     type="button"
                                     onClick={() => handlePrintPO(selectedPoDetail)}
-                                    className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                                    className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                                 >
                                     <Printer className="h-3.5 w-3.5" /> Cetak PO
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setSelectedPoDetail(null)}
-                                    className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition cursor-pointer"
+                                    className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 transition cursor-pointer"
                                 >
                                     <X className="h-5 w-5" />
                                 </button>
@@ -1483,28 +1686,28 @@ export default function POList() {
                         </div>
 
                         <div className="p-6 space-y-5">
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-950 p-4 rounded-xl border border-slate-800 text-sm">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 text-sm">
                                 <div>
-                                    <span className="text-xs text-slate-500 uppercase font-bold">Supplier &amp; Alamat</span>
-                                    <p className="font-semibold text-white mt-0.5">{selectedPoDetail.customer_name || selectedPoDetail.supplier_name}</p>
-                                    <p className="text-xs text-slate-400 mt-0.5">{selectedPoDetail.customer_address || selectedPoDetail.supplier_address || '-'}</p>
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Supplier &amp; Alamat</span>
+                                    <p className="font-semibold text-slate-900 dark:text-white mt-0.5">{selectedPoDetail.customer_name || selectedPoDetail.supplier_name}</p>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{selectedPoDetail.customer_address || selectedPoDetail.supplier_address || '-'}</p>
                                 </div>
                                 <div>
-                                    <span className="text-xs text-slate-500 uppercase font-bold">Subjek / Proyek</span>
-                                    <p className="text-slate-200 mt-0.5">{selectedPoDetail.subject || '-'}</p>
-                                    <p className="text-xs text-slate-400 mt-0.5">Terms: {selectedPoDetail.terms || 'CASH'}</p>
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Subjek / Proyek</span>
+                                    <p className="text-slate-800 dark:text-slate-200 mt-0.5">{selectedPoDetail.subject || '-'}</p>
+                                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Terms: {selectedPoDetail.terms || 'CASH'}</p>
                                 </div>
                                 <div>
-                                    <span className="text-xs text-slate-500 uppercase font-bold">Grand Total</span>
-                                    <p className="text-lg font-extrabold text-blue-400 mt-0.5">
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Grand Total</span>
+                                    <p className="text-lg font-extrabold text-blue-600 dark:text-blue-400 mt-0.5">
                                         Rp {getPoGrandTotal(selectedPoDetail).toLocaleString('id-ID')}
                                     </p>
                                 </div>
                             </div>
 
-                            <div className="border border-slate-800 rounded-xl overflow-x-auto">
+                            <div className="border border-gray-200 dark:border-slate-800 rounded-xl overflow-x-auto">
                                 <table className="w-full text-left text-sm">
-                                    <thead className="bg-slate-950 text-slate-400 text-xs uppercase border-b border-slate-800">
+                                    <thead className="bg-gray-50 dark:bg-slate-950 text-gray-500 dark:text-slate-400 text-xs uppercase border-b border-gray-200 dark:border-slate-800">
                                         <tr>
                                             <th className="p-3">#</th>
                                             <th className="p-3">Part Number</th>
@@ -1514,18 +1717,18 @@ export default function POList() {
                                             <th className="p-3 text-right">Subtotal</th>
                                         </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800">
+                                    <tbody className="divide-y divide-gray-200 dark:divide-slate-800">
                                         {(selectedPoDetail.items || []).map((it, i) => {
                                             const qty = Number(it.qty ?? it.quantity ?? 0);
                                             const price = Number(it.unit_price || 0);
                                             return (
                                                 <tr key={it.id || i}>
                                                     <td className="p-3 text-slate-400">{i + 1}</td>
-                                                    <td className="p-3 font-mono text-xs text-blue-400">{it.part_number || '-'}</td>
-                                                    <td className="p-3 text-white">{it.description || '-'}</td>
-                                                    <td className="p-3 text-center text-slate-200">{qty} {it.unit || 'PCS'}</td>
-                                                    <td className="p-3 text-right text-slate-300">Rp {price.toLocaleString('id-ID')}</td>
-                                                    <td className="p-3 text-right font-semibold text-white">Rp {(qty * price).toLocaleString('id-ID')}</td>
+                                                    <td className="p-3 font-mono text-xs text-blue-600 dark:text-blue-400">{it.part_number || '-'}</td>
+                                                    <td className="p-3 text-slate-900 dark:text-white">{it.description || '-'}</td>
+                                                    <td className="p-3 text-center text-slate-600 dark:text-slate-200">{qty} {it.unit || 'PCS'}</td>
+                                                    <td className="p-3 text-right text-slate-600 dark:text-slate-300">Rp {price.toLocaleString('id-ID')}</td>
+                                                    <td className="p-3 text-right font-semibold text-slate-900 dark:text-white">Rp {(qty * price).toLocaleString('id-ID')}</td>
                                                 </tr>
                                             );
                                         })}
@@ -1551,7 +1754,17 @@ export default function POList() {
                             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                                 <div>
                                     <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Nomor PO</label>
-                                    <input type="text" required placeholder="Contoh: PO-2026-001" value={formData.po_number} onChange={(e) => setFormData({ ...formData, po_number: e.target.value })} className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-white rounded-lg text-sm font-mono font-bold" />
+                                    <input
+                                        type="text"
+                                        required
+                                        placeholder="Contoh: 26120001"
+                                        value={formData.po_number}
+                                        onChange={(e) => {
+                                            setPoNumberManuallyEdited(true);
+                                            setFormData({ ...formData, po_number: e.target.value });
+                                        }}
+                                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 text-white rounded-lg text-sm font-mono font-bold"
+                                    />
                                 </div>
                                 <div>
                                     <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">PO Date</label>

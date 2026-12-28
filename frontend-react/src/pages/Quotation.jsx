@@ -1,7 +1,8 @@
 ﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
-  FileSignature, Plus, ArrowLeft, Save, Trash2, Printer, CheckCircle2, RefreshCw, Calendar, Package, ArrowRightCircle, XCircle,
-  List, History, ChevronRight, FileText
+  FileSignature, PlusCircle, Plus, ArrowLeft, Save, Trash2, Printer,
+  CheckCircle2, RefreshCw, Calendar, Package, ArrowRightCircle, XCircle,
+  List, History, ChevronRight, FileText, Search, Eye, X, Clock,
 } from 'lucide-react';
 import api, { getProducts, getCustomers, getCustomerPartNumbers, getMasterSettings } from '../services/api';
 import { swalError, swalToast } from '../utils/swal';
@@ -14,12 +15,12 @@ const MASTER_SETTINGS_CACHE_KEY = 'aldigens_master_settings';
 
 const MONTHS_ID = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
 const MONTHS_SHORT_ID = [
   'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
-  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'
+  'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
 ];
 
 const DEFAULT_CURRENCY = 'IDR (Rupiah)';
@@ -62,6 +63,14 @@ const extractCleanDate = (item) => {
   const raw = String(item?.date || item?.quotation_date || item?.created_at || '');
   return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
 };
+
+const sortQuotationsLatest = (list = []) =>
+  [...list].sort((a, b) => {
+    const dateA = extractCleanDate(a);
+    const dateB = extractCleanDate(b);
+    if (dateA !== dateB) return dateB.localeCompare(dateA);
+    return Number(b?.id || 0) - Number(a?.id || 0);
+  });
 
 const extractYearMonth = (value) => {
   const m = String(value || '').match(/^(\d{4})-(\d{2})/);
@@ -166,7 +175,10 @@ const createEmptyFormData = (existingQuotes = [], targetDate = getTodayStr()) =>
 const calcQuotationGrandTotal = (q) => {
   if (q.grand_total != null && Number(q.grand_total) > 0) return Number(q.grand_total);
   const sub = (q.items || []).reduce((acc, curr) => acc + (Number(curr.qty || 0) * Number(curr.unit_price || 0)), 0);
-  const taxPct = q.tax_percentage ?? 11;
+  const taxPct =
+    q.tax_percentage !== undefined && q.tax_percentage !== null && q.tax_percentage !== ''
+      ? Number(q.tax_percentage)
+      : 11;
   return sub * (1 + taxPct / 100);
 };
 
@@ -209,7 +221,10 @@ const normalizeQuotationRecord = (q = {}) => {
     terms_of_delivery: q.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY,
     terms_of_warranty: q.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY,
     status: q.status ?? 'Pending',
-    tax_percentage: Number(q.tax_percentage ?? 11),
+    tax_percentage:
+      q.tax_percentage !== undefined && q.tax_percentage !== null && q.tax_percentage !== ''
+        ? Number(q.tax_percentage)
+        : 11,
     sub_total: Number(q.sub_total ?? 0),
     tax_amount: Number(q.tax_amount ?? 0),
     grand_total: calcQuotationGrandTotal({ ...q, items }),
@@ -542,6 +557,7 @@ export default function Quotation() {
   const [masterCustomers, setMasterCustomers] = useState(() => readCache(['aldigens_master_customers', 'customers']));
   const [customerParts, setCustomerParts] = useState(() => readCache(['aldigens_customer_parts', 'customer_part_numbers']));
   const [masterSettings, setMasterSettings] = useState(() => readCache([MASTER_SETTINGS_CACHE_KEY]));
+
   const [isCreating, setIsCreating] = useState(false);
   const [selectedQuotation, setSelectedQuotation] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -550,7 +566,8 @@ export default function Quotation() {
   const [successMsg, setSuccessMsg] = useState('');
   const [loadingProducts, setLoadingProducts] = useState(false);
 
-  // Tab & Filter Bulan
+  // Search, Tab & Filter Bulan
+  const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
@@ -614,7 +631,7 @@ export default function Quotation() {
         throw new Error('Format respons /quotations tidak berupa array.');
       }
 
-      const normalized = rawData.map(normalizeQuotationRecord);
+      const normalized = sortQuotationsLatest(rawData.map(normalizeQuotationRecord));
       setQuotations(normalized);
       localStorage.setItem(QUOTATION_STORAGE_KEY, JSON.stringify(normalized));
 
@@ -647,12 +664,22 @@ export default function Quotation() {
   }, [quotations]);
 
   const filteredQuotations = useMemo(() => {
-    if (monthFilter === 'ALL') return quotations;
+    const q = searchTerm.trim().toLowerCase();
     return quotations.filter((item) => {
-      const ym = extractYearMonth(extractCleanDate(item));
-      return ym?.key === monthFilter;
+      if (monthFilter !== 'ALL') {
+        const ym = extractYearMonth(extractCleanDate(item));
+        if (ym?.key !== monthFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        String(item.quotation_number || '').toLowerCase().includes(q) ||
+        String(item.customer_name || '').toLowerCase().includes(q) ||
+        String(item.subject || '').toLowerCase().includes(q) ||
+        String(item.model_unit || '').toLowerCase().includes(q) ||
+        String(item.attention_person || '').toLowerCase().includes(q)
+      );
     });
-  }, [quotations, monthFilter]);
+  }, [quotations, searchTerm, monthFilter]);
 
   const pagination = usePagination(filteredQuotations, 10);
 
@@ -703,7 +730,13 @@ export default function Quotation() {
     return records;
   }, [quotations, selectedHistoryYear, currentYear, currentMonth]);
 
-  // Kalkulasi Real-time
+  // KPI Metrics
+  const totalQuoteValue = quotations.reduce((sum, q) => sum + calcQuotationGrandTotal(q), 0);
+  const totalDealCount = quotations.filter((q) => q.status === 'Deal').length;
+  const pendingQuotes = quotations.filter((q) => q.status !== 'Deal' && q.status !== 'Not Deal');
+  const totalPendingValue = pendingQuotes.reduce((sum, q) => sum + calcQuotationGrandTotal(q), 0);
+
+  // Kalkulasi Real-time Form
   const subTotal = formData.items.reduce((acc, curr) => acc + (Number(curr.qty || 1) * Number(curr.unit_price || 0)), 0);
   const taxAmount = subTotal * (taxPercentage / 100);
   const grandTotal = subTotal + taxAmount;
@@ -904,7 +937,10 @@ export default function Quotation() {
         items: Array.isArray(savedObj.items) && savedObj.items.length > 0 ? savedObj.items : itemsPayload,
       });
 
-      const updatedList = [normSaved, ...quotations.filter((q) => q.quotation_number !== normSaved.quotation_number)];
+      const updatedList = sortQuotationsLatest([
+        normSaved,
+        ...quotations.filter((q) => q.quotation_number !== normSaved.quotation_number),
+      ]);
       setQuotations(updatedList);
       localStorage.setItem(QUOTATION_STORAGE_KEY, JSON.stringify(updatedList));
 
@@ -943,7 +979,7 @@ export default function Quotation() {
   };
 
   const handleActionStatus = async (q, newStatus, e) => {
-    e.stopPropagation();
+    e?.stopPropagation?.();
     if (!isValidDbId(q.id)) {
       swalError('Data Belum Tersinkron', 'ID Quotation tidak valid di database. Silakan refresh halaman terlebih dahulu.');
       return;
@@ -1030,17 +1066,17 @@ export default function Quotation() {
 
   const statusBadge = (status) => {
     const map = {
-      Pending: 'bg-amber-50 text-amber-700 border-amber-500/30',
-      Deal: 'bg-emerald-50 text-emerald-700 border-emerald-500/30',
-      'Not Deal': 'bg-rose-50 text-rose-700 border-rose-500/30',
+      Pending: 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/30',
+      Deal: 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+      'Not Deal': 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/30',
     };
-    return map[status] || 'bg-slate-800 text-slate-300 border-slate-700';
+    return map[status] || 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-600';
   };
 
   const printQuotation = (qData) => {
     if (!qData) return;
 
-    const logoUrl = new URL(logoAldigens, window.location.origin).href;
+    const logoUrl = new URL(logoAldigens, window.location.href).href;
     const htmlContent = buildQuotationHtml(qData, logoUrl);
 
     const oldFrame = document.getElementById('print-quotation-frame');
@@ -1086,63 +1122,117 @@ export default function Quotation() {
     }
   };
 
+  const detailSubTotal = selectedQuotation
+    ? (Number(selectedQuotation.sub_total || 0) > 0
+      ? Number(selectedQuotation.sub_total)
+      : (selectedQuotation.items || []).reduce((acc, curr) => acc + (Number(curr.qty || 0) * Number(curr.unit_price || 0)), 0))
+    : 0;
+  const detailTaxPct = selectedQuotation
+    ? (selectedQuotation.tax_percentage !== undefined && selectedQuotation.tax_percentage !== null && selectedQuotation.tax_percentage !== ''
+      ? Number(selectedQuotation.tax_percentage)
+      : 11)
+    : 11;
+  const detailTaxAmount = selectedQuotation
+    ? (selectedQuotation.tax_amount !== undefined && selectedQuotation.tax_amount !== null && (Number(selectedQuotation.tax_amount) > 0 || detailTaxPct === 0)
+      ? Number(selectedQuotation.tax_amount)
+      : detailSubTotal * (detailTaxPct / 100))
+    : 0;
+  const detailGrandTotal = selectedQuotation
+    ? (Number(selectedQuotation.grand_total || 0) > 0
+      ? Number(selectedQuotation.grand_total)
+      : detailSubTotal + detailTaxAmount)
+    : 0;
+
   return (
-    <div className="p-4 md:p-8 w-full max-w-full space-y-6">
+    <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
       {!isCreating && !selectedQuotation && (
         <>
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-6 rounded-2xl shadow-sm border border-slate-800">
-            <div className="flex items-center gap-4">
-              <div className="bg-teal-500 p-3 rounded-xl shadow">
-                <FileSignature className="h-6 w-6 text-white" />
+          {/* KPI Summary Cards & Search Bar (seragam dengan Purchase Invoice / Purchase Payment) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Total Nilai Penawaran
+                </span>
+                <FileSignature className="h-5 w-5 text-teal-500 dark:text-teal-400" />
               </div>
-              <div>
-                <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Quotation</h1>
-                <p className="text-sm text-slate-500 mt-1">Buat dan cetak surat penawaran harga resmi untuk calon pelanggan.</p>
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-teal-600 dark:text-teal-400">
+                  {formatRupiah(totalQuoteValue)}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {quotations.length} surat penawaran ({totalDealCount} Deal)
+                </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  fetchQuotations(false);
-                  fetchMasterSettings();
-                }}
-                title="Refresh data dari server"
-                className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition cursor-pointer"
-              >
-                <RefreshCw className={`w-5 h-5 ${loadingQuotations ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  resetForm(quotations);
-                  fetchMasterSettings();
-                  setIsCreating(true);
-                }}
-                className="flex items-center gap-2 bg-teal-600 hover:bg-teal-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-lg shadow-teal-500/20 transition-all cursor-pointer"
-              >
-                <Plus className="w-5 h-5" />
-                <span>Buat Penawaran</span>
-              </button>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Penawaran Menunggu Keputusan
+                </span>
+                <Clock className="h-5 w-5 text-amber-400" />
+              </div>
+              <div className="mt-2">
+                <p className="text-2xl font-bold text-amber-500 dark:text-amber-400">
+                  {formatRupiah(totalPendingValue)}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {pendingQuotes.length} penawaran berstatus Pending
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+              <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                Cari No. Reff / Customer / Subject
+              </label>
+              <div className="relative">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    pagination.setCurrentPage(1);
+                    if (activeTab !== 'list') setActiveTab('list');
+                  }}
+                  placeholder="Ketik No. Reff, Customer, Unit..."
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchTerm('');
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                    title="Hapus pencarian"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Switcher Tab Daftar & History Per Bulan */}
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white p-4 rounded-2xl shadow-sm border border-slate-800">
+          {/* Switcher Tab & Actions */}
+          <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setActiveTab('list')}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'list'
-                    ? 'bg-teal-600 text-white shadow'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <List className="h-4 w-4" />
                 <span>Daftar Quotation</span>
-                <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/20' : 'bg-slate-200'}`}>
-                  {quotations.length}
+                <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+                  {filteredQuotations.length}
                 </span>
               </button>
 
@@ -1152,10 +1242,10 @@ export default function Quotation() {
                   setActiveTab('history');
                   setExpandedHistoryMonthKey(null);
                 }}
-                className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+                className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
                   activeTab === 'history'
                     ? 'bg-indigo-600 text-white shadow'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
                 <History className="h-4 w-4" />
@@ -1163,38 +1253,66 @@ export default function Quotation() {
               </button>
             </div>
 
-            {activeTab === 'list' && (
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-slate-400" />
-                <select
-                  value={monthFilter}
-                  onChange={(e) => {
-                    setMonthFilter(e.target.value);
-                    pagination.setCurrentPage(1);
-                  }}
-                  className="px-3 py-2 bg-slate-50 border border-slate-700 text-slate-700 rounded-xl text-sm outline-none focus:ring-2 focus:ring-teal-500"
-                >
-                  <option value="ALL">Semua Bulan</option>
-                  {availableMonthOptions.map((ymKey) => (
-                    <option key={ymKey} value={ymKey}>
-                      {formatMonthLabel(ymKey)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+              {activeTab === 'list' && (
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-slate-400" />
+                  <select
+                    value={monthFilter}
+                    onChange={(e) => {
+                      setMonthFilter(e.target.value);
+                      pagination.setCurrentPage(1);
+                    }}
+                    className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm"
+                  >
+                    <option value="ALL">Semua Bulan</option>
+                    {availableMonthOptions.map((ymKey) => (
+                      <option key={ymKey} value={ymKey}>
+                        {formatMonthLabel(ymKey)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  fetchQuotations(false);
+                  fetchMasterSettings();
+                }}
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                title="Muat ulang data dari server"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingQuotations ? 'animate-spin' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  resetForm(quotations);
+                  fetchMasterSettings();
+                  setIsCreating(true);
+                }}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+              >
+                <PlusCircle className="h-4 w-4" />
+                <span>Buat Penawaran</span>
+              </button>
+            </div>
           </div>
         </>
       )}
 
       {successMsg && (
-        <div className="bg-emerald-50 border border-emerald-500/30 text-emerald-700 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4" /> {successMsg}
+        <div className="bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{successMsg}</span>
         </div>
       )}
 
       {loadError && (
-        <div className="bg-red-50 border border-red-500/30 text-red-700 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
+        <div className="bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300 text-sm px-4 py-3 rounded-xl flex items-center gap-2">
           <XCircle className="h-4 w-4 shrink-0" />
           <span>{loadError}</span>
         </div>
@@ -1202,30 +1320,39 @@ export default function Quotation() {
 
       {/* ---------- FORM BUAT QUOTATION ---------- */}
       {isCreating ? (
-        <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
-            <div className="flex items-center gap-4">
-              <button type="button" onClick={() => setIsCreating(false)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
-                <ArrowLeft className="w-5 h-5" />
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div className="flex items-center justify-between pb-4 border-b border-gray-200 dark:border-slate-700">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setIsCreating(false)}
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+              >
+                <ArrowLeft className="h-5 w-5 text-slate-500 dark:text-slate-300" />
               </button>
               <div>
-                <h2 className="text-xl font-bold text-slate-800">Formulir Penawaran Harga</h2>
-                <p className="text-sm text-slate-500">Sesuaikan dengan standar format penawaran.</p>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Formulir Penawaran Harga (Quotation)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Sesuaikan dengan standar format surat penawaran resmi PT. Aldigens Putera Persada
+                </p>
               </div>
             </div>
-            <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-6 py-2.5 rounded-xl font-medium shadow-lg shadow-emerald-500/20 transition cursor-pointer">
-              {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>{saving ? 'Menyimpan...' : 'Simpan Quotation'}</span>
-            </button>
+            <span className="px-3 py-1 bg-teal-500/15 border border-teal-500/30 text-teal-600 dark:text-teal-400 rounded-full text-xs font-mono font-bold">
+              {formData.quotation_number}
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">No. Penawaran (Reff)</label>
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                No. Penawaran (Reff) *
+              </label>
               <input
                 type="text"
                 required
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm font-mono font-bold text-teal-600 dark:text-teal-400 outline-none focus:border-blue-500"
                 value={formData.quotation_number}
                 onChange={(e) => {
                   isQuoteNoEditedRef.current = true;
@@ -1233,55 +1360,65 @@ export default function Quotation() {
                 }}
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Tanggal</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Tanggal *
+              </label>
               <input
                 type="date"
                 required
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.date}
                 onChange={(e) => handleDateChange(e.target.value)}
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Berlaku Sampai (Valid Until)</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Berlaku Sampai *
+              </label>
               <input
                 type="date"
                 required
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.valid_until}
                 onChange={(e) => setFormData((prev) => ({ ...prev, valid_until: e.target.value }))}
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Revision</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Revision
+              </label>
               <input
                 type="number"
                 min="0"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.revision}
                 onChange={(e) => setFormData((prev) => ({ ...prev, revision: e.target.value }))}
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Model Unit</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Model Unit *
+              </label>
               <input
                 type="text"
                 required
                 placeholder="SY215H"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.model_unit}
                 onChange={(e) => setFormData((prev) => ({ ...prev, model_unit: e.target.value }))}
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Nama Customer / Perusahaan <span className="text-red-500">*</span></label>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Nama Customer / Perusahaan <span className="text-rose-500">*</span>
+              </label>
               <select
                 required
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                 value={formData.customer_name}
                 onChange={(e) => handleCustomerChange(e.target.value)}
               >
@@ -1297,87 +1434,97 @@ export default function Quotation() {
                 })}
               </select>
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Nama Kontak (Up) <span className="text-red-500">*</span></label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Nama Kontak (Up) <span className="text-rose-500">*</span>
+              </label>
               <input
                 type="text"
                 required
                 placeholder="Bapak Yanuar"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.attention_person}
                 onChange={(e) => setFormData((prev) => ({ ...prev, attention_person: e.target.value }))}
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Admin Sales</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Admin Sales *
+              </label>
               <input
                 type="text"
                 required
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.admin_sales}
                 onChange={(e) => setFormData((prev) => ({ ...prev, admin_sales: e.target.value }))}
               />
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Telepon Customer (Tlp)</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Telepon Customer (Tlp)
+              </label>
               <input
                 type="text"
                 placeholder="Contoh: (021) 6501234"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.customer_phone}
                 onChange={(e) => setFormData((prev) => ({ ...prev, customer_phone: e.target.value }))}
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">E-mail Customer</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                E-mail Customer
+              </label>
               <input
                 type="email"
                 placeholder="Contoh: purchasing@customer.co.id"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.customer_email}
                 onChange={(e) => setFormData((prev) => ({ ...prev, customer_email: e.target.value }))}
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Alamat Customer <span className="text-red-500">*</span></label>
-              <input
-                type="text"
-                required
-                placeholder="Jl. Angkasa 1-3 Gunung Sahari Utara..."
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
-                value={formData.customer_address}
-                onChange={(e) => setFormData((prev) => ({ ...prev, customer_address: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Perihal / Subject</label>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Perihal / Subject *
+              </label>
               <input
                 type="text"
                 required
                 placeholder="Safety Device / FABRICATION"
-                className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition"
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 value={formData.subject}
                 onChange={(e) => setFormData((prev) => ({ ...prev, subject: e.target.value }))}
+              />
+            </div>
+
+            <div className="md:col-span-3">
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                Alamat Customer <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Jl. Angkasa 1-3 Gunung Sahari Utara..."
+                className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                value={formData.customer_address}
+                onChange={(e) => setFormData((prev) => ({ ...prev, customer_address: e.target.value }))}
               />
             </div>
           </div>
 
           {/* General Sales Terms & Condition */}
-          <div className="space-y-4 pt-6 border-t border-slate-800">
-            <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700">
+          <div className="bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               General Sales Terms &amp; Condition
             </h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Currency</label>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Currency
+                </label>
                 <select
-                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                   value={formData.currency}
                   onChange={(e) => setFormData((prev) => ({ ...prev, currency: e.target.value }))}
                 >
@@ -1387,10 +1534,12 @@ export default function Quotation() {
                   ))}
                 </select>
               </div>
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Place of Delivery</label>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Place of Delivery
+                </label>
                 <select
-                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                   value={formData.place_of_delivery}
                   onChange={(e) => setFormData((prev) => ({ ...prev, place_of_delivery: e.target.value }))}
                 >
@@ -1400,10 +1549,12 @@ export default function Quotation() {
                   ))}
                 </select>
               </div>
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Terms of Warranty</label>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Terms of Warranty
+                </label>
                 <select
-                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                   value={formData.terms_of_warranty}
                   onChange={(e) => setFormData((prev) => ({ ...prev, terms_of_warranty: e.target.value }))}
                 >
@@ -1414,11 +1565,13 @@ export default function Quotation() {
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Terms of Payment</label>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Terms of Payment
+                </label>
                 <select
-                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                   value={formData.terms_of_payment}
                   onChange={(e) => setFormData((prev) => ({ ...prev, terms_of_payment: e.target.value }))}
                 >
@@ -1428,10 +1581,12 @@ export default function Quotation() {
                   ))}
                 </select>
               </div>
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Terms of Delivery</label>
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300 mb-1.5">
+                  Terms of Delivery
+                </label>
                 <select
-                  className="w-full bg-slate-50 border border-slate-700 rounded-xl px-4 py-3 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-teal-500 transition cursor-pointer"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                   value={formData.terms_of_delivery}
                   onChange={(e) => setFormData((prev) => ({ ...prev, terms_of_delivery: e.target.value }))}
                 >
@@ -1444,33 +1599,44 @@ export default function Quotation() {
             </div>
           </div>
 
-          <div className="space-y-4 pt-6 border-t border-slate-800">
+          {/* Rincian Barang / Jasa */}
+          <div className="space-y-4">
             <div className="flex justify-between items-center">
-              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
-                <Package className="w-4 h-4 text-teal-500" /> Rincian Barang / Jasa (Part Number &amp; Deskripsi)
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                <Package className="w-4 h-4 text-teal-500 dark:text-teal-400" />
+                Rincian Barang / Jasa (Part Number &amp; Deskripsi)
               </h3>
-              <button type="button" onClick={handleAddItem} className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs px-4 py-2 rounded-xl transition cursor-pointer">
+              <button
+                type="button"
+                onClick={handleAddItem}
+                className="flex items-center gap-1.5 bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition cursor-pointer"
+              >
                 <Plus className="w-4 h-4" /> Tambah Baris
               </button>
             </div>
 
             {formData.items.length === 0 ? (
-              <p className="text-sm text-slate-400 bg-slate-50 border border-dashed border-slate-700 rounded-xl p-6 text-center">
-                Belum ada item yang ditambahkan. Silakan klik tombol &quot;Tambah Baris&quot;.
+              <p className="text-sm text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-600 rounded-xl p-6 text-center">
+                Belum ada item yang ditambahkan. Silakan pilih Customer lalu klik tombol &quot;Tambah Baris&quot;.
               </p>
             ) : (
               <div className="space-y-3">
                 {formData.items.map((item, index) => (
-                  <div key={index} className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-800 items-center">
+                  <div
+                    key={index}
+                    className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-50 dark:bg-slate-900/70 p-4 rounded-xl border border-slate-200 dark:border-slate-700 items-center"
+                  >
                     <div className="md:col-span-3">
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1">PART NUMBER (Ketik / Pilih)</label>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        Part Number (Ketik / Pilih)
+                      </label>
                       <input
                         type="text"
                         list={`master-parts-${index}`}
                         placeholder={loadingProducts ? 'Memuat produk...' : 'Ketik atau pilih Part No...'}
                         value={item.part_number}
                         onChange={(e) => handleItemChange(index, 'part_number', e.target.value)}
-                        className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-500"
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 disabled:opacity-60"
                         required
                         disabled={!formData.customer_name}
                       />
@@ -1483,24 +1649,64 @@ export default function Quotation() {
                       </datalist>
                     </div>
                     <div className="md:col-span-4">
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1">DESCRIPTION (Auto-filled)</label>
-                      <input type="text" required placeholder="REINFORCE MODIFICATION..." className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-500" value={item.description} onChange={(e) => handleItemChange(index, 'description', e.target.value)} />
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        Description (Auto-filled)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="REINFORCE MODIFICATION..."
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                        value={item.description}
+                        onChange={(e) => handleItemChange(index, 'description', e.target.value)}
+                      />
                     </div>
                     <div className="md:col-span-1">
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1">QTY</label>
-                      <input type="number" min="1" required className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-500 text-center" value={item.qty} onChange={(e) => handleItemChange(index, 'qty', e.target.value)} />
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        Qty
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 text-center"
+                        value={item.qty}
+                        onChange={(e) => handleItemChange(index, 'qty', e.target.value)}
+                      />
                     </div>
                     <div className="md:col-span-1">
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1">UNIT</label>
-                      <input type="text" required className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-500 text-center" value={item.unit} onChange={(e) => handleItemChange(index, 'unit', e.target.value)} />
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        Unit
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 text-center"
+                        value={item.unit}
+                        onChange={(e) => handleItemChange(index, 'unit', e.target.value)}
+                      />
                     </div>
                     <div className="md:col-span-2">
-                      <label className="block text-[10px] font-bold text-slate-400 mb-1">HARGA SATUAN (Rp)</label>
-                      <input type="number" min="0" required className="w-full bg-white border border-slate-700 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-teal-500 text-right" value={item.unit_price} onChange={(e) => handleItemChange(index, 'unit_price', e.target.value)} />
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        Harga Satuan (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        required
+                        className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 text-right"
+                        value={item.unit_price}
+                        onChange={(e) => handleItemChange(index, 'unit_price', e.target.value)}
+                      />
                     </div>
                     <div className="md:col-span-1 text-right">
-                      <button type="button" onClick={() => handleRemoveItem(index)} className="p-2 text-rose-500 hover:bg-rose-500/10 rounded-xl transition cursor-pointer mt-4">
-                        <Trash2 className="w-5 h-5" />
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveItem(index)}
+                        className="p-2 text-rose-500 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/20 rounded-lg transition cursor-pointer mt-4"
+                        title="Hapus baris"
+                      >
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -1508,31 +1714,39 @@ export default function Quotation() {
               </div>
             )}
 
-            {/* Bagian Perhitungan Sub Total, PPN, dan Grand Total */}
+            {/* Kalkulasi Sub Total, PPN, dan Grand Total */}
             {formData.items.length > 0 && (
-              <div className="bg-slate-50 rounded-xl p-5 border border-slate-800 space-y-4 mt-6 shadow-sm">
-                <div className="flex justify-between items-center text-sm font-semibold text-slate-500">
+              <div className="bg-slate-50 dark:bg-slate-900/70 rounded-xl p-5 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex justify-between items-center text-sm font-semibold text-slate-500 dark:text-slate-400">
                   <span>Sub Total:</span>
-                  <span className="text-slate-700">
-                    Rp {subTotal.toLocaleString('id-ID')}
+                  <span className="text-slate-800 dark:text-slate-200">
+                    {formatRupiah(subTotal)}
                   </span>
                 </div>
 
-                <div className="flex justify-between items-center text-sm">
+                <div className="flex flex-wrap justify-between items-center gap-3 text-sm">
                   <div className="flex items-center gap-3">
-                    <span className="font-bold text-slate-700">PPN (%):</span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">PPN (%):</span>
                     <div className="flex gap-1.5">
                       <button
                         type="button"
                         onClick={() => setTaxPercentage(11)}
-                        className={`px-3 py-1 rounded text-xs font-semibold border transition cursor-pointer ${taxPercentage === 11 ? 'bg-teal-600 text-white border-teal-600' : 'bg-slate-100 text-slate-600 border-slate-700 hover:bg-slate-200'}`}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold border transition cursor-pointer ${
+                          taxPercentage === 11
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
                       >
                         11%
                       </button>
                       <button
                         type="button"
                         onClick={() => setTaxPercentage(0)}
-                        className={`px-3 py-1 rounded text-xs font-semibold border transition cursor-pointer ${taxPercentage === 0 ? 'bg-slate-700 text-white border-slate-600' : 'bg-slate-100 text-slate-600 border-slate-700 hover:bg-slate-200'}`}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold border transition cursor-pointer ${
+                          taxPercentage === 0
+                            ? 'bg-slate-700 text-white border-slate-600'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
                       >
                         0%
                       </button>
@@ -1545,243 +1759,377 @@ export default function Quotation() {
                       max="100"
                       value={taxPercentage}
                       onChange={(e) => setTaxPercentage(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
-                      className="w-16 px-2 py-1 bg-white border border-slate-700 rounded text-center text-sm font-medium outline-none focus:ring-2 focus:ring-teal-500"
+                      className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-md text-center text-sm font-medium text-slate-900 dark:text-white outline-none focus:border-blue-500"
                     />
-                    <span className="text-slate-500 font-medium">
-                      (+ Rp {taxAmount.toLocaleString('id-ID')})
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">
+                      (+ {formatRupiah(taxAmount)})
                     </span>
                   </div>
                 </div>
 
-                <div className="border-t border-slate-800 pt-4 flex justify-between items-center text-lg font-bold">
-                  <span className="text-slate-800">Grand Total:</span>
-                  <span className="text-teal-600">
-                    Rp {grandTotal.toLocaleString('id-ID')}
+                <div className="border-t border-slate-200 dark:border-slate-700 pt-3 flex justify-between items-center text-lg font-bold">
+                  <span className="text-slate-900 dark:text-white">Grand Total:</span>
+                  <span className="text-teal-600 dark:text-teal-400">
+                    {formatRupiah(grandTotal)}
                   </span>
                 </div>
               </div>
             )}
           </div>
+
+          <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setIsCreating(false)}
+              className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-5 py-2 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              <span>{saving ? 'Menyimpan...' : 'Simpan Quotation'}</span>
+            </button>
+          </div>
         </form>
       ) : selectedQuotation ? (
-
         /* ---------- DETAIL QUOTATION ---------- */
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 p-8 space-y-8 w-full">
-          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-800 pb-5 gap-4">
-            <div className="flex items-center gap-4">
-              <button type="button" onClick={() => setSelectedQuotation(null)} className="p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 transition cursor-pointer">
+        <div className="space-y-5">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-gray-200 dark:border-slate-700 pb-4 gap-4">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setSelectedQuotation(null)}
+                className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+              >
                 <ArrowLeft className="w-5 h-5" />
               </button>
               <div>
-                <h2 className="text-2xl font-black text-slate-800 tracking-tight">Penawaran: {selectedQuotation.quotation_number}</h2>
-                <p className="text-sm text-slate-500 flex items-center gap-1.5 mt-1">
-                  <Calendar className="w-4 h-4" /> Tanggal: {formatQuoteDate(selectedQuotation.date)} | Rev: {selectedQuotation.revision ?? '0'} | Model Unit: {selectedQuotation.model_unit || 'SY215H'}
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Detail Quotation —{' '}
+                  <span className="font-mono text-teal-600 dark:text-teal-400">
+                    {selectedQuotation.quotation_number}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
+                  <Calendar className="w-3.5 h-3.5" /> Tanggal: {formatQuoteDate(selectedQuotation.date)} | Rev: {selectedQuotation.revision ?? '0'} | Model Unit: {selectedQuotation.model_unit || 'SY215H'}
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-3">
-              <span className={`px-4 py-2 rounded-xl text-sm font-bold border ${statusBadge(selectedQuotation.status || 'Pending')}`}>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 ${statusBadge(selectedQuotation.status || 'Pending')}`}>
+                {selectedQuotation.status === 'Deal' && <CheckCircle2 className="w-3.5 h-3.5" />}
                 {selectedQuotation.status || 'Pending'}
               </span>
+
+              {selectedQuotation.status !== 'Deal' && selectedQuotation.status !== 'Not Deal' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={processingId === (selectedQuotation.id || selectedQuotation.quotation_number)}
+                    onClick={(e) => handleActionStatus(selectedQuotation, 'Deal', e)}
+                    className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                  >
+                    <ArrowRightCircle className="w-3.5 h-3.5" />
+                    {processingId === (selectedQuotation.id || selectedQuotation.quotation_number) ? 'Memproses...' : 'Deal (ke SO)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processingId === (selectedQuotation.id || selectedQuotation.quotation_number)}
+                    onClick={(e) => handleActionStatus(selectedQuotation, 'Not Deal', e)}
+                    className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/35 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 disabled:opacity-50 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" /> Not Deal
+                  </button>
+                </>
+              )}
+
               <button
                 type="button"
                 onClick={() => printQuotation(selectedQuotation)}
-                className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-5 py-2.5 rounded-xl font-medium transition cursor-pointer"
+                className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
               >
-                <Printer className="w-4 h-4" /> Cetak Penawaran
+                <Printer className="w-3.5 h-3.5" /> Cetak Penawaran
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 bg-slate-50 p-6 rounded-2xl border border-slate-800">
-            <div className="md:col-span-2 space-y-1">
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">To (Customer)</p>
-              <p className="font-bold text-slate-800 text-base">{selectedQuotation.customer_name}</p>
-              <p className="font-medium text-slate-600 text-sm">{selectedQuotation.customer_address}</p>
-              <p className="text-slate-600 text-xs pt-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm">
+            <div className="space-y-1.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">
+                To (Customer)
+              </p>
+              <p className="font-bold text-slate-900 dark:text-white text-base">
+                {selectedQuotation.customer_name}
+              </p>
+              <p className="text-slate-600 dark:text-slate-300">
+                {selectedQuotation.customer_address}
+              </p>
+              <p className="text-slate-500 dark:text-slate-400 text-xs pt-1">
                 Tlp: {selectedQuotation.customer_phone || '-'} | E-mail: {selectedQuotation.customer_email || '-'}
               </p>
-              <p className="font-semibold text-slate-700 text-sm">Up: {selectedQuotation.attention_person}</p>
-            </div>
-            <div className="md:col-span-2 space-y-1">
-              <p className="text-[11px] font-bold text-slate-400 mb-1.5 uppercase tracking-wider">General Sales Terms &amp; Info</p>
-              <p className="font-semibold text-rose-600 text-sm">Berlaku s/d: {selectedQuotation.valid_until ? formatQuoteDate(selectedQuotation.valid_until) : '-'}</p>
-              <p className="font-medium text-slate-800 text-sm">Subject: {selectedQuotation.subject} | Admin: {selectedQuotation.admin_sales}</p>
-              <p className="text-slate-600 text-xs pt-1">
-                Currency: {formatCurrencyLabel(selectedQuotation.currency)} | Place of Delivery: <strong>{selectedQuotation.place_of_delivery || DEFAULT_PLACE_OF_DELIVERY}</strong>
+              <p className="font-semibold text-slate-700 dark:text-slate-200">
+                Up: {selectedQuotation.attention_person}
               </p>
-              <p className="text-slate-600 text-xs">
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 uppercase font-semibold">
+                General Sales Terms &amp; Info
+              </p>
+              <p className="font-semibold text-rose-600 dark:text-rose-400">
+                Berlaku s/d: {selectedQuotation.valid_until ? formatQuoteDate(selectedQuotation.valid_until) : '-'}
+              </p>
+              <p className="text-slate-800 dark:text-slate-200">
+                Subject: {selectedQuotation.subject} | Admin: {selectedQuotation.admin_sales}
+              </p>
+              <p className="text-slate-600 dark:text-slate-400 text-xs pt-1">
+                Currency: {formatCurrencyLabel(selectedQuotation.currency)} | Place of Delivery:{' '}
+                <strong className="text-slate-800 dark:text-slate-200">
+                  {selectedQuotation.place_of_delivery || DEFAULT_PLACE_OF_DELIVERY}
+                </strong>
+              </p>
+              <p className="text-slate-600 dark:text-slate-400 text-xs">
                 Payment: {selectedQuotation.terms_of_payment || DEFAULT_TERMS_OF_PAYMENT}
               </p>
-              <p className="text-slate-600 text-xs">
-                Delivery: {selectedQuotation.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY} | Warranty: {selectedQuotation.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY}
+              <p className="text-slate-600 dark:text-slate-400 text-xs">
+                Delivery: {selectedQuotation.terms_of_delivery || DEFAULT_TERMS_OF_DELIVERY} | Warranty:{' '}
+                {selectedQuotation.terms_of_warranty || DEFAULT_TERMS_OF_WARRANTY}
               </p>
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-2xl">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-800 text-slate-500 text-[11px] uppercase tracking-wider">
-                  <th className="p-4 font-bold w-12 text-center">No</th>
-                  <th className="p-4 font-bold">Part Number</th>
-                  <th className="p-4 font-bold">Description</th>
-                  <th className="p-4 font-bold text-center w-24">Qty / Unit</th>
-                  <th className="p-4 font-bold text-right w-40">Harga Satuan</th>
-                  <th className="p-4 font-bold text-right w-40">Amount</th>
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-12">No</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Part Number</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Description</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-24">Qty / Unit</th>
+                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-40">Harga Satuan</th>
+                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider w-40">Amount</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700 text-sm">
                 {(selectedQuotation.items || []).length === 0 ? (
-                  <tr><td colSpan="6" className="p-12 text-center text-sm text-slate-400">Tidak ada rincian.</td></tr>
-                ) : selectedQuotation.items.map((it, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50/50 transition">
-                    <td className="p-4 text-sm font-semibold text-slate-500 text-center">{idx + 1}</td>
-                    <td className="p-4 text-sm font-mono text-slate-600">{it.part_number}</td>
-                    <td className="p-4 text-sm font-medium text-slate-700">{it.description}</td>
-                    <td className="p-4 text-sm text-center font-bold text-slate-800">{it.qty} {it.unit}</td>
-                    <td className="p-4 text-sm text-right text-slate-600">{formatRupiah(it.unit_price)}</td>
-                    <td className="p-4 text-sm text-right font-bold text-slate-800">{formatRupiah(Number(it.qty) * Number(it.unit_price))}</td>
+                  <tr>
+                    <td colSpan="6" className="px-6 py-10 text-center text-slate-500 dark:text-slate-400">
+                      Tidak ada rincian barang/jasa.
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  selectedQuotation.items.map((it, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                      <td className="px-4 py-3 text-center text-slate-500 dark:text-slate-400 font-semibold">{idx + 1}</td>
+                      <td className="px-4 py-3 font-mono text-slate-700 dark:text-slate-300">{it.part_number}</td>
+                      <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-100">{it.description}</td>
+                      <td className="px-4 py-3 text-center font-bold text-slate-800 dark:text-slate-100">{it.qty} {it.unit}</td>
+                      <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-300">{formatRupiah(it.unit_price)}</td>
+                      <td className="px-4 py-3 text-right font-bold text-slate-900 dark:text-white">{formatRupiah(Number(it.qty) * Number(it.unit_price))}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
 
-            {/* Bagian Perhitungan di Halaman Lihat Detail */}
-            <div className="bg-slate-100 border-t border-slate-800 p-5 space-y-2 text-sm">
+            <div className="bg-slate-50 dark:bg-slate-900/80 border-t border-gray-200 dark:border-slate-700 p-5 space-y-2 text-sm">
               <div className="flex justify-end items-center gap-6">
-                <span className="font-semibold text-slate-500">Sub Total:</span>
-                <span className="font-bold text-slate-700 w-32 text-right">
-                  {formatRupiah(selectedQuotation.sub_total || selectedQuotation.items?.reduce((acc, curr) => acc + (Number(curr.qty) * Number(curr.unit_price || 0)), 0))}
+                <span className="font-semibold text-slate-500 dark:text-slate-400">Sub Total:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200 w-36 text-right">
+                  {formatRupiah(detailSubTotal)}
                 </span>
               </div>
               <div className="flex justify-end items-center gap-6">
-                <span className="font-semibold text-slate-500">PPN ({selectedQuotation.tax_percentage ?? 11}%):</span>
-                <span className="font-bold text-slate-700 w-32 text-right">
-                  {formatRupiah(selectedQuotation.tax_amount || (selectedQuotation.items?.reduce((acc, curr) => acc + (Number(curr.qty) * Number(curr.unit_price || 0)), 0) * ((selectedQuotation.tax_percentage ?? 11) / 100)))}
+                <span className="font-semibold text-slate-500 dark:text-slate-400">PPN ({detailTaxPct}%):</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200 w-36 text-right">
+                  {formatRupiah(detailTaxAmount)}
                 </span>
               </div>
-              <div className="flex justify-end items-center gap-6 pt-3 mt-3 border-t border-slate-800">
-                <span className="font-bold text-slate-800 text-base">Grand Total:</span>
-                <span className="font-black text-teal-600 text-base w-32 text-right">
-                  {formatRupiah(selectedQuotation.grand_total || (selectedQuotation.items?.reduce((acc, curr) => acc + (Number(curr.qty) * Number(curr.unit_price || 0)), 0) * (1 + ((selectedQuotation.tax_percentage ?? 11) / 100))))}
+              <div className="flex justify-end items-center gap-6 pt-3 mt-2 border-t border-gray-200 dark:border-slate-700">
+                <span className="font-bold text-slate-900 dark:text-white text-base">Grand Total:</span>
+                <span className="font-extrabold text-teal-600 dark:text-teal-400 text-base w-36 text-right">
+                  {formatRupiah(detailGrandTotal)}
                 </span>
               </div>
             </div>
           </div>
         </div>
       ) : activeTab === 'list' ? (
-
-        /* ---------- LIST QUOTATION ---------- */
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 overflow-hidden w-full">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 text-slate-500 text-[11px] uppercase tracking-wider border-b border-slate-800">
-                  <th className="p-5 font-bold">No. Reff</th>
-                  <th className="p-5 font-bold">Customer</th>
-                  <th className="p-5 font-bold">Subject / Unit</th>
-                  <th className="p-5 font-bold">Tanggal</th>
-                  <th className="p-5 font-bold text-center">Status</th>
-                  <th className="p-5 font-bold text-center">Aksi / Keputusan</th>
-                  <th className="p-5 font-bold text-center">Detail</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {loadingQuotations && quotations.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center p-16 text-slate-400 text-sm">
-                    <RefreshCw className="w-6 h-6 animate-spin inline mr-2" /> Memuat data Quotation...
-                  </td></tr>
-                ) : filteredQuotations.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center p-16 text-slate-400 text-sm">
-                    <div className="flex flex-col items-center justify-center space-y-3">
-                      <FileSignature className="w-12 h-12 text-slate-500" />
-                      <p className="font-medium">
-                        {loadError ? 'Gagal mengambil data dari server.' : 'Belum ada Penawaran yang diterbitkan.'}
-                      </p>
-                    </div>
-                  </td></tr>
-                ) : pagination.paginatedItems.map((q) => {
-                  const uniqueKey = q.id || q.quotation_number;
-                  const isFinished = q.status === 'Deal' || q.status === 'Not Deal';
-                  const isProcessing = processingId === uniqueKey;
-                  return (
-                    <tr key={uniqueKey} className="hover:bg-slate-50/80 transition text-sm">
-                      <td className="p-5 font-bold text-slate-800">{q.quotation_number}</td>
-                      <td className="p-5 text-slate-700 font-medium">{q.customer_name}</td>
-                      <td className="p-5 text-slate-600">{q.subject} ({q.model_unit || 'SY215H'})</td>
-                      <td className="p-5 text-slate-500">{q.date}</td>
-                      <td className="p-5 text-center">
-                        <span className={`px-3 py-1 rounded-full text-xs font-bold border ${statusBadge(q.status || 'Pending')}`}>{q.status || 'Pending'}</span>
-                      </td>
-                      <td className="p-5 text-center">
-                        {isFinished ? (
-                          <span className="text-xs font-semibold text-slate-400 italic">
-                            {q.status === 'Deal' ? 'Dialihkan ke Sales Order' : 'Tidak dilanjutkan'}
-                          </span>
-                        ) : (
-                          <div className="flex items-center justify-center gap-2">
-                            <button
-                              type="button"
-                              disabled={isProcessing}
-                              onClick={(e) => handleActionStatus(q, 'Deal', e)}
-                              className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 shadow transition cursor-pointer"
-                            >
-                              <ArrowRightCircle className="w-3.5 h-3.5" /> {isProcessing ? 'Memproses...' : 'Deal (ke SO)'}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isProcessing}
-                              onClick={(e) => handleActionStatus(q, 'Not Deal', e)}
-                              className="flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 disabled:opacity-50 border border-rose-500/30 transition cursor-pointer"
-                            >
-                              <XCircle className="w-3.5 h-3.5" /> Not Deal
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                      <td className="p-5 text-center">
-                        <button type="button" onClick={() => setSelectedQuotation(q)} className="text-teal-600 hover:text-white font-semibold text-xs bg-teal-50 hover:bg-teal-600 px-4 py-2 rounded-xl transition-all cursor-pointer">
-                          Lihat Detail
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        /* ---------- TAB 1: TABEL DAFTAR UTAMA ---------- */
+        <div>
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {monthFilter === 'ALL'
+                ? 'Semua Quotation'
+                : `Quotation Bulan ${formatMonthLabel(monthFilter)}`}
+            </h2>
+            {(monthFilter !== 'ALL' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMonthFilter('ALL');
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Reset Filter
+              </button>
+            )}
           </div>
 
-          <Pagination
-            currentPage={pagination.currentPage}
-            totalItems={pagination.totalItems}
-            pageSize={pagination.pageSize}
-            onPageChange={pagination.setCurrentPage}
-            onPageSizeChange={pagination.setPageSize}
-          />
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">No. Reff / Customer</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Subject / Unit</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Tanggal</th>
+                  <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Grand Total</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Status</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Keputusan</th>
+                  <th className="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
+                {loadingQuotations && quotations.length === 0 ? (
+                  <tr>
+                    <td colSpan="7" className="px-6 py-8 text-center text-sm text-slate-400">
+                      <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data Quotation...
+                    </td>
+                  </tr>
+                ) : pagination.paginatedItems.length === 0 ? (
+                  <tr>
+                    <td colSpan="7" className="px-6 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                      {loadError
+                        ? 'Gagal mengambil data dari server.'
+                        : searchTerm
+                          ? `Tidak ada penawaran yang cocok dengan "${searchTerm}".`
+                          : 'Belum ada Penawaran yang diterbitkan.'}
+                    </td>
+                  </tr>
+                ) : (
+                  pagination.paginatedItems.map((q) => {
+                    const uniqueKey = q.id || q.quotation_number;
+                    const isFinished = q.status === 'Deal' || q.status === 'Not Deal';
+                    const isProcessing = processingId === uniqueKey;
+                    return (
+                      <tr
+                        key={uniqueKey}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition"
+                      >
+                        <td className="px-6 py-4 whitespace-nowrap text-sm">
+                          <div className="font-mono font-bold text-teal-600 dark:text-teal-400">
+                            {q.quotation_number}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {q.customer_name}
+                          </div>
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600 dark:text-slate-300">
+                          {q.subject} ({q.model_unit || 'SY215H'})
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500 dark:text-slate-300">
+                          {extractCleanDate(q)}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-bold text-teal-600 dark:text-teal-400">
+                          {formatRupiah(calcQuotationGrandTotal(q))}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-center text-sm">
+                          <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border inline-flex items-center w-max ${statusBadge(q.status || 'Pending')}`}>
+                            {q.status || 'Pending'}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-center text-xs font-medium">
+                          {isFinished ? (
+                            <span className="text-xs font-medium text-slate-400 dark:text-slate-500 italic">
+                              {q.status === 'Deal' ? 'Dialihkan ke Sales Order' : 'Tidak dilanjutkan'}
+                            </span>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={(e) => handleActionStatus(q, 'Deal', e)}
+                                className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-md font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition cursor-pointer"
+                              >
+                                <ArrowRightCircle className="w-3.5 h-3.5" />
+                                {isProcessing ? 'Memproses...' : 'Deal (ke SO)'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={(e) => handleActionStatus(q, 'Not Deal', e)}
+                                className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-md font-semibold bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/35 disabled:opacity-50 border border-rose-200 dark:border-rose-500/30 transition cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" /> Not Deal
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap text-center text-xs font-medium">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedQuotation(q)}
+                              className="text-indigo-700 dark:text-indigo-200 bg-indigo-100 dark:bg-indigo-600/30 hover:bg-indigo-200 dark:hover:bg-indigo-600/50 border border-indigo-200 dark:border-indigo-500/40 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                              title="Lihat Detail Quotation"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> Detail
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => printQuotation(q)}
+                              className="text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 px-2.5 py-1.5 rounded-md transition cursor-pointer inline-flex items-center gap-1"
+                              title="Cetak Surat Penawaran"
+                            >
+                              <Printer className="h-3.5 w-3.5" /> Cetak
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+
+            <Pagination
+              currentPage={pagination.currentPage}
+              totalItems={pagination.totalItems}
+              pageSize={pagination.pageSize}
+              onPageChange={pagination.setCurrentPage}
+              onPageSizeChange={pagination.setPageSize}
+            />
+          </div>
         </div>
       ) : (
-        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-800 p-6 space-y-4">
+        /* ---------- TAB 2: HISTORY PER BULAN ---------- */
+        <div className="space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 Catatan History Quotation Per Bulan
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Rekap surat penawaran otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Tahun:</span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
                 onChange={(e) => {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-50 border border-slate-700 text-slate-800 rounded-xl text-sm font-semibold"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
@@ -1790,20 +2138,20 @@ export default function Quotation() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-xl">
-            <table className="min-w-full divide-y divide-slate-800">
-              <thead className="bg-slate-50 border-b border-slate-800">
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
                 <tr>
-                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase">Periode Bulan</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Total Penawaran</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Deal</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Pending</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Not Deal</th>
-                  <th className="px-6 py-3 text-right text-xs font-semibold text-slate-500 uppercase">Total Nilai</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-500 uppercase">Catatan / Detail</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Penawaran</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Deal</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Pending</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Not Deal</th>
+                  <th className="px-6 py-3 text-right text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Nilai</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                 </tr>
               </thead>
-              <tbody className="bg-white divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {monthlyHistoryRecords.map((rec) => {
                   const isSelected = expandedHistoryMonthKey === rec.key;
                   return (
@@ -1812,38 +2160,38 @@ export default function Quotation() {
                         onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
                         className={`transition cursor-pointer ${
                           isSelected
-                            ? 'bg-indigo-50/70'
-                            : 'hover:bg-slate-50'
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                            : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                         }`}
                       >
-                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                           <div className="flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-teal-600" />
+                            <Calendar className="h-4 w-4 text-teal-500 dark:text-teal-400" />
                             <span>{rec.label}</span>
                             {rec.isPastMonth ? (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-100 text-slate-600 border border-slate-700">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 Arsip Bulan Lalu
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-teal-50 text-teal-700 border border-teal-500/30">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                 Bulan Berjalan
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                           {rec.totalQuote} Penawaran
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-600 dark:text-emerald-400 font-semibold">
                           {rec.dealCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-600 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-600 dark:text-amber-400 font-semibold">
                           {rec.pendingCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-rose-600 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-rose-600 dark:text-rose-400 font-semibold">
                           {rec.notDealCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-teal-700">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-right text-sm font-bold text-teal-600 dark:text-teal-400">
                           {formatRupiah(rec.totalAmount)}
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1853,7 +2201,7 @@ export default function Quotation() {
                               e.stopPropagation();
                               setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-500/30 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                           >
                             <FileText className="h-3.5 w-3.5" />
                             <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1864,35 +2212,35 @@ export default function Quotation() {
 
                       {isSelected && (
                         <tr>
-                          <td colSpan={7} className="p-4 bg-slate-50 border-t border-slate-800">
-                            <div className="p-4 rounded-xl bg-white border border-slate-800 space-y-3 shadow-xs">
-                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                          <td colSpan={7} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                 <div>
-                                  <h3 className="text-sm font-bold text-slate-900">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                     Rincian Quotation — {rec.label}
                                   </h3>
-                                  <p className="text-xs text-slate-500">
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
                                     Total {rec.totalQuote} surat penawaran • Nilai Keseluruhan: {formatRupiah(rec.totalAmount)}
                                   </p>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded bg-slate-100 cursor-pointer"
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                 >
                                   Tutup
                                 </button>
                               </div>
 
                               {rec.items.length === 0 ? (
-                                <p className="text-sm text-slate-400 py-4 text-center">
+                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                   Tidak ada catatan penawaran pada bulan {rec.label}.
                                 </p>
                               ) : (
                                 <div className="overflow-x-auto">
-                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                  <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                     <thead>
-                                      <tr className="text-left text-xs uppercase text-slate-400 border-b border-slate-800">
+                                      <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                         <th className="py-2 px-3">Tanggal</th>
                                         <th className="py-2 px-3">No. Reff</th>
                                         <th className="py-2 px-3">Customer</th>
@@ -1902,16 +2250,22 @@ export default function Quotation() {
                                         <th className="py-2 px-3 text-center">Aksi</th>
                                       </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800">
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                       {rec.items.map((qItem, i) => (
-                                        <tr key={qItem.id || i} className="hover:bg-slate-50">
-                                          <td className="py-2 px-3 text-slate-500 whitespace-nowrap">{extractCleanDate(qItem)}</td>
-                                          <td className="py-2 px-3 font-mono font-bold text-slate-800 whitespace-nowrap">
+                                        <tr key={qItem.id || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                            {extractCleanDate(qItem)}
+                                          </td>
+                                          <td className="py-2 px-3 font-mono font-bold text-teal-600 dark:text-teal-400 whitespace-nowrap">
                                             {qItem.quotation_number}
                                           </td>
-                                          <td className="py-2 px-3 text-slate-700 font-medium">{qItem.customer_name}</td>
-                                          <td className="py-2 px-3 text-slate-500 text-xs">{qItem.subject} ({qItem.model_unit || 'SY215H'})</td>
-                                          <td className="py-2 px-3 text-right font-semibold text-teal-700 whitespace-nowrap">
+                                          <td className="py-2 px-3 text-slate-800 dark:text-white font-medium">
+                                            {qItem.customer_name}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 text-xs">
+                                            {qItem.subject} ({qItem.model_unit || 'SY215H'})
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-semibold text-teal-600 dark:text-teal-400 whitespace-nowrap">
                                             {formatRupiah(calcQuotationGrandTotal(qItem))}
                                           </td>
                                           <td className="py-2 px-3 text-center whitespace-nowrap">
@@ -1923,14 +2277,14 @@ export default function Quotation() {
                                             <button
                                               type="button"
                                               onClick={() => setSelectedQuotation(qItem)}
-                                              className="text-teal-600 hover:text-teal-800 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              className="text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                             >
-                                              Detail
+                                              <Eye className="h-3.5 w-3.5" /> Detail
                                             </button>
                                             <button
                                               type="button"
                                               onClick={() => printQuotation(qItem)}
-                                              className="text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                             >
                                               <Printer className="h-3.5 w-3.5" /> Cetak
                                             </button>

@@ -1,6 +1,6 @@
 ﻿import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import {
-  ArrowLeft, Box, Edit3, Plus, Printer, Save, Search, Trash2,
+  ArrowLeft, Box, Edit3, Plus, PlusCircle, Printer, Save, Search, Trash2,
   RefreshCw, Layers, CheckCircle2, FileEdit, X,
   Calendar, List, History, ChevronRight, FileText,
 } from 'lucide-react';
@@ -119,6 +119,24 @@ const isActiveStatus = (status) => {
   return st === 'AKTIF' || st === 'ACTIVE';
 };
 
+const statusBadgeClass = (status) => {
+  const st = String(status || '').toUpperCase();
+  if (st === 'DRAFT') {
+    return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30';
+  }
+  if (st === 'NONAKTIF') {
+    return 'bg-slate-200 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-600';
+  }
+  return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30';
+};
+
+const statusLabel = (status) => {
+  const st = String(status || '').toUpperCase();
+  if (st === 'DRAFT') return 'Draft';
+  if (st === 'NONAKTIF') return 'Nonaktif';
+  return 'Aktif';
+};
+
 const newBomNumber = () =>
   `BOM-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
@@ -127,7 +145,7 @@ const emptyItemRow = (group = 'MAIN') => ({
   quantity: '1',
   brand: '',
   unit: 'PCS',
-  group, // 'MAIN' | 'COMPLEMENTARY'
+  group,
   searchText: '',
 });
 
@@ -160,7 +178,6 @@ export default function BillOfMaterials() {
   const [editingId, setEditingId] = useState(null);
   const [originalDocNumber, setOriginalDocNumber] = useState(null);
 
-  // Tab & Filter Bulan
   const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
@@ -177,7 +194,6 @@ export default function BillOfMaterials() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  // State pencarian & dropdown autocomplete
   const [finishedSearch, setFinishedSearch] = useState('');
   const [finishedDropdownOpen, setFinishedDropdownOpen] = useState(false);
   const [openComponentDropdown, setOpenComponentDropdown] = useState(null);
@@ -223,6 +239,16 @@ export default function BillOfMaterials() {
     loadData(false);
   }, [loadData]);
 
+  const bomSummary = useMemo(() => {
+    let activeCount = 0;
+    let draftCount = 0;
+    boms.forEach((b) => {
+      if (isActiveStatus(b.status)) activeCount += 1;
+      else if (String(b.status || '').toUpperCase() === 'DRAFT') draftCount += 1;
+    });
+    return { activeCount, draftCount };
+  }, [boms]);
+
   const componentProducts = useMemo(
     () => products.filter((product) => !isFinished(product) && product.status !== 'NONAKTIF'),
     [products]
@@ -252,14 +278,14 @@ export default function BillOfMaterials() {
       return (
         String(bom.document_number || '').toLowerCase().includes(q) ||
         String(bom.product?.name || '').toLowerCase().includes(q) ||
-        String(bom.product?.part_number || '').toLowerCase().includes(q)
+        String(bom.product?.part_number || '').toLowerCase().includes(q) ||
+        String(bom.product?.product_code || '').toLowerCase().includes(q)
       );
     });
   }, [boms, searchTerm, monthFilter]);
 
   const pagination = usePagination(filteredBOMs, 10);
 
-  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
   const availableYears = useMemo(() => {
     const years = new Set([currentYear]);
     boms.forEach((item) => {
@@ -436,8 +462,9 @@ export default function BillOfMaterials() {
 
       const validItems = formData.items.filter((item) => item.product_id);
       if (!validItems.length) throw new Error('Minimal isi 1 komponen pada Main Product atau Complementary.');
-      if (validItems.some((item) => !Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0))
+      if (validItems.some((item) => !Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0)) {
         throw new Error('Kuantitas komponen harus lebih besar dari 0.');
+      }
 
       const seenProductIds = new Set();
       for (const item of validItems) {
@@ -448,7 +475,6 @@ export default function BillOfMaterials() {
         seenProductIds.add(pid);
       }
 
-      // Urutkan Main Product terlebih dahulu, lalu Complementary
       const orderedItems = [
         ...validItems.filter((it) => it.group === 'MAIN'),
         ...validItems.filter((it) => it.group !== 'MAIN'),
@@ -532,8 +558,7 @@ export default function BillOfMaterials() {
       !window.confirm(
         `Aktifkan formula BOM ${bom.document_number}? Formula akan siap ditarik ke Work Order (mutasi stok dilakukan saat Material Release & Product Result).`
       )
-    )
-      return;
+    ) return;
     setError('');
     setNotice('');
     setActivatingId(bom.id);
@@ -575,11 +600,11 @@ export default function BillOfMaterials() {
   };
 
   const handlePrint = (bom) => {
-    const items = bom.items || [];
+    const bomItems = bom.items || [];
     const mainProductName = bom.product?.name || '-';
     const savedMeta = getSavedMetaForBom(bom);
 
-    const enrichedItems = items.map((item, idx) => {
+    const enrichedItems = bomItems.map((item, idx) => {
       const metaMatch =
         savedMeta.find((m) => String(m.product_id) === String(item.product_id)) || savedMeta[idx];
       return {
@@ -768,36 +793,34 @@ export default function BillOfMaterials() {
     printWindow.document.close();
   };
 
-  // Helper render baris komponen (dipakai untuk Main Product & Complementary)
   const renderComponentGroupTable = (groupKey, title, subtitle, badgeColor) => {
     const groupEntries = formData.items
       .map((item, idx) => ({ item, idx }))
       .filter(({ item }) => item.group === groupKey);
 
     return (
-      <div className="rounded-2xl border border-slate-800 bg-slate-950/80 overflow-visible">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 bg-slate-950 border-b border-slate-800 rounded-t-2xl">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 overflow-visible">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 rounded-t-xl">
           <div className="flex items-center gap-3">
-            <span className={`px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider ${badgeColor}`}>
+            <span className={`px-2.5 py-1 rounded-md text-xs font-bold uppercase tracking-wider ${badgeColor}`}>
               {title}
             </span>
             <div>
-              <h3 className="font-bold text-white text-sm">{title}</h3>
-              <p className="text-xs text-slate-400">{subtitle}</p>
+              <h3 className="font-bold text-slate-900 dark:text-white text-sm">{title}</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={() => addItemInGroup(groupKey)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white transition cursor-pointer shrink-0"
           >
-            <Plus className="h-4 w-4" /> Tambah Baris {title}
+            <Plus className="h-3.5 w-3.5" /> Tambah Baris {title}
           </button>
         </div>
 
-        {/* Header kolom persis template print */}
-        <div className="hidden md:grid md:grid-cols-[44px_1fr_140px_140px_96px_96px_44px] gap-2.5 px-5 py-2.5 bg-slate-900/70 border-b border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="hidden md:grid md:grid-cols-[44px_1fr_140px_140px_96px_96px_44px] gap-2.5 px-5 py-2.5 bg-gray-50 dark:bg-slate-950/50 border-b border-slate-200 dark:border-slate-700 text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-slate-400">
           <div className="text-center">No.</div>
           <div>Parts Description *</div>
           <div>Brand</div>
@@ -807,10 +830,10 @@ export default function BillOfMaterials() {
           <div className="text-center">Aksi</div>
         </div>
 
-        <div className="divide-y divide-slate-800/80">
+        <div className="divide-y divide-gray-200 dark:divide-slate-700">
           {groupEntries.length === 0 ? (
-            <div className="px-5 py-6 text-center text-xs text-slate-500">
-              Belum ada item di bagian {title}. Klik tombol "Tambah Baris {title}" di atas.
+            <div className="px-5 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              Belum ada item di bagian {title}. Klik tombol &quot;Tambah Baris {title}&quot; di atas.
             </div>
           ) : (
             groupEntries.map(({ item, idx }, localIndex) => {
@@ -830,15 +853,13 @@ export default function BillOfMaterials() {
                   key={idx}
                   className="grid grid-cols-1 md:grid-cols-[44px_1fr_140px_140px_96px_96px_44px] gap-2.5 items-start px-5 py-3.5"
                 >
-                  {/* No. */}
-                  <div className="pt-2.5 text-center font-mono text-xs font-bold text-slate-400">
+                  <div className="pt-2 text-center font-mono text-xs font-bold text-slate-500 dark:text-slate-400">
                     {localIndex + 1}
                   </div>
 
-                  {/* Parts Description (Autocomplete) */}
                   <div className="relative">
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3" />
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         value={item.searchText || ''}
@@ -859,15 +880,17 @@ export default function BillOfMaterials() {
                           }
                         }}
                         placeholder="Ketik nama part atau part number..."
-                        className={`w-full rounded-xl border bg-slate-900 pl-9 pr-8 py-2 text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500 ${
-                          selected ? 'border-emerald-500/60' : 'border-slate-800'
+                        className={`w-full rounded-lg border bg-white dark:bg-slate-800 pl-9 pr-8 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 ${
+                          selected
+                            ? 'border-emerald-500/70'
+                            : 'border-slate-300 dark:border-slate-600'
                         }`}
                       />
                       {(item.searchText || item.product_id) && (
                         <button
                           type="button"
                           onClick={() => handleClearComponent(idx)}
-                          className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white cursor-pointer"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
                           title="Hapus pilihan"
                         >
                           <X className="w-4 h-4" />
@@ -876,16 +899,16 @@ export default function BillOfMaterials() {
                     </div>
 
                     {selected && (
-                      <p className="mt-1 text-[11px] text-emerald-400">
+                      <p className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400">
                         Stok Gudang: {selected.stock ?? 0} {selected.unit || 'PCS'}
                       </p>
                     )}
 
                     {openComponentDropdown === idx && (
-                      <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl divide-y divide-slate-800">
+                      <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl divide-y divide-slate-100 dark:divide-slate-800">
                         {visibleComponents.length === 0 ? (
-                          <div className="px-4 py-3 text-xs text-slate-400">
-                            Tidak ada part yang cocok dengan "{item.searchText}".
+                          <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                            Tidak ada part yang cocok dengan &quot;{item.searchText}&quot;.
                           </div>
                         ) : (
                           visibleComponents.map((product) => (
@@ -893,21 +916,23 @@ export default function BillOfMaterials() {
                               key={product.id}
                               type="button"
                               onMouseDown={() => handleSelectComponent(idx, product)}
-                              className={`w-full text-left px-4 py-2.5 text-sm hover:bg-indigo-600/20 transition flex items-center justify-between cursor-pointer ${
+                              className={`w-full text-left px-4 py-2.5 text-sm hover:bg-blue-50 dark:hover:bg-blue-600/20 transition flex items-center justify-between cursor-pointer ${
                                 String(item.product_id) === String(product.id)
-                                  ? 'bg-indigo-600/25 text-indigo-300 font-semibold'
-                                  : 'text-slate-200'
+                                  ? 'bg-blue-50 dark:bg-blue-600/25 text-blue-700 dark:text-blue-300 font-semibold'
+                                  : 'text-slate-700 dark:text-slate-200'
                               }`}
                             >
                               <span>
-                                <span className="font-mono text-xs text-indigo-400 mr-2">
+                                <span className="font-mono text-xs text-blue-600 dark:text-blue-400 mr-2">
                                   {product.part_number || product.product_code}
                                 </span>
                                 {product.name}
                               </span>
                               <span
                                 className={`text-xs ml-2 shrink-0 ${
-                                  Number(product.stock || 0) > 0 ? 'text-emerald-400' : 'text-rose-400'
+                                  Number(product.stock || 0) > 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
                                 }`}
                               >
                                 Stok: {product.stock ?? 0} {product.unit || 'PCS'}
@@ -919,28 +944,25 @@ export default function BillOfMaterials() {
                     )}
                   </div>
 
-                  {/* Brand */}
                   <div>
                     <input
                       type="text"
                       placeholder="Brand..."
                       value={item.brand || ''}
                       onChange={(e) => updateItem(idx, { brand: e.target.value })}
-                      className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                     />
                   </div>
 
-                  {/* Part No. */}
                   <div>
                     <input
                       type="text"
                       readOnly
                       value={selected?.part_number || selected?.product_code || '-'}
-                      className="w-full rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs font-mono text-indigo-300 outline-none"
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900/60 px-3 py-2 text-xs font-mono text-blue-600 dark:text-blue-300 outline-none"
                     />
                   </div>
 
-                  {/* Qty/unit */}
                   <div>
                     <input
                       type="number"
@@ -948,28 +970,26 @@ export default function BillOfMaterials() {
                       step="any"
                       value={item.quantity}
                       onChange={(e) => updateItem(idx, { quantity: e.target.value })}
-                      className="w-full rounded-xl border border-slate-800 bg-slate-900 px-2.5 py-2 text-sm text-white text-center font-bold outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2.5 py-2 text-sm text-slate-900 dark:text-white text-center font-bold outline-none focus:border-blue-500"
                       required={Boolean(item.product_id)}
                     />
                   </div>
 
-                  {/* Each (Satuan) */}
                   <div>
                     <input
                       type="text"
                       value={item.unit || selected?.unit || 'PCS'}
                       onChange={(e) => updateItem(idx, { unit: e.target.value })}
-                      className="w-full rounded-xl border border-slate-800 bg-slate-900 px-2.5 py-2 text-sm text-white text-center outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2.5 py-2 text-sm text-slate-900 dark:text-white text-center outline-none focus:border-blue-500"
                     />
                   </div>
 
-                  {/* Hapus */}
                   <div className="flex justify-center">
                     <button
                       type="button"
                       disabled={formData.items.length === 1}
                       onClick={() => removeItemAt(idx)}
-                      className="h-9 w-9 rounded-xl flex items-center justify-center text-rose-400 hover:bg-rose-500/20 disabled:opacity-30 cursor-pointer"
+                      className="h-9 w-9 rounded-lg flex items-center justify-center text-rose-500 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/20 disabled:opacity-30 transition cursor-pointer"
                       title="Hapus baris"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -986,254 +1006,293 @@ export default function BillOfMaterials() {
 
   if (viewMode === 'form') {
     return (
-      <div className="p-4 md:p-8 w-full max-w-full">
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-8 space-y-6">
-          <div className="flex items-center gap-4 pb-5 border-b border-slate-800">
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              className="p-2.5 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-300 cursor-pointer"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </button>
-            <div>
-              <h2 className="text-xl font-bold text-white">
-                {editingId ? 'Edit Formula BOM' : 'Buat Bill of Materials (BOM) Baru'}
-              </h2>
-              <p className="text-sm text-slate-400">
-                Susun struktur BOM sesuai format cetak (Main Product &amp; Complementary).
-              </p>
-            </div>
-          </div>
-
-          {error && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-3 text-sm text-rose-300">
-              {error}
-            </div>
-          )}
-          {!finishedProducts.length && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/15 px-4 py-3 text-sm text-amber-300">
-              Belum ada Produk Jadi aktif. Tambahkan master Produk Jadi di Inventory sebelum membuat BOM.
-            </div>
-          )}
-
-          <form onSubmit={handleSave} className="space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-950 p-6 rounded-2xl border border-slate-800">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Nomor BOM
-                <input
-                  className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm font-mono normal-case text-indigo-400 font-bold outline-none focus:ring-2 focus:ring-indigo-500"
-                  value={formData.document_number}
-                  onChange={(event) => setFormData({ ...formData, document_number: event.target.value })}
-                  required
-                />
-              </label>
-
-              {/* Searchable Autocomplete Produk Jadi */}
-              <div className="relative">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Main Product / Produk Jadi *
-                </label>
-                <div className="relative mt-2">
-                  <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
-                  <input
-                    type="text"
-                    value={finishedSearch}
-                    onFocus={() => setFinishedDropdownOpen(true)}
-                    onBlur={() => setTimeout(() => setFinishedDropdownOpen(false), 180)}
-                    onChange={(event) => {
-                      const val = event.target.value;
-                      setFinishedSearch(val);
-                      setFinishedDropdownOpen(true);
-                      if (formData.product_id) {
-                        setFormData((prev) => ({ ...prev, product_id: '' }));
-                      }
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && visibleFinishedProducts.length === 1) {
-                        event.preventDefault();
-                        handleSelectFinished(visibleFinishedProducts[0]);
-                      }
-                    }}
-                    placeholder="Ketik Part Number atau nama produk jadi..."
-                    className={`w-full rounded-xl border bg-slate-900 pl-10 pr-10 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500 ${
-                      selectedFinishedProduct ? 'border-emerald-500/60' : 'border-slate-800'
-                    }`}
-                  />
-                  {finishedSearch && (
-                    <button
-                      type="button"
-                      onClick={handleClearFinished}
-                      className="absolute right-3 top-3 text-slate-400 hover:text-white cursor-pointer"
-                      title="Hapus pilihan"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-
-                {selectedFinishedProduct ? (
-                  <p className="mt-1.5 text-xs text-emerald-400 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Judul Cetak: <strong>Bill Of Material {selectedFinishedProduct.name}</strong> (Stok saat ini:{' '}
-                    {selectedFinishedProduct.stock ?? 0} {selectedFinishedProduct.unit || 'PCS'})
-                  </p>
-                ) : (
-                  <p className="mt-1.5 text-[11px] text-slate-500">
-                    Klik daftar hasil di bawah kotak pencarian untuk memilih Produk Jadi.
-                  </p>
-                )}
-
-                {finishedDropdownOpen && (
-                  <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 shadow-2xl divide-y divide-slate-800">
-                    {visibleFinishedProducts.length === 0 ? (
-                      <div className="px-4 py-3 text-xs text-slate-400">
-                        Tidak ada Produk Jadi yang cocok dengan "{finishedSearch}".
-                      </div>
-                    ) : (
-                      visibleFinishedProducts.map((product) => (
-                        <button
-                          key={product.id}
-                          type="button"
-                          onMouseDown={() => handleSelectFinished(product)}
-                          className={`w-full text-left px-4 py-2.5 text-sm hover:bg-indigo-600/20 transition flex items-center justify-between cursor-pointer ${
-                            String(formData.product_id) === String(product.id)
-                              ? 'bg-indigo-600/25 text-indigo-300 font-semibold'
-                              : 'text-slate-200'
-                          }`}
-                        >
-                          <span>
-                            <span className="font-mono text-xs text-indigo-400 mr-2">
-                              {product.part_number || product.product_code}
-                            </span>
-                            {product.name}
-                          </span>
-                          <span className="text-xs text-slate-400 ml-2 shrink-0">
-                            Stok: {product.stock ?? 0} {product.unit || 'PCS'}
-                          </span>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Jumlah Hasil Produksi (Output per 1x BOM)
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm normal-case text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                  value={formData.output_quantity}
-                  onChange={(event) => setFormData({ ...formData, output_quantity: event.target.value })}
-                  required
-                />
-              </label>
-
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                Catatan Formula
-                <input
-                  className="mt-2 w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm normal-case text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                  placeholder="Keterangan standar perakitan..."
-                  value={formData.notes}
-                  onChange={(event) => setFormData({ ...formData, notes: event.target.value })}
-                />
-              </label>
-            </div>
-
-            {/* 2 Bagian Komponen sesuai Template Print BOM */}
-            <div className="space-y-5">
-              {renderComponentGroupTable(
-                'MAIN',
-                'Main Product',
-                `Komponen utama di bawah header "Main Product : ${selectedFinishedProduct?.name || '...'}"`,
-                'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
-              )}
-
-              {renderComponentGroupTable(
-                'COMPLEMENTARY',
-                'Complementary',
-                'Komponen pelengkap, bracket, wiring harness, baut, isolasi, dan consumable',
-                'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-              )}
-            </div>
-
-            <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className="rounded-xl px-5 py-2.5 text-slate-300 hover:bg-slate-800 cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={saving || !finishedProducts.length || !componentProducts.length}
-                className="flex items-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-6 py-2.5 font-semibold text-white disabled:opacity-50 cursor-pointer"
-              >
-                <Save className="h-4 w-4" />
-                {saving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan Formula' : 'Simpan Formula BOM'}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
-  const activeCount = boms.filter((b) => isActiveStatus(b.status)).length;
-  const draftCount = boms.filter((b) => String(b.status || '').toUpperCase() === 'DRAFT').length;
-
-  return (
-    <div className="p-4 md:p-8 w-full max-w-full space-y-6">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
-        <div className="flex items-center gap-4">
-          <div className="bg-indigo-500/20 border border-indigo-500/30 p-3 rounded-xl shadow">
-            <Layers className="h-6 w-6 text-indigo-400" />
-          </div>
+      <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-6">
+        <div className="flex items-center gap-4 pb-4 border-b border-gray-200 dark:border-slate-700">
+          <button
+            type="button"
+            onClick={() => setViewMode('list')}
+            className="p-2 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-600 dark:text-slate-300 transition cursor-pointer"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
           <div>
-            <h1 className="text-2xl font-extrabold text-white tracking-tight">Bill of Materials (BOM)</h1>
-            <p className="text-sm text-slate-400 mt-1">
-              Master formula komposisi bahan baku &amp; komponen (mutasi stok diproses via Material Release &amp; Product Result).
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {editingId ? 'Edit Formula BOM' : 'Buat Bill of Materials (BOM) Baru'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Susun struktur BOM sesuai format cetak (Main Product &amp; Complementary).
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={() => loadData(true)}
-            className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
-            title="Muat ulang"
-          >
-            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            onClick={openAddForm}
-            className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-semibold shadow-lg shadow-indigo-600/20 transition cursor-pointer"
-          >
-            <Plus className="w-5 h-5" />
-            <span>Buat BOM Baru</span>
-          </button>
+        {error && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/15 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError('')} className="cursor-pointer opacity-70 hover:opacity-100">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+        {!finishedProducts.length && (
+          <div className="rounded-lg border border-amber-300 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+            Belum ada Produk Jadi aktif. Tambahkan master Produk Jadi di Inventory sebelum membuat BOM.
+          </div>
+        )}
+
+        <form onSubmit={handleSave} className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+            <label className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Nomor BOM
+              <input
+                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm font-mono normal-case text-blue-600 dark:text-blue-400 font-bold outline-none focus:border-blue-500"
+                value={formData.document_number}
+                onChange={(event) => setFormData({ ...formData, document_number: event.target.value })}
+                required
+              />
+            </label>
+
+            <div className="relative">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Main Product / Produk Jadi <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative mt-1.5">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={finishedSearch}
+                  onFocus={() => setFinishedDropdownOpen(true)}
+                  onBlur={() => setTimeout(() => setFinishedDropdownOpen(false), 180)}
+                  onChange={(event) => {
+                    const val = event.target.value;
+                    setFinishedSearch(val);
+                    setFinishedDropdownOpen(true);
+                    if (formData.product_id) {
+                      setFormData((prev) => ({ ...prev, product_id: '' }));
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && visibleFinishedProducts.length === 1) {
+                      event.preventDefault();
+                      handleSelectFinished(visibleFinishedProducts[0]);
+                    }
+                  }}
+                  placeholder="Ketik Part Number atau nama produk jadi..."
+                  className={`w-full rounded-lg border bg-white dark:bg-slate-800 pl-10 pr-10 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 ${
+                    selectedFinishedProduct
+                      ? 'border-emerald-500/70'
+                      : 'border-slate-300 dark:border-slate-600'
+                  }`}
+                />
+                {finishedSearch && (
+                  <button
+                    type="button"
+                    onClick={handleClearFinished}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                    title="Hapus pilihan"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {selectedFinishedProduct ? (
+                <p className="mt-1.5 text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Judul Cetak: <strong>Bill Of Material {selectedFinishedProduct.name}</strong> (Stok:{' '}
+                    {selectedFinishedProduct.stock ?? 0} {selectedFinishedProduct.unit || 'PCS'})
+                  </span>
+                </p>
+              ) : (
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Klik daftar hasil di bawah kotak pencarian untuk memilih Produk Jadi.
+                </p>
+              )}
+
+              {finishedDropdownOpen && (
+                <div className="absolute z-30 mt-1 w-full max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {visibleFinishedProducts.length === 0 ? (
+                    <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                      Tidak ada Produk Jadi yang cocok dengan &quot;{finishedSearch}&quot;.
+                    </div>
+                  ) : (
+                    visibleFinishedProducts.map((product) => (
+                      <button
+                        key={product.id}
+                        type="button"
+                        onMouseDown={() => handleSelectFinished(product)}
+                        className={`w-full text-left px-4 py-2.5 text-sm hover:bg-blue-50 dark:hover:bg-blue-600/20 transition flex items-center justify-between cursor-pointer ${
+                          String(formData.product_id) === String(product.id)
+                            ? 'bg-blue-50 dark:bg-blue-600/25 text-blue-700 dark:text-blue-300 font-semibold'
+                            : 'text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        <span>
+                          <span className="font-mono text-xs text-blue-600 dark:text-blue-400 mr-2">
+                            {product.part_number || product.product_code}
+                          </span>
+                          {product.name}
+                        </span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 ml-2 shrink-0">
+                          Stok: {product.stock ?? 0} {product.unit || 'PCS'}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            <label className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Jumlah Hasil Produksi (Output per 1x BOM)
+              <input
+                type="number"
+                min="1"
+                step="1"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm normal-case text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                value={formData.output_quantity}
+                onChange={(event) => setFormData({ ...formData, output_quantity: event.target.value })}
+                required
+              />
+            </label>
+
+            <label className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Catatan Formula
+              <input
+                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-sm normal-case text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                placeholder="Keterangan standar perakitan..."
+                value={formData.notes}
+                onChange={(event) => setFormData({ ...formData, notes: event.target.value })}
+              />
+            </label>
+          </div>
+
+          <div className="space-y-4">
+            {renderComponentGroupTable(
+              'MAIN',
+              'Main Product',
+              `Komponen utama di bawah header "Main Product : ${selectedFinishedProduct?.name || '...'}"`,
+              'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30'
+            )}
+
+            {renderComponentGroupTable(
+              'COMPLEMENTARY',
+              'Complementary',
+              'Komponen pelengkap, bracket, wiring harness, baut, isolasi, dan consumable',
+              'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+            )}
+          </div>
+
+          <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving || !finishedProducts.length || !componentProducts.length}
+              className="flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 px-5 py-2 text-sm font-medium text-white disabled:opacity-50 transition cursor-pointer"
+            >
+              {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              <span>{saving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan Formula' : 'Simpan Formula BOM'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
+      {/* KPI Summary Cards & Search Bar */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Formula Aktif
+            </span>
+            <CheckCircle2 className="h-5 w-5 text-emerald-500 dark:text-emerald-400" />
+          </div>
+          <div className="mt-2">
+            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+              {bomSummary.activeCount} Dokumen
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Siap ditarik ke Work Order
+            </p>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Draft Formula
+            </span>
+            <FileEdit className="h-5 w-5 text-amber-500 dark:text-amber-400" />
+          </div>
+          <div className="mt-2">
+            <p className="text-2xl font-bold text-amber-600 dark:text-amber-400">
+              {bomSummary.draftCount} Dokumen
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Menunggu aktivasi formula
+            </p>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+          <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+            Cari Nomor BOM / Produk Jadi
+          </label>
+          <div className="relative">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="No. BOM, Part Number, atau Nama Produk..."
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                pagination.setCurrentPage(1);
+                if (activeTab !== 'list') setActiveTab('list');
+              }}
+              className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                title="Hapus pencarian"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Switcher Tab Daftar & History Per Bulan */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-900 p-4 rounded-2xl border border-slate-800 shadow-sm">
+      {/* Switcher Tab & Actions */}
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('list')}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+            className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
               activeTab === 'list'
-                ? 'bg-indigo-600 text-white shadow'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                ? 'bg-blue-600 text-white shadow'
+                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             }`}
           >
             <List className="h-4 w-4" />
             <span>Daftar BOM</span>
-            <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/25' : 'bg-slate-700'}`}>
-              {boms.length}
+            <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-black/20">
+              {filteredBOMs.length}
             </span>
           </button>
 
@@ -1243,10 +1302,10 @@ export default function BillOfMaterials() {
               setActiveTab('history');
               setExpandedHistoryMonthKey(null);
             }}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+            className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
               activeTab === 'history'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             }`}
           >
             <History className="h-4 w-4" />
@@ -1254,189 +1313,197 @@ export default function BillOfMaterials() {
           </button>
         </div>
 
-        {activeTab === 'list' && (
-          <div className="flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-slate-400" />
-            <select
-              value={monthFilter}
-              onChange={(e) => {
-                setMonthFilter(e.target.value);
-                pagination.setCurrentPage(1);
-              }}
-              className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              <option value="ALL">Semua Bulan</option>
-              {availableMonthOptions.map((ymKey) => (
-                <option key={ymKey} value={ymKey}>
-                  {formatMonthLabel(ymKey)}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+          {activeTab === 'list' && (
+            <div className="flex items-center gap-2">
+              <Calendar className="h-4 w-4 text-slate-400" />
+              <select
+                value={monthFilter}
+                onChange={(e) => {
+                  setMonthFilter(e.target.value);
+                  pagination.setCurrentPage(1);
+                }}
+                className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm cursor-pointer"
+              >
+                <option value="ALL">Semua Bulan</option>
+                {availableMonthOptions.map((ymKey) => (
+                  <option key={ymKey} value={ymKey}>
+                    {formatMonthLabel(ymKey)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => loadData(true)}
+            className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+            title="Muat ulang data dari server"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={openAddForm}
+            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+          >
+            <PlusCircle className="h-4 w-4" />
+            <span>Buat BOM Baru</span>
+          </button>
+        </div>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/15 px-4 py-3 text-sm text-rose-300">
-          {error}
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-300 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/15 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError('')} className="cursor-pointer opacity-70 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
       {notice && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-4 py-3 text-sm text-emerald-300">
-          {notice}
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} className="cursor-pointer opacity-70 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
       {activeTab === 'list' ? (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Formula Aktif</p>
-                <p className="text-xl font-extrabold text-emerald-400 mt-1">{activeCount} Dokumen</p>
-                <p className="text-xs text-slate-500 mt-1">Siap ditarik ke Work Order</p>
-              </div>
-              <div className="p-3 bg-emerald-500/15 text-emerald-400 rounded-xl">
-                <CheckCircle2 className="w-6 h-6" />
-              </div>
-            </div>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Draft Formula</p>
-                <p className="text-xl font-extrabold text-amber-400 mt-1">{draftCount} Dokumen</p>
-                <p className="text-xs text-slate-500 mt-1">Menunggu aktivasi formula</p>
-              </div>
-              <div className="p-3 bg-amber-500/15 text-amber-400 rounded-xl">
-                <FileEdit className="w-6 h-6" />
-              </div>
-            </div>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-center">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                Cari Nomor BOM / Produk Jadi
-              </label>
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
-                <input
-                  type="text"
-                  placeholder="No. BOM, Part Number, atau Nama Produk..."
-                  value={searchTerm}
-                  onChange={(e) => {
-                    setSearchTerm(e.target.value);
-                    pagination.setCurrentPage(1);
-                  }}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-            </div>
+        /* ---------- TAB 1: DAFTAR BOM ---------- */
+        <div>
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {monthFilter === 'ALL'
+                ? 'Semua Data Bill of Materials (BOM)'
+                : `BOM Bulan ${formatMonthLabel(monthFilter)}`}
+            </h2>
+            {(monthFilter !== 'ALL' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMonthFilter('ALL');
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Reset Filter
+              </button>
+            )}
           </div>
 
-          <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
-                    <th className="p-5 font-bold">No. BOM</th>
-                    <th className="p-5 font-bold">Produk Jadi</th>
-                    <th className="p-5 font-bold">Output</th>
-                    <th className="p-5 font-bold">Komponen</th>
-                    <th className="p-5 font-bold">Status</th>
-                    <th className="p-5 font-bold text-center">Aksi</th>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">No. BOM</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Produk Jadi</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Output</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Komponen</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Status</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
+                {loading && boms.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="px-6 py-8 text-center text-sm text-slate-400">
+                      <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data BOM...
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 text-sm">
-                  {loading && boms.length === 0 ? (
-                    <tr>
-                      <td colSpan="6" className="p-12 text-center text-slate-400">
-                        <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat BOM...
-                      </td>
-                    </tr>
-                  ) : pagination.paginatedItems.length === 0 ? (
-                    <tr>
-                      <td colSpan="6" className="p-16 text-center text-slate-500">
-                        Belum ada BOM tersimpan di database.
-                      </td>
-                    </tr>
-                  ) : (
-                    pagination.paginatedItems.map((bom) => {
-                      const st = String(bom.status || '').toUpperCase();
-                      return (
-                        <tr key={bom.id} className="hover:bg-slate-800/50 transition">
-                          <td className="p-5 font-mono font-bold text-indigo-400">
-                            <Box className="mr-2 inline h-4 w-4 text-slate-400" />
-                            {bom.document_number}
-                          </td>
-                          <td className="p-5 font-semibold text-white">
-                            {bom.product?.part_number ? `${bom.product.part_number} — ` : ''}
-                            {bom.product?.name || '-'}
-                          </td>
-                          <td className="p-5 text-slate-300">
-                            {formatQuantity(bom.output_quantity)} {bom.unit}
-                          </td>
-                          <td className="p-5 text-slate-400 text-xs max-w-xs truncate">
-                            {(bom.items || [])
-                              .map(
-                                (item) =>
-                                  `${item.product?.part_number || item.product?.name}: ${formatQuantity(item.quantity)} ${item.unit}`
-                              )
-                              .join(', ')}
-                          </td>
-                          <td className="p-5">
-                            <span
-                              className={`px-3 py-1 rounded-full text-xs font-bold ${
-                                st === 'DRAFT'
-                                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                  : st === 'NONAKTIF'
-                                  ? 'bg-slate-700/40 text-slate-300 border border-slate-600'
-                                  : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                              }`}
+                ) : filteredBOMs.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-col items-center justify-center space-y-2">
+                        <Layers className="w-10 h-10 text-slate-400 dark:text-slate-500" />
+                        <p className="font-medium">
+                          {searchTerm
+                            ? `Tidak ada BOM yang cocok dengan "${searchTerm}".`
+                            : 'Belum ada BOM tersimpan di database.'}
+                        </p>
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  pagination.paginatedItems.map((bom) => {
+                    const st = String(bom.status || '').toUpperCase();
+                    return (
+                      <tr key={bom.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition">
+                        <td className="px-4 py-3.5 whitespace-nowrap text-sm font-mono font-bold text-blue-600 dark:text-blue-400">
+                          <Box className="mr-2 inline h-4 w-4 text-slate-400" />
+                          {bom.document_number}
+                        </td>
+                        <td className="px-4 py-3.5 text-sm font-semibold text-slate-900 dark:text-white">
+                          {bom.product?.part_number ? `${bom.product.part_number} — ` : ''}
+                          {bom.product?.name || '-'}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap text-sm text-slate-700 dark:text-slate-200">
+                          {formatQuantity(bom.output_quantity)} {bom.unit}
+                        </td>
+                        <td className="px-4 py-3.5 text-xs text-slate-500 dark:text-slate-400 max-w-xs truncate">
+                          {(bom.items || [])
+                            .map(
+                              (item) =>
+                                `${item.product?.part_number || item.product?.name}: ${formatQuantity(item.quantity)} ${item.unit}`
+                            )
+                            .join(', ')}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap text-center">
+                          <span className={`inline-flex items-center whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full ${statusBadgeClass(bom.status)}`}>
+                            {statusLabel(bom.status)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap text-center text-xs font-medium">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(bom)}
+                              title="Edit Formula"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-500/30 transition cursor-pointer"
                             >
-                              {st === 'DRAFT' ? 'Draft' : st === 'NONAKTIF' ? 'Nonaktif' : 'Aktif'}
-                            </span>
-                          </td>
-                          <td className="p-5 text-center">
-                            <div className="inline-flex items-center gap-1.5">
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            {st === 'DRAFT' && (
                               <button
-                                onClick={() => openEditForm(bom)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 transition cursor-pointer"
-                                title="Edit Formula"
+                                type="button"
+                                onClick={() => handleActivate(bom)}
+                                disabled={activatingId === bom.id}
+                                className="px-2.5 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-600 text-emerald-700 dark:text-emerald-300 hover:text-white border border-emerald-500/30 disabled:opacity-50 text-xs font-semibold transition cursor-pointer"
+                                title="Aktifkan Formula BOM"
                               >
-                                <Edit3 className="h-4 w-4" />
+                                {activatingId === bom.id ? 'Mengaktifkan...' : 'Aktifkan'}
                               </button>
-                              {st === 'DRAFT' && (
-                                <button
-                                  onClick={() => handleActivate(bom)}
-                                  disabled={activatingId === bom.id}
-                                  className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 text-emerald-300 hover:text-white disabled:opacity-50 text-xs font-semibold transition cursor-pointer"
-                                  title="Aktifkan Formula BOM"
-                                >
-                                  {activatingId === bom.id ? 'Mengaktifkan...' : 'Aktifkan'}
-                                </button>
-                              )}
-                              <button
-                                onClick={() => handlePrint(bom)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
-                                title="Cetak BOM"
-                              >
-                                <Printer className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => handleDelete(bom)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-rose-400 hover:text-white transition cursor-pointer"
-                                title="Hapus BOM"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handlePrint(bom)}
+                              title="Cetak BOM"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 transition cursor-pointer"
+                            >
+                              <Printer className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(bom)}
+                              title="Hapus BOM"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-600 hover:text-white border border-rose-200 dark:border-rose-500/30 transition cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+
             <Pagination
               currentPage={pagination.currentPage}
               totalItems={pagination.totalItems}
@@ -1445,29 +1512,29 @@ export default function BillOfMaterials() {
               onPageSizeChange={pagination.setPageSize}
             />
           </div>
-        </>
+        </div>
       ) : (
-        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+        /* ---------- TAB 2: HISTORY PER BULAN ---------- */
+        <div className="space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 Catatan History Bill of Materials (BOM) Per Bulan
               </h2>
-              <p className="text-xs text-slate-400">
-                Rekap master formula BOM otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Rekap master formula BOM otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk membuka rinciannya.
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
                 onChange={(e) => {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
@@ -1476,18 +1543,18 @@ export default function BillOfMaterials() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-xl">
-            <table className="min-w-full divide-y divide-slate-800">
-              <thead className="bg-slate-950 border-b border-slate-800">
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
                 <tr>
-                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Total Formula</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Aktif</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Draft</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Formula</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Aktif</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Draft</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                 </tr>
               </thead>
-              <tbody className="bg-slate-900 divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {monthlyHistoryRecords.map((rec) => {
                   const isSelected = expandedHistoryMonthKey === rec.key;
                   return (
@@ -1496,32 +1563,32 @@ export default function BillOfMaterials() {
                         onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
                         className={`transition cursor-pointer ${
                           isSelected
-                            ? 'bg-indigo-950/60'
-                            : 'hover:bg-slate-800/50'
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                            : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                         }`}
                       >
-                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                           <div className="flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-indigo-400" />
+                            <Calendar className="h-4 w-4 text-blue-500 dark:text-blue-400" />
                             <span>{rec.label}</span>
                             {rec.isPastMonth ? (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 border border-slate-700">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 Arsip Bulan Lalu
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                 Bulan Berjalan
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-200">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                           {rec.totalDocs} Formula
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-emerald-600 dark:text-emerald-400">
                           {rec.activeCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-400 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-amber-600 dark:text-amber-400">
                           {rec.draftCount}
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1531,7 +1598,7 @@ export default function BillOfMaterials() {
                               e.stopPropagation();
                               setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                           >
                             <FileText className="h-3.5 w-3.5" />
                             <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1542,35 +1609,35 @@ export default function BillOfMaterials() {
 
                       {isSelected && (
                         <tr>
-                          <td colSpan={5} className="p-4 bg-slate-950 border-t border-slate-800">
-                            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                          <td colSpan={5} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                 <div>
-                                  <h3 className="text-sm font-bold text-white">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                     Rincian Formula BOM — {rec.label}
                                   </h3>
-                                  <p className="text-xs text-slate-400">
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
                                     Total {rec.totalDocs} dokumen BOM • Aktif: {rec.activeCount} • Draft: {rec.draftCount}
                                   </p>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                 >
                                   Tutup
                                 </button>
                               </div>
 
                               {rec.items.length === 0 ? (
-                                <p className="text-sm text-slate-500 py-4 text-center">
+                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                   Tidak ada catatan formula BOM pada bulan {rec.label}.
                                 </p>
                               ) : (
                                 <div className="overflow-x-auto">
-                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                  <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                     <thead>
-                                      <tr className="text-left text-xs uppercase text-slate-400 border-b border-slate-800">
+                                      <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                         <th className="py-2 px-3">Tanggal</th>
                                         <th className="py-2 px-3">No. BOM</th>
                                         <th className="py-2 px-3">Produk Jadi</th>
@@ -1580,64 +1647,56 @@ export default function BillOfMaterials() {
                                         <th className="py-2 px-3 text-center">Aksi</th>
                                       </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800">
-                                      {rec.items.map((bItem, i) => {
-                                        const itemSt = String(bItem.status || '').toUpperCase();
-                                        return (
-                                          <tr key={bItem.id || i} className="hover:bg-slate-800/50">
-                                            <td className="py-2 px-3 text-slate-400 whitespace-nowrap">
-                                              {extractCleanDate(bItem) || '-'}
-                                            </td>
-                                            <td className="py-2 px-3 font-mono font-bold text-indigo-400 whitespace-nowrap">
-                                              {bItem.document_number}
-                                            </td>
-                                            <td className="py-2 px-3 text-white font-medium">
-                                              {bItem.product?.part_number ? `${bItem.product.part_number} — ` : ''}
-                                              {bItem.product?.name || '-'}
-                                            </td>
-                                            <td className="py-2 px-3 text-slate-300 whitespace-nowrap">
-                                              {formatQuantity(bItem.output_quantity)} {bItem.unit}
-                                            </td>
-                                            <td className="py-2 px-3 text-slate-400 text-xs max-w-xs truncate">
-                                              {(bItem.items || [])
-                                                .map(
-                                                  (it) =>
-                                                    `${it.product?.part_number || it.product?.name}: ${formatQuantity(it.quantity)} ${it.unit}`
-                                                )
-                                                .join(', ')}
-                                            </td>
-                                            <td className="py-2 px-3 text-center whitespace-nowrap">
-                                              <span
-                                                className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                                  itemSt === 'DRAFT'
-                                                    ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                                    : itemSt === 'NONAKTIF'
-                                                    ? 'bg-slate-700/40 text-slate-300 border border-slate-600'
-                                                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                                }`}
-                                              >
-                                                {itemSt === 'DRAFT' ? 'Draft' : itemSt === 'NONAKTIF' ? 'Nonaktif' : 'Aktif'}
-                                              </span>
-                                            </td>
-                                            <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
-                                              <button
-                                                type="button"
-                                                onClick={() => openEditForm(bItem)}
-                                                className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                              >
-                                                <Edit3 className="h-3.5 w-3.5" /> Edit
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() => handlePrint(bItem)}
-                                                className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
-                                              >
-                                                <Printer className="h-3.5 w-3.5" /> Cetak
-                                              </button>
-                                            </td>
-                                          </tr>
-                                        );
-                                      })}
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                                      {rec.items.map((bItem, i) => (
+                                        <tr
+                                          key={bItem.id || i}
+                                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                        >
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                            {extractCleanDate(bItem) || '-'}
+                                          </td>
+                                          <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                                            {bItem.document_number}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-800 dark:text-white font-medium">
+                                            {bItem.product?.part_number ? `${bItem.product.part_number} — ` : ''}
+                                            {bItem.product?.name || '-'}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                            {formatQuantity(bItem.output_quantity)} {bItem.unit}
+                                          </td>
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 text-xs max-w-xs truncate">
+                                            {(bItem.items || [])
+                                              .map(
+                                                (it) =>
+                                                  `${it.product?.part_number || it.product?.name}: ${formatQuantity(it.quantity)} ${it.unit}`
+                                              )
+                                              .join(', ')}
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap">
+                                            <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-semibold ${statusBadgeClass(bItem.status)}`}>
+                                              {statusLabel(bItem.status)}
+                                            </span>
+                                          </td>
+                                          <td className="py-2 px-3 text-center whitespace-nowrap space-x-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => openEditForm(bItem)}
+                                              className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              <Edit3 className="h-3.5 w-3.5" /> Edit
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handlePrint(bItem)}
+                                              className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                            >
+                                              <Printer className="h-3.5 w-3.5" /> Cetak
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      ))}
                                     </tbody>
                                   </table>
                                 </div>

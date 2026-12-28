@@ -1,8 +1,8 @@
 ﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  Search, Plus, Edit2, Printer, X, Save, FileText, Factory,
-  RefreshCw, Clock, CheckCircle2, Wrench, Trash2,
-  Calendar, List, History, ChevronRight,
+  ArrowLeft, Calendar, CheckCircle2, ChevronRight, Clock, Edit2, Factory,
+  FileText, History, List, PlusCircle, Printer, RefreshCw, Save, Search,
+  Trash2, Wrench, X,
 } from 'lucide-react';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
@@ -17,15 +17,72 @@ const MONTHS_ID = [
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
+const MONTH_NAME_MAP = {
+  jan: 1, januari: 1, january: 1,
+  feb: 2, februari: 2, february: 2,
+  mar: 3, maret: 3, march: 3,
+  apr: 4, april: 4,
+  mei: 5, may: 5,
+  jun: 6, juni: 6, june: 6,
+  jul: 7, juli: 7, july: 7,
+  agu: 8, agt: 8, aug: 8, agustus: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  okt: 10, oct: 10, oktober: 10, october: 10,
+  nov: 11, nop: 11, november: 11,
+  des: 12, dec: 12, desember: 12, december: 12,
+};
+
+const todayIsoLocal = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 const isValidDbId = (id) => {
   const num = Number(id);
   return Number.isInteger(num) && num > 0 && num < 2147483647;
 };
 
+const parseDateToIso = (value) => {
+  const s = String(value ?? '').trim();
+  if (!s) return '';
+
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+
+  const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmyMatch) {
+    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+  }
+
+  const dMonYMatch = s.match(/^(\d{1,2})\s+([a-zA-Z]+)\.?\s+(\d{4})/);
+  if (dMonYMatch) {
+    const monthNum = MONTH_NAME_MAP[dMonYMatch[2].toLowerCase()];
+    if (monthNum) {
+      return `${dMonYMatch[3]}-${String(monthNum).padStart(2, '0')}-${dMonYMatch[1].padStart(2, '0')}`;
+    }
+  }
+
+  const monDYMatch = s.match(/^([a-zA-Z]+)\.?\s+(\d{1,2}),?\s+(\d{4})/);
+  if (monDYMatch) {
+    const monthNum = MONTH_NAME_MAP[monDYMatch[1].toLowerCase()];
+    if (monthNum) {
+      return `${monDYMatch[3]}-${String(monthNum).padStart(2, '0')}-${monDYMatch[2].padStart(2, '0')}`;
+    }
+  }
+
+  return '';
+};
+
 const extractCleanDate = (item) => {
-  const raw = String(item?.date || item?.wo_date || item?.start_date || item?.created_at || '');
-  if (raw) {
-    return raw.includes('T') ? raw.split('T')[0] : raw.slice(0, 10);
+  const candidates = [item?.date, item?.wo_date, item?.start_date, item?.created_at];
+  for (const candidate of candidates) {
+    const parsed = parseDateToIso(candidate);
+    if (parsed) return parsed;
   }
   const woMatch = String(item?.woNo || item?.wo_no || item?.wo_number || '').match(/WO-(\d{4})(\d{2})-/i);
   if (woMatch) {
@@ -45,6 +102,39 @@ const formatMonthLabel = (ymKey) => {
   if (!parsed) return ymKey;
   return `${MONTHS_ID[parsed.month - 1]} ${parsed.year}`;
 };
+
+const getWoStatusCategory = (status) => {
+  const st = String(status || '').trim().toUpperCase();
+  if (st === 'SELESAI' || st === 'COMPLETED' || st === 'DONE') return 'DONE';
+  if (
+    st === 'DALAM PROSES' ||
+    st === 'IN PROGRESS' ||
+    st === 'PROSES' ||
+    st === 'DIPROSES' ||
+    st === 'ON PROGRESS'
+  ) {
+    return 'IN_PROGRESS';
+  }
+  if (st === 'DIBATALKAN' || st === 'CANCELLED' || st === 'BATAL') return 'CANCELLED';
+  return 'WAITING';
+};
+
+const getStatusBadgeClass = (status) => {
+  const category = getWoStatusCategory(status);
+  if (category === 'DONE') {
+    return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30';
+  }
+  if (category === 'IN_PROGRESS') {
+    return 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30';
+  }
+  if (category === 'CANCELLED') {
+    return 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30';
+  }
+  return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30';
+};
+
+const isDeletableStatus = (status) =>
+  String(status || '').trim().toLowerCase() === 'menunggu';
 
 const escHtml = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -68,12 +158,25 @@ const readLocalList = (key) => {
   }
 };
 
+const writeCache = (key, data) => {
+  try {
+    if (Array.isArray(data)) {
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+  } catch {
+    // abaikan jika kuota storage penuh
+  }
+};
+
 const sortNewestWo = (list = []) =>
   [...list].sort((a, b) => {
     const dateA = extractCleanDate(a);
     const dateB = extractCleanDate(b);
     if (dateA !== dateB) return dateB.localeCompare(dateA);
-    return Number(b?.id || 0) - Number(a?.id || 0);
+    const idA = isValidDbId(a?.id) ? Number(a.id) : 0;
+    const idB = isValidDbId(b?.id) ? Number(b.id) : 0;
+    if (idB !== idA) return idB - idA;
+    return String(b?.woNo || '').localeCompare(String(a?.woNo || ''));
   });
 
 const normalizeWoItem = (raw) => {
@@ -81,10 +184,12 @@ const normalizeWoItem = (raw) => {
   const woNo = raw.woNo || raw.wo_no || raw.wo_number || raw.document_number || '';
   if (!woNo) return null;
 
+  const cleanDate = extractCleanDate(raw) || todayIsoLocal();
+
   return {
     ...raw,
     id: raw.id || `wo-${woNo}`,
-    date: extractCleanDate(raw) || new Date().toISOString().split('T')[0],
+    date: cleanDate,
     woNo,
     refBOM: raw.refBOM || raw.ref_bom || (raw.ref_do ? `Ref DO: ${raw.ref_do}` : 'Manual'),
     bom_id: raw.bom_id || null,
@@ -97,8 +202,8 @@ const normalizeWoItem = (raw) => {
     man_power: raw.man_power || '',
     jobdesc: raw.jobdesc || (raw.customer_name ? `Pesanan untuk ${raw.customer_name} (SO: ${raw.ref_so || '-'})` : ''),
     model_bracket: raw.model_bracket || raw.product || raw.items?.[0]?.description || '',
-    start_date: extractCleanDate({ date: raw.start_date }) || extractCleanDate(raw) || '',
-    finish_date: extractCleanDate({ date: raw.finish_date }) || '',
+    start_date: parseDateToIso(raw.start_date) || cleanDate,
+    finish_date: parseDateToIso(raw.finish_date) || '',
     raw_materials: Array.isArray(raw.raw_materials)
       ? raw.raw_materials
       : Array.isArray(raw.items)
@@ -120,15 +225,17 @@ const loadMergedLocalWorkOrders = () => {
   const savedLocalWO = readLocalList(WO_ALT_STORAGE_KEY);
   const savedOldWO = readLocalList(WO_STORAGE_KEY);
 
-  const mappedDoWo = savedLocalWO.map((wo) => {
-    const existingMatch = savedOldWO.find((o) => (o.woNo || o.wo_no) === (wo.wo_number || wo.woNo));
-    return normalizeWoItem({
-      ...wo,
-      ...existingMatch,
-      woNo: wo.wo_number || wo.woNo,
-      status: existingMatch?.status || wo.status || 'Menunggu',
-    });
-  }).filter(Boolean);
+  const mappedDoWo = savedLocalWO
+    .map((wo) => {
+      const existingMatch = savedOldWO.find((o) => (o.woNo || o.wo_no) === (wo.wo_number || wo.woNo));
+      return normalizeWoItem({
+        ...wo,
+        ...existingMatch,
+        woNo: wo.wo_number || wo.woNo,
+        status: existingMatch?.status || wo.status || 'Menunggu',
+      });
+    })
+    .filter(Boolean);
 
   const normalizedOld = savedOldWO.map(normalizeWoItem).filter(Boolean);
 
@@ -144,7 +251,31 @@ const loadMergedLocalWorkOrders = () => {
 };
 
 const newWoNumber = () =>
-  `WO-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+  `WO-${todayIsoLocal().slice(0, 7).replace('-', '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+const emptyNewWo = () => {
+  const today = todayIsoLocal();
+  return {
+    woNo: newWoNumber(),
+    date: today,
+    refBOM: '',
+    bom_id: null,
+    bom_output_qty: 1,
+    product_id: '',
+    part_number: '',
+    product: '',
+    man_power: '',
+    jobdesc: '',
+    model_bracket: '',
+    targetQty: 1,
+    start_date: today,
+    finish_date: '',
+    status: 'Menunggu',
+    raw_materials: [],
+    consumables_b: [],
+    consumables_c: [],
+  };
+};
 
 export default function WorkOrder() {
   const currentYear = new Date().getFullYear();
@@ -156,15 +287,14 @@ export default function WorkOrder() {
   const [loadingSync, setLoadingSync] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Tab & Filter Bulan
-  const [activeTab, setActiveTab] = useState('list'); // 'list' | 'history'
+  const [activeTab, setActiveTab] = useState('list');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [selectedHistoryYear, setSelectedHistoryYear] = useState(currentYear);
   const [expandedHistoryMonthKey, setExpandedHistoryMonthKey] = useState(null);
 
   const [workOrders, setWorkOrders] = useState(() => {
     const initial = loadMergedLocalWorkOrders();
-    localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(initial));
+    writeCache(WO_STORAGE_KEY, initial);
     return initial;
   });
 
@@ -201,10 +331,10 @@ export default function WorkOrder() {
 
         const finalList = sortNewestWo(Array.from(mergedMap.values()));
         setWorkOrders(finalList);
-        localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(finalList));
+        writeCache(WO_STORAGE_KEY, finalList);
       } else {
         setWorkOrders(localCombined);
-        localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(localCombined));
+        writeCache(WO_STORAGE_KEY, localCombined);
       }
     } finally {
       setLoadingSync(false);
@@ -230,26 +360,25 @@ export default function WorkOrder() {
     consumables_c: [],
   });
 
-  const [newWO, setNewWO] = useState({
-    woNo: newWoNumber(),
-    date: new Date().toISOString().split('T')[0],
-    refBOM: '',
-    bom_id: null,
-    bom_output_qty: 1,
-    product_id: '',
-    part_number: '',
-    product: '',
-    man_power: '',
-    jobdesc: '',
-    model_bracket: '',
-    targetQty: 1,
-    start_date: new Date().toISOString().split('T')[0],
-    finish_date: '',
-    status: 'Menunggu',
-    raw_materials: [],
-    consumables_b: [],
-    consumables_c: [],
-  });
+  const [newWO, setNewWO] = useState(emptyNewWo);
+
+  const woSummary = useMemo(() => {
+    let waitingCount = 0;
+    let inProgressCount = 0;
+    let completedCount = 0;
+    workOrders.forEach((w) => {
+      const cat = getWoStatusCategory(w.status);
+      if (cat === 'DONE') completedCount += 1;
+      else if (cat === 'IN_PROGRESS') inProgressCount += 1;
+      else if (cat === 'WAITING') waitingCount += 1;
+    });
+    return {
+      waitingCount,
+      inProgressCount,
+      activeCount: waitingCount + inProgressCount,
+      completedCount,
+    };
+  }, [workOrders]);
 
   const availableMonthOptions = useMemo(() => {
     const set = new Set();
@@ -278,7 +407,6 @@ export default function WorkOrder() {
 
   const pagination = usePagination(filteredWO, 10);
 
-  // Rekap History Per Bulan (Januari s/d Bulan Berjalan)
   const availableYears = useMemo(() => {
     const years = new Set([currentYear]);
     workOrders.forEach((item) => {
@@ -303,9 +431,17 @@ export default function WorkOrder() {
     for (let m = maxMonth; m >= 1; m -= 1) {
       const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
       const list = grouped.get(key) || [];
-      const completedCount = list.filter((w) => w.status === 'Selesai').length;
-      const inProgressCount = list.filter((w) => w.status === 'Dalam Proses').length;
-      const waitingCount = list.length - completedCount - inProgressCount;
+      let completedCount = 0;
+      let inProgressCount = 0;
+      let waitingCount = 0;
+
+      list.forEach((w) => {
+        const cat = getWoStatusCategory(w.status);
+        if (cat === 'DONE') completedCount += 1;
+        else if (cat === 'IN_PROGRESS') inProgressCount += 1;
+        else if (cat === 'WAITING') waitingCount += 1;
+      });
+
       const totalTargetQty = list.reduce((sum, w) => sum + Number(w.targetQty || 0), 0);
 
       records.push({
@@ -325,38 +461,8 @@ export default function WorkOrder() {
     return records;
   }, [workOrders, selectedHistoryYear, currentYear, currentMonth]);
 
-  const getStatusBadge = (status) => {
-    switch (status) {
-      case 'Selesai':
-        return 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
-      case 'Dalam Proses':
-        return 'bg-sky-500/15 text-sky-300 border border-sky-500/30';
-      default:
-        return 'bg-amber-500/15 text-amber-300 border border-amber-500/30';
-    }
-  };
-
   const handleOpenAddForm = () => {
-    setNewWO({
-      woNo: newWoNumber(),
-      date: new Date().toISOString().split('T')[0],
-      refBOM: '',
-      bom_id: null,
-      bom_output_qty: 1,
-      product_id: '',
-      part_number: '',
-      product: '',
-      man_power: '',
-      jobdesc: '',
-      model_bracket: '',
-      targetQty: 1,
-      start_date: new Date().toISOString().split('T')[0],
-      finish_date: '',
-      status: 'Menunggu',
-      raw_materials: [],
-      consumables_b: [],
-      consumables_c: [],
-    });
+    setNewWO(emptyNewWo());
     setViewMode('form');
   };
 
@@ -366,8 +472,8 @@ export default function WorkOrder() {
       man_power: wo.man_power || '',
       jobdesc: wo.jobdesc || '',
       model_bracket: wo.model_bracket || wo.product || '',
-      start_date: extractCleanDate({ date: wo.start_date }) || '',
-      finish_date: extractCleanDate({ date: wo.finish_date }) || '',
+      start_date: parseDateToIso(wo.start_date) || '',
+      finish_date: parseDateToIso(wo.finish_date) || '',
       qty: wo.targetQty || 1,
       status: wo.status || 'Menunggu',
       raw_materials: Array.isArray(wo.raw_materials) ? wo.raw_materials : [],
@@ -410,17 +516,19 @@ export default function WorkOrder() {
           ...updatedFields,
           wo_no: editingWO.woNo,
           ref_bom: editingWO.refBOM,
-          date: extractCleanDate(editingWO) || new Date().toISOString().split('T')[0],
+          date: extractCleanDate(editingWO) || todayIsoLocal(),
         });
         if (res.data?.data?.id) dbId = res.data.data.id;
       }
 
-      const updatedList = workOrders.map((wo) =>
-        wo.woNo === editingWO.woNo ? { ...wo, ...updatedFields, id: dbId } : wo
+      const updatedList = sortNewestWo(
+        workOrders.map((wo) =>
+          wo.woNo === editingWO.woNo ? { ...wo, ...updatedFields, id: dbId } : wo
+        )
       );
 
       setWorkOrders(updatedList);
-      localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(updatedList));
+      writeCache(WO_STORAGE_KEY, updatedList);
       setShowEditModal(false);
 
       if (typeof swalToast === 'function') {
@@ -519,7 +627,8 @@ export default function WorkOrder() {
       );
 
       setWorkOrders(updatedList);
-      localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(updatedList));
+      writeCache(WO_STORAGE_KEY, updatedList);
+      pagination.setCurrentPage(1);
       setViewMode('list');
 
       if (typeof swalToast === 'function') {
@@ -539,7 +648,7 @@ export default function WorkOrder() {
   };
 
   const handleDeleteWO = async (wo) => {
-    if (wo.status !== 'Menunggu') {
+    if (!isDeletableStatus(wo.status)) {
       if (typeof swalToast === 'function') {
         swalToast(`Work Order berstatus '${wo.status}' tidak dapat dihapus.`, 'error');
       }
@@ -554,7 +663,7 @@ export default function WorkOrder() {
       }
       const updatedList = workOrders.filter((item) => item.woNo !== wo.woNo);
       setWorkOrders(updatedList);
-      localStorage.setItem(WO_STORAGE_KEY, JSON.stringify(updatedList));
+      writeCache(WO_STORAGE_KEY, updatedList);
 
       if (typeof swalToast === 'function') {
         swalToast(`Work Order ${wo.woNo} berhasil dihapus.`, 'success');
@@ -669,8 +778,8 @@ export default function WorkOrder() {
               <td colspan="2" class="header-col">
                 <table class="no-border-table">
                   <tr><td class="col-label" style="width: 50px;">Qty</td><td>: ${escHtml(wo.targetQty || 0)} Set</td></tr>
-                  <tr><td class="col-label">Start</td><td>: ${escHtml(wo.start_date || '')}</td></tr>
-                  <tr><td class="col-label">Finish</td><td>: ${escHtml(wo.finish_date || '')}</td></tr>
+                  <tr><td class="col-label">Start</td><td>: ${escHtml(parseDateToIso(wo.start_date) || wo.start_date || '')}</td></tr>
+                  <tr><td class="col-label">Finish</td><td>: ${escHtml(parseDateToIso(wo.finish_date) || wo.finish_date || '')}</td></tr>
                 </table>
               </td>
             </tr>
@@ -701,198 +810,266 @@ export default function WorkOrder() {
 
   if (viewMode === 'form') {
     return (
-      <div className="p-4 md:p-8 w-full max-w-full">
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-8 space-y-6">
-          <div className="flex items-center justify-between pb-5 border-b border-slate-800">
+      <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-gray-200 dark:border-slate-700">
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className="p-2 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-600 dark:text-slate-300 transition cursor-pointer"
+              title="Kembali ke daftar"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
             <div>
-              <h2 className="text-xl font-bold text-white">Buat Work Order (WO)</h2>
-              <p className="text-sm text-slate-400">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Buat Work Order (WO) Baru
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Tarik formula BOM dari database untuk perintah kerja perakitan produksi.
               </p>
             </div>
-            <span className="px-3.5 py-1.5 bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 rounded-xl text-xs font-mono font-bold">
-              {newWO.woNo}
-            </span>
           </div>
 
-          <form onSubmit={handleSaveNewWO} className="space-y-6">
-            <div className="bg-slate-950 p-5 rounded-2xl border border-indigo-500/30">
-              <label className="text-xs font-bold uppercase tracking-wider text-indigo-400 mb-2 flex items-center gap-2">
-                <Factory className="h-4 w-4" /> Pilih Referensi BOM (Bill of Materials)
-              </label>
-              <select
-                value={newWO.refBOM}
-                onChange={handleBomChange}
-                className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer"
-              >
-                <option value="">-- Tarik Data dari BOM ({bomList.length} tersedia) --</option>
-                {bomList.map((b, idx) => (
+          <span className="self-start sm:self-center px-3.5 py-1.5 bg-blue-500/15 border border-blue-500/30 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-mono font-bold">
+            {newWO.woNo}
+          </span>
+        </div>
+
+        <form onSubmit={handleSaveNewWO} className="space-y-5">
+          <div className="bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-indigo-200 dark:border-indigo-500/30">
+            <label className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 mb-2 flex items-center gap-2">
+              <Factory className="h-4 w-4" /> Pilih Referensi BOM (Bill of Materials)
+            </label>
+            <select
+              value={newWO.refBOM}
+              onChange={handleBomChange}
+              className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
+            >
+              <option value="">-- Tarik Data dari BOM ({bomList.length} tersedia) --</option>
+              {bomList.map((b, idx) => {
+                const st = String(b.status || '').toUpperCase();
+                const statusTag = st === 'DRAFT' ? ' [DRAFT]' : st === 'NONAKTIF' ? ' [NONAKTIF]' : '';
+                return (
                   <option key={`${b.id || b.document_number}-${idx}`} value={b.document_number}>
                     {b.document_number} — {b.product?.part_number ? `[${b.product.part_number}] ` : ''}
                     {b.product?.name || 'Produk Jadi'}
+                    {statusTag}
                   </option>
-                ))}
-              </select>
+                );
+              })}
+            </select>
+            {newWO.refBOM && (
+              <p className="mt-2 text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {newWO.raw_materials.length} komponen material berhasil ditarik dari {newWO.refBOM}.
+                </span>
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-900/70 p-5 rounded-xl border border-slate-200 dark:border-slate-700">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                Nama Produk Jadi Target <span className="text-rose-500">*</span>
+              </label>
+              <input
+                required
+                type="text"
+                placeholder="Otomatis terisi saat pilih BOM..."
+                value={newWO.product}
+                onChange={(e) => setNewWO({ ...newWO, product: e.target.value, model_bracket: e.target.value })}
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white font-semibold outline-none focus:border-blue-500"
+              />
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-slate-950 p-6 rounded-2xl border border-slate-800">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                Target Qty Produksi (Unit/Set) <span className="text-rose-500">*</span>
+              </label>
+              <input
+                required
+                type="number"
+                min="1"
+                step="1"
+                value={newWO.targetQty}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNewWO({ ...newWO, targetQty: val === '' ? '' : Number(val) });
+                }}
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white font-bold outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                Name Man Power / Teknisi
+              </label>
+              <input
+                type="text"
+                placeholder="Nama operator / teknisi..."
+                value={newWO.man_power}
+                onChange={(e) => setNewWO({ ...newWO, man_power: e.target.value })}
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Nama Produk Jadi Target *
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                  Start Date
                 </label>
                 <input
-                  required
-                  type="text"
-                  placeholder="Otomatis terisi saat pilih BOM..."
-                  value={newWO.product}
-                  onChange={(e) => setNewWO({ ...newWO, product: e.target.value, model_bracket: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                  type="date"
+                  value={newWO.start_date}
+                  onChange={(e) => setNewWO({ ...newWO, start_date: e.target.value })}
+                  className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
               </div>
-
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Target Qty Produksi (Unit/Set) *
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                  Finish Date
                 </label>
                 <input
-                  required
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={newWO.targetQty}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setNewWO({ ...newWO, targetQty: val === '' ? '' : Number(val) });
-                  }}
-                  className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white font-bold outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Name Man Power / Teknisi
-                </label>
-                <input
-                  type="text"
-                  placeholder="Nama operator / teknisi..."
-                  value={newWO.man_power}
-                  onChange={(e) => setNewWO({ ...newWO, man_power: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Start Date
-                  </label>
-                  <input
-                    type="date"
-                    value={newWO.start_date}
-                    onChange={(e) => setNewWO({ ...newWO, start_date: e.target.value })}
-                    className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Finish Date
-                  </label>
-                  <input
-                    type="date"
-                    value={newWO.finish_date}
-                    onChange={(e) => setNewWO({ ...newWO, finish_date: e.target.value })}
-                    className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Jobdesc / Instruksi Kerja
-                </label>
-                <input
-                  type="text"
-                  value={newWO.jobdesc}
-                  onChange={(e) => setNewWO({ ...newWO, jobdesc: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-900 border border-slate-800 rounded-xl text-sm text-white outline-none focus:ring-2 focus:ring-indigo-500"
+                  type="date"
+                  value={newWO.finish_date}
+                  onChange={(e) => setNewWO({ ...newWO, finish_date: e.target.value })}
+                  className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                 />
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className="px-6 py-2.5 text-slate-300 hover:bg-slate-800 rounded-xl font-medium transition cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-semibold shadow-lg shadow-indigo-600/20 transition cursor-pointer"
-              >
-                <Save className="h-4 w-4" /> {saving ? 'Menyimpan...' : 'Simpan Work Order'}
-              </button>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                Jobdesc / Instruksi Kerja
+              </label>
+              <input
+                type="text"
+                placeholder="Instruksi kerja perakitan..."
+                value={newWO.jobdesc}
+                onChange={(e) => setNewWO({ ...newWO, jobdesc: e.target.value })}
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+              />
             </div>
-          </form>
-        </div>
+          </div>
+
+          <div className="flex justify-end gap-3 pt-4 border-t border-gray-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 px-5 py-2 text-sm font-medium text-white disabled:opacity-50 transition cursor-pointer"
+            >
+              {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              <span>{saving ? 'Menyimpan...' : 'Simpan Work Order'}</span>
+            </button>
+          </div>
+        </form>
       </div>
     );
   }
 
-  const inProgressCount = workOrders.filter((w) => w.status === 'Dalam Proses' || w.status === 'Menunggu').length;
-  const completedCount = workOrders.filter((w) => w.status === 'Selesai').length;
-
   return (
-    <div className="p-4 md:p-8 w-full max-w-full space-y-6">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900 p-6 rounded-2xl border border-slate-800 shadow-sm">
-        <div className="flex items-center gap-4">
-          <div className="bg-sky-500/20 border border-sky-500/30 p-3 rounded-xl shadow">
-            <Wrench className="h-6 w-6 text-sky-400" />
+    <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
+      {/* KPI Summary Cards & Search Bar */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              WO Aktif / Menunggu
+            </span>
+            <Clock className="h-5 w-5 text-blue-500 dark:text-blue-400" />
           </div>
-          <div>
-            <h1 className="text-2xl font-extrabold text-white tracking-tight">Work Order (WO)</h1>
-            <p className="text-sm text-slate-400 mt-1">
-              Surat perintah kerja produksi &amp; perakitan barang jadi berdasarkan BOM.
+          <div className="mt-2">
+            <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+              {woSummary.activeCount} Perintah Kerja
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Proses: {woSummary.inProgressCount} • Menunggu: {woSummary.waitingCount}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={loadAllData}
-            className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 transition cursor-pointer"
-            title="Sinkronkan BOM & Work Order"
-          >
-            <RefreshCw className={`w-4 h-4 ${loadingSync ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            onClick={handleOpenAddForm}
-            className="flex items-center gap-2 bg-sky-500 hover:bg-sky-600 text-slate-950 px-5 py-2.5 rounded-xl font-bold shadow-lg shadow-sky-500/20 transition cursor-pointer"
-          >
-            <Plus className="w-5 h-5" />
-            <span>Buat Work Order</span>
-          </button>
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              WO Selesai
+            </span>
+            <CheckCircle2 className="h-5 w-5 text-emerald-500 dark:text-emerald-400" />
+          </div>
+          <div className="mt-2">
+            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+              {woSummary.completedCount} Selesai
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Sudah masuk Product Result
+            </p>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-center">
+          <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+            Cari No. WO / Produk Target
+          </label>
+          <div className="relative">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              placeholder="No. WO, Ref. BOM, atau Produk..."
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                pagination.setCurrentPage(1);
+                if (activeTab !== 'list') setActiveTab('list');
+              }}
+              className="w-full pl-9 pr-8 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:border-blue-500"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                title="Hapus pencarian"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Switcher Tab Daftar & History Per Bulan */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-900 p-4 rounded-2xl border border-slate-800 shadow-sm">
+      {/* Switcher Tab & Actions */}
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 border-b border-gray-200 dark:border-slate-700 pb-4">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('list')}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+            className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
               activeTab === 'list'
-                ? 'bg-sky-500 text-slate-950 shadow'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                ? 'bg-blue-600 text-white shadow'
+                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             }`}
           >
             <List className="h-4 w-4" />
             <span>Daftar Work Order</span>
-            <span className={`px-2 py-0.5 text-xs rounded-full ${activeTab === 'list' ? 'bg-black/20' : 'bg-slate-700'}`}>
-              {workOrders.length}
+            <span
+              className={`ml-1 px-2 py-0.5 text-xs rounded-full ${
+                activeTab === 'list'
+                  ? 'bg-black/20 text-white'
+                  : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {filteredWO.length}
             </span>
           </button>
 
@@ -902,10 +1079,10 @@ export default function WorkOrder() {
               setActiveTab('history');
               setExpandedHistoryMonthKey(null);
             }}
-            className={`px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
+            className={`px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 transition cursor-pointer ${
               activeTab === 'history'
-                ? 'bg-emerald-600 text-white shadow'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
             }`}
           >
             <History className="h-4 w-4" />
@@ -913,140 +1090,171 @@ export default function WorkOrder() {
           </button>
         </div>
 
-        {activeTab === 'list' && (
-          <div className="flex items-center gap-2">
-            <Calendar className="h-4 w-4 text-slate-400" />
-            <select
-              value={monthFilter}
-              onChange={(e) => {
-                setMonthFilter(e.target.value);
-                pagination.setCurrentPage(1);
-              }}
-              className="px-3 py-2 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-sky-500"
-            >
-              <option value="ALL">Semua Bulan</option>
-              {availableMonthOptions.map((ymKey) => (
-                <option key={ymKey} value={ymKey}>
-                  {formatMonthLabel(ymKey)}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+          {activeTab === 'list' && (
+            <div className="flex items-center gap-2">
+              <Calendar className="h-4 w-4 text-slate-400" />
+              <select
+                value={monthFilter}
+                onChange={(e) => {
+                  setMonthFilter(e.target.value);
+                  pagination.setCurrentPage(1);
+                }}
+                className="px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg text-sm cursor-pointer"
+              >
+                <option value="ALL">Semua Bulan</option>
+                {availableMonthOptions.map((ymKey) => (
+                  <option key={ymKey} value={ymKey}>
+                    {formatMonthLabel(ymKey)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={loadingSync}
+            onClick={loadAllData}
+            className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+            title="Sinkronkan BOM & Work Order"
+          >
+            <RefreshCw className={`w-4 h-4 ${loadingSync ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenAddForm}
+            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 transition cursor-pointer"
+          >
+            <PlusCircle className="h-4 w-4" />
+            <span>Buat Work Order</span>
+          </button>
+        </div>
       </div>
 
       {activeTab === 'list' ? (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">WO Aktif / Menunggu</p>
-                <p className="text-xl font-extrabold text-sky-400 mt-1">{inProgressCount} Perintah Kerja</p>
-                <p className="text-xs text-slate-500 mt-1">Siap rilis bahan &amp; dirakit</p>
-              </div>
-              <div className="p-3 bg-sky-500/15 text-sky-400 rounded-xl">
-                <Clock className="w-6 h-6" />
-              </div>
-            </div>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex items-center justify-between">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">WO Selesai</p>
-                <p className="text-xl font-extrabold text-emerald-400 mt-1">{completedCount} Selesai</p>
-                <p className="text-xs text-slate-500 mt-1">Sudah masuk Product Result</p>
-              </div>
-              <div className="p-3 bg-emerald-500/15 text-emerald-400 rounded-xl">
-                <CheckCircle2 className="w-6 h-6" />
-              </div>
-            </div>
-
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-center">
-              <label className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                Cari No. WO / Produk Target
-              </label>
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
-                <input
-                  type="text"
-                  placeholder="No. WO, Ref. BOM, atau Produk..."
-                  value={searchTerm}
-                  onChange={(e) => {
-                    setSearchTerm(e.target.value);
-                    pagination.setCurrentPage(1);
-                  }}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-100 outline-none focus:ring-2 focus:ring-sky-500"
-                />
-              </div>
-            </div>
+        /* ---------- TAB 1: DAFTAR WORK ORDER ---------- */
+        <div>
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              {monthFilter === 'ALL'
+                ? 'Semua Data Work Order (WO)'
+                : `Work Order Bulan ${formatMonthLabel(monthFilter)}`}
+            </h2>
+            {(monthFilter !== 'ALL' || searchTerm) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMonthFilter('ALL');
+                  setSearchTerm('');
+                  pagination.setCurrentPage(1);
+                }}
+                className="text-xs text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Reset Filter
+              </button>
+            )}
           </div>
 
-          <div className="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden w-full">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
-                    <th className="p-5 font-bold">Tanggal</th>
-                    <th className="p-5 font-bold">No. WO</th>
-                    <th className="p-5 font-bold">Ref. BOM</th>
-                    <th className="p-5 font-bold">Produk Target</th>
-                    <th className="p-5 font-bold">Target Qty</th>
-                    <th className="p-5 font-bold">Status</th>
-                    <th className="p-5 font-bold text-center">Aksi</th>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Tanggal</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">No. WO</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Ref. BOM</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Produk Target</th>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Target Qty</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Status</th>
+                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
+                {loadingSync && workOrders.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-6 py-8 text-center text-sm text-slate-400">
+                      <RefreshCw className="h-4 w-4 animate-spin inline mr-2" /> Memuat data Work Order...
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800 text-sm">
-                  {pagination.totalItems === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="p-16 text-center text-slate-500">
-                        Tidak ada data Work Order.
+                ) : filteredWO.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-col items-center justify-center space-y-2">
+                        <Wrench className="w-10 h-10 text-slate-400 dark:text-slate-500" />
+                        <p className="font-medium">
+                          {searchTerm
+                            ? `Tidak ada Work Order yang cocok dengan "${searchTerm}".`
+                            : 'Belum ada data Work Order tersimpan.'}
+                        </p>
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  pagination.paginatedItems.map((item, idx) => (
+                    <tr
+                      key={`${item.woNo || item.id || 'wo'}-${idx}`}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-700/30 transition"
+                    >
+                      <td className="px-4 py-3.5 whitespace-nowrap text-sm text-slate-600 dark:text-slate-300">
+                        {extractCleanDate(item) || '-'}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-sm font-mono font-bold text-blue-600 dark:text-blue-400">
+                        <Wrench className="mr-2 inline h-4 w-4 text-slate-400" />
+                        {item.woNo}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-sm font-mono text-indigo-600 dark:text-indigo-400">
+                        {item.refBOM || '-'}
+                      </td>
+                      <td className="px-4 py-3.5 text-sm font-semibold text-slate-900 dark:text-white">
+                        {item.product}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-sm text-slate-700 dark:text-slate-200">
+                        {item.targetQty} Unit
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-center">
+                        <span
+                          className={`inline-flex items-center whitespace-nowrap px-2.5 py-1 text-xs font-semibold rounded-full ${getStatusBadgeClass(item.status)}`}
+                        >
+                          {item.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-center text-xs font-medium">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(item)}
+                            title="Edit Data WO"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-blue-600 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 dark:hover:bg-blue-500/30 border border-blue-200 dark:border-blue-500/30 transition cursor-pointer"
+                          >
+                            <Edit2 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePrintWO(item)}
+                            title="Cetak Format Pabrik"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 border border-slate-200 dark:border-slate-600 transition cursor-pointer"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                          </button>
+                          {isDeletableStatus(item.status) && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteWO(item)}
+                              title="Hapus WO"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/15 hover:bg-rose-600 hover:text-white border border-rose-200 dark:border-rose-500/30 transition cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
-                  ) : (
-                    pagination.paginatedItems.map((item, idx) => (
-                      <tr key={`${item.woNo || item.id || 'wo'}-${idx}`} className="hover:bg-slate-800/50 transition">
-                        <td className="p-5 text-slate-300">{extractCleanDate(item) || '-'}</td>
-                        <td className="p-5 font-mono font-bold text-sky-400">{item.woNo}</td>
-                        <td className="p-5 font-mono text-indigo-400">{item.refBOM || '-'}</td>
-                        <td className="p-5 font-semibold text-white">{item.product}</td>
-                        <td className="p-5 text-slate-300">{item.targetQty} Unit</td>
-                        <td className="p-5">
-                          <span className={`px-3 py-1 rounded-full text-xs font-bold ${getStatusBadge(item.status)}`}>
-                            {item.status}
-                          </span>
-                        </td>
-                        <td className="p-5">
-                          <div className="flex justify-center gap-2">
-                            <button
-                              onClick={() => handleOpenEdit(item)}
-                              className="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-blue-400 transition cursor-pointer"
-                              title="Edit Data WO"
-                            >
-                              <Edit2 className="h-4 w-4" />
-                            </button>
-                            <button
-                              onClick={() => handlePrintWO(item)}
-                              className="p-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-slate-300 transition cursor-pointer"
-                              title="Cetak Format Pabrik"
-                            >
-                              <Printer className="h-4 w-4" />
-                            </button>
-                            {item.status === 'Menunggu' && (
-                              <button
-                                onClick={() => handleDeleteWO(item)}
-                                className="p-1.5 bg-slate-800 hover:bg-rose-600 rounded-lg text-rose-400 hover:text-white transition cursor-pointer"
-                                title="Hapus WO"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  ))
+                )}
+              </tbody>
+            </table>
+
             <Pagination
               currentPage={pagination.currentPage}
               totalItems={pagination.totalItems}
@@ -1055,29 +1263,29 @@ export default function WorkOrder() {
               onPageSizeChange={pagination.setPageSize}
             />
           </div>
-        </>
+        </div>
       ) : (
-        /* ---------- TAB 2: HISTORY PER BULAN (INLINE ACCORDION) ---------- */
-        <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-4">
+        /* ---------- TAB 2: HISTORY PER BULAN ---------- */
+        <div className="space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <h2 className="text-lg font-bold text-white">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                 Catatan History Work Order (WO) Per Bulan
               </h2>
-              <p className="text-xs text-slate-400">
-                Rekap surat perintah kerja produksi otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk langsung membuka rinciannya.
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Rekap surat perintah kerja produksi otomatis dari Januari hingga bulan berjalan. Klik baris bulan untuk membuka rinciannya.
               </p>
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-400 uppercase">Tahun:</span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">Tahun:</span>
               <select
                 value={selectedHistoryYear}
                 onChange={(e) => {
                   setSelectedHistoryYear(Number(e.target.value));
                   setExpandedHistoryMonthKey(null);
                 }}
-                className="px-3 py-1.5 bg-slate-950 border border-slate-800 text-slate-200 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-sky-500"
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white rounded-lg text-sm font-semibold cursor-pointer"
               >
                 {availableYears.map((yr) => (
                   <option key={yr} value={yr}>{yr}</option>
@@ -1086,20 +1294,20 @@ export default function WorkOrder() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-800 rounded-xl">
-            <table className="min-w-full divide-y divide-slate-800">
-              <thead className="bg-slate-950 border-b border-slate-800">
+          <div className="overflow-x-auto border border-gray-200 dark:border-slate-700 rounded-xl">
+            <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-700">
+              <thead className="bg-gray-50 dark:bg-slate-900">
                 <tr>
-                  <th className="px-6 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Periode Bulan</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Total WO</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Selesai</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Dalam Proses</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Menunggu</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Total Target Unit</th>
-                  <th className="px-6 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Catatan / Detail</th>
+                  <th className="px-6 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Periode Bulan</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total WO</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Selesai</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Dalam Proses</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Menunggu</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Total Target Unit</th>
+                  <th className="px-6 py-3 text-center text-xs font-semibold text-gray-500 dark:text-slate-400 uppercase">Catatan / Detail</th>
                 </tr>
               </thead>
-              <tbody className="bg-slate-900 divide-y divide-slate-800">
+              <tbody className="bg-white dark:bg-slate-800 divide-y divide-gray-200 dark:divide-slate-700">
                 {monthlyHistoryRecords.map((rec) => {
                   const isSelected = expandedHistoryMonthKey === rec.key;
                   return (
@@ -1108,38 +1316,38 @@ export default function WorkOrder() {
                         onClick={() => setExpandedHistoryMonthKey(isSelected ? null : rec.key)}
                         className={`transition cursor-pointer ${
                           isSelected
-                            ? 'bg-sky-950/60'
-                            : 'hover:bg-slate-800/50'
+                            ? 'bg-indigo-50/70 dark:bg-indigo-950/50'
+                            : 'hover:bg-gray-50 dark:hover:bg-slate-700/40'
                         }`}
                       >
-                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-white">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-sm font-semibold text-slate-900 dark:text-white">
                           <div className="flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-sky-400" />
+                            <Calendar className="h-4 w-4 text-blue-500 dark:text-blue-400" />
                             <span>{rec.label}</span>
                             {rec.isPastMonth ? (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-800 text-slate-300 border border-slate-700">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                                 Arsip Bulan Lalu
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 text-[10px] rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                              <span className="px-2 py-0.5 text-[10px] rounded bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/30">
                                 Bulan Berjalan
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-200">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                           {rec.totalDocs} WO
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-emerald-400 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-emerald-600 dark:text-emerald-400">
                           {rec.completedCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-sky-400 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-blue-600 dark:text-blue-400">
                           {rec.inProgressCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm text-amber-400 font-semibold">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-semibold text-amber-600 dark:text-amber-400">
                           {rec.waitingCount}
                         </td>
-                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-200">
+                        <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm font-bold text-slate-800 dark:text-slate-200">
                           {rec.totalTargetQty} Unit
                         </td>
                         <td className="px-6 py-3.5 whitespace-nowrap text-center text-sm">
@@ -1149,7 +1357,7 @@ export default function WorkOrder() {
                               e.stopPropagation();
                               setExpandedHistoryMonthKey(isSelected ? null : rec.key);
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition cursor-pointer"
                           >
                             <FileText className="h-3.5 w-3.5" />
                             <span>{isSelected ? 'Tutup Rincian' : 'Lihat Rincian'}</span>
@@ -1160,35 +1368,35 @@ export default function WorkOrder() {
 
                       {isSelected && (
                         <tr>
-                          <td colSpan={7} className="p-4 bg-slate-950 border-t border-slate-800">
-                            <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-3">
-                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-800 pb-2.5">
+                          <td colSpan={7} className="p-4 bg-slate-50 dark:bg-slate-950/80 border-t border-indigo-500/30">
+                            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
                                 <div>
-                                  <h3 className="text-sm font-bold text-white">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                     Rincian Work Order — {rec.label}
                                   </h3>
-                                  <p className="text-xs text-slate-400">
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
                                     Total {rec.totalDocs} perintah kerja • Selesai: {rec.completedCount} • Target Keseluruhan: {rec.totalTargetQty} Unit
                                   </p>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setExpandedHistoryMonthKey(null)}
-                                  className="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded bg-slate-800 cursor-pointer"
+                                  className="text-xs text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 cursor-pointer"
                                 >
                                   Tutup
                                 </button>
                               </div>
 
                               {rec.items.length === 0 ? (
-                                <p className="text-sm text-slate-500 py-4 text-center">
+                                <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
                                   Tidak ada catatan Work Order pada bulan {rec.label}.
                                 </p>
                               ) : (
                                 <div className="overflow-x-auto">
-                                  <table className="min-w-full divide-y divide-slate-800 text-sm">
+                                  <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                                     <thead>
-                                      <tr className="text-left text-xs uppercase text-slate-400 border-b border-slate-800">
+                                      <tr className="text-left text-xs uppercase text-slate-500 dark:text-slate-400">
                                         <th className="py-2 px-3">Tanggal</th>
                                         <th className="py-2 px-3">No. WO</th>
                                         <th className="py-2 px-3">Ref. BOM</th>
@@ -1199,29 +1407,34 @@ export default function WorkOrder() {
                                         <th className="py-2 px-3 text-center">Aksi</th>
                                       </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800">
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                       {rec.items.map((wItem, i) => (
-                                        <tr key={wItem.id || wItem.woNo || i} className="hover:bg-slate-800/50">
-                                          <td className="py-2 px-3 text-slate-400 whitespace-nowrap">
+                                        <tr
+                                          key={wItem.id || wItem.woNo || i}
+                                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                        >
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                                             {extractCleanDate(wItem) || '-'}
                                           </td>
-                                          <td className="py-2 px-3 font-mono font-bold text-sky-400 whitespace-nowrap">
+                                          <td className="py-2 px-3 font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                                             {wItem.woNo}
                                           </td>
-                                          <td className="py-2 px-3 font-mono text-indigo-400 text-xs whitespace-nowrap">
+                                          <td className="py-2 px-3 font-mono text-indigo-600 dark:text-indigo-400 text-xs whitespace-nowrap">
                                             {wItem.refBOM || '-'}
                                           </td>
-                                          <td className="py-2 px-3 text-white font-medium">
+                                          <td className="py-2 px-3 text-slate-800 dark:text-white font-medium">
                                             {wItem.product}
                                           </td>
-                                          <td className="py-2 px-3 text-slate-400 text-xs">
+                                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400 text-xs">
                                             {wItem.man_power || '-'}
                                           </td>
-                                          <td className="py-2 px-3 text-center text-slate-200 font-semibold whitespace-nowrap">
+                                          <td className="py-2 px-3 text-center text-slate-700 dark:text-slate-200 font-semibold whitespace-nowrap">
                                             {wItem.targetQty} Unit
                                           </td>
                                           <td className="py-2 px-3 text-center whitespace-nowrap">
-                                            <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusBadge(wItem.status)}`}>
+                                            <span
+                                              className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-semibold ${getStatusBadgeClass(wItem.status)}`}
+                                            >
                                               {wItem.status}
                                             </span>
                                           </td>
@@ -1229,22 +1442,22 @@ export default function WorkOrder() {
                                             <button
                                               type="button"
                                               onClick={() => handleOpenEdit(wItem)}
-                                              className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                             >
                                               <Edit2 className="h-3.5 w-3.5" /> Edit
                                             </button>
                                             <button
                                               type="button"
                                               onClick={() => handlePrintWO(wItem)}
-                                              className="text-slate-300 hover:text-white inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                              className="text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                             >
                                               <Printer className="h-3.5 w-3.5" /> Cetak
                                             </button>
-                                            {wItem.status === 'Menunggu' && (
+                                            {isDeletableStatus(wItem.status) && (
                                               <button
                                                 type="button"
                                                 onClick={() => handleDeleteWO(wItem)}
-                                                className="text-rose-400 hover:text-rose-300 inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                                                className="text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
                                               >
                                                 <Trash2 className="h-3.5 w-3.5" /> Hapus
                                               </button>
@@ -1269,16 +1482,18 @@ export default function WorkOrder() {
         </div>
       )}
 
-      {showEditModal && (
-        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-slate-900 rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden border border-slate-800 my-8">
-            <div className="flex justify-between items-center p-5 border-b border-slate-800 bg-slate-950">
-              <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                <FileText className="h-5 w-5 text-sky-400" /> Edit Dokumen Work Order ({editingWO?.woNo})
+      {showEditModal && editingWO && (
+        <div className="fixed inset-0 bg-slate-950/65 dark:bg-slate-950/75 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-3xl overflow-hidden border border-slate-200 dark:border-slate-700 my-8">
+            <div className="flex justify-between items-center p-5 border-b border-gray-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileText className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+                <span>Edit Dokumen Work Order ({editingWO.woNo})</span>
               </h3>
               <button
+                type="button"
                 onClick={() => setShowEditModal(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1287,17 +1502,21 @@ export default function WorkOrder() {
             <div className="p-6 space-y-4 max-h-[65vh] overflow-y-auto">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-400 mb-1">Produk / Model</label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                    Produk / Model
+                  </label>
                   <input
                     type="text"
                     value={form.model_bracket}
                     onChange={(e) => setForm({ ...form, model_bracket: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white outline-none focus:border-sky-500"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-xs font-bold uppercase text-slate-400 mb-1">Target Qty</label>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                      Target Qty
+                    </label>
                     <input
                       type="number"
                       min="1"
@@ -1307,15 +1526,17 @@ export default function WorkOrder() {
                         const val = e.target.value;
                         setForm({ ...form, qty: val === '' ? '' : Number(val) });
                       }}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white outline-none focus:border-sky-500"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold uppercase text-slate-400 mb-1">Status</label>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                      Status
+                    </label>
                     <select
                       value={form.status}
                       onChange={(e) => setForm({ ...form, status: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white outline-none focus:border-sky-500"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 cursor-pointer"
                     >
                       <option value="Menunggu">Menunggu</option>
                       <option value="Dalam Proses">Dalam Proses</option>
@@ -1324,59 +1545,70 @@ export default function WorkOrder() {
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-400 mb-1">Name Man Power</label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                    Name Man Power
+                  </label>
                   <input
                     type="text"
                     value={form.man_power}
                     onChange={(e) => setForm({ ...form, man_power: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white outline-none focus:border-sky-500"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-xs font-bold uppercase text-slate-400 mb-1">Start Date</label>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                      Start Date
+                    </label>
                     <input
                       type="date"
                       value={form.start_date}
                       onChange={(e) => setForm({ ...form, start_date: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white outline-none focus:border-sky-500"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold uppercase text-slate-400 mb-1">Finish Date</label>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                      Finish Date
+                    </label>
                     <input
                       type="date"
                       value={form.finish_date}
                       onChange={(e) => setForm({ ...form, finish_date: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white outline-none focus:border-sky-500"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
                     />
                   </div>
                 </div>
                 <div className="md:col-span-2">
-                  <label className="block text-xs font-bold uppercase text-slate-400 mb-1">Jobdesc</label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                    Jobdesc
+                  </label>
                   <textarea
                     value={form.jobdesc}
                     onChange={(e) => setForm({ ...form, jobdesc: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white outline-none focus:border-sky-500"
-                    rows="2"
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500"
+                    rows={2}
                   />
                 </div>
               </div>
             </div>
 
-            <div className="p-5 border-t border-slate-800 bg-slate-950 flex justify-end gap-3">
+            <div className="p-5 border-t border-gray-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex justify-end gap-3">
               <button
+                type="button"
                 onClick={() => setShowEditModal(false)}
-                className="px-4 py-2 border border-slate-700 text-slate-300 rounded-xl text-sm hover:bg-slate-800 cursor-pointer"
+                className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg text-sm font-medium transition cursor-pointer"
               >
                 Batal
               </button>
               <button
+                type="button"
                 onClick={handleSaveEdit}
                 disabled={saving}
-                className="px-5 py-2 bg-sky-500 disabled:opacity-50 text-slate-950 font-bold rounded-xl text-sm hover:bg-sky-600 flex items-center gap-2 cursor-pointer"
+                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium rounded-lg text-sm flex items-center gap-2 transition cursor-pointer"
               >
-                <Save className="h-4 w-4" /> {saving ? 'Menyimpan...' : 'Simpan Perubahan'}
+                {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                <span>{saving ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
               </button>
             </div>
           </div>

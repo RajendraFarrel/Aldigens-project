@@ -9,7 +9,7 @@ import Select from 'react-select';
 import * as XLSX from 'xlsx';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
-import api, { getProducts } from '../services/api';
+import api from '../services/api';
 import logoPerusahaan from '../../LOGO ALDIGENS2.jpeg';
 import { swalToast, swalError, swalConfirm } from '../utils/swal';
 
@@ -385,7 +385,7 @@ export default function PurchaseRequisition() {
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [loadingProducts, setLoadingProducts] = useState(false);
+  const [loadingProducts, setLoadingProducts] = useState(() => readJsonCache(PRODUCTS_CACHE_KEY).length === 0);
   const [inventoryItems, setInventoryItems] = useState(() => readJsonCache(PRODUCTS_CACHE_KEY));
   const [suppliers, setSuppliers] = useState(() => readJsonCache(SUPPLIERS_CACHE_KEY));
 
@@ -418,15 +418,24 @@ export default function PurchaseRequisition() {
     try {
       const [prRes, prodRes, supRes] = await Promise.allSettled([
         api.get('/purchase-requests', { timeout: 8000 }),
-        getProducts(''),
+        api.get('/inventory/products', { timeout: 8000 }),
         api.get('/suppliers', { timeout: 8000 }),
       ]);
+
+      const failedSources = [];
 
       if (prRes.status === 'fulfilled') {
         const raw = prRes.value?.data?.data || prRes.value?.data || [];
         const normalized = Array.isArray(raw) ? raw.map(normalizePrRecord) : [];
         setPrList(normalized);
-        localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(normalized));
+        try {
+          localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(normalized));
+        } catch {
+          // abaikan kuota penuh
+        }
+      } else {
+        console.error('Gagal memuat /purchase-requests:', prRes.reason?.response?.data || prRes.reason?.message);
+        failedSources.push('PR');
       }
 
       if (prodRes.status === 'fulfilled') {
@@ -439,17 +448,32 @@ export default function PurchaseRequisition() {
             // abaikan kuota penuh
           }
         }
+      } else {
+        console.error('Gagal memuat /inventory/products:', prodRes.reason?.response?.data || prodRes.reason?.message);
+        failedSources.push('Barang');
       }
 
       if (supRes.status === 'fulfilled') {
         const rawSup = supRes.value?.data?.data || supRes.value?.data || [];
         if (Array.isArray(rawSup)) {
           setSuppliers(rawSup);
-          localStorage.setItem(SUPPLIERS_CACHE_KEY, JSON.stringify(rawSup));
+          try {
+            localStorage.setItem(SUPPLIERS_CACHE_KEY, JSON.stringify(rawSup));
+          } catch {
+            // abaikan kuota penuh
+          }
         }
+      } else {
+        console.error('Gagal memuat /suppliers:', supRes.reason?.response?.data || supRes.reason?.message);
+        failedSources.push('Supplier');
+      }
+
+      if (failedSources.length > 0) {
+        swalToast(`Gagal menyinkronkan data ${failedSources.join(', ')} dari server. Menampilkan cache lokal.`, 'warning');
       }
     } catch (err) {
       console.error('Gagal memuat data Purchase Request:', err.response?.data || err.message);
+      swalToast('Koneksi ke server bermasalah. Menampilkan cache lokal.', 'warning');
     } finally {
       setLoading(false);
       setLoadingProducts(false);
@@ -457,9 +481,8 @@ export default function PurchaseRequisition() {
   }, []);
 
   useEffect(() => {
-    if (inventoryItems.length === 0) setLoadingProducts(true);
     loadAllData(true);
-  }, [loadAllData, inventoryItems.length]);
+  }, [loadAllData]);
 
   const productOptions = useMemo(() => {
     const seen = new Set();
@@ -810,12 +833,17 @@ export default function PurchaseRequisition() {
 
       const savedFromServer = normalizePrRecord(res.data?.data || { ...apiPayload, id: editingId || Date.now() });
 
-      const updatedList = editingId
-        ? prList.map((x) => (x.id === editingId ? savedFromServer : x))
-        : [savedFromServer, ...prList.filter((x) => x.prNo !== savedFromServer.prNo)];
-
-      setPrList(updatedList);
-      localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updatedList));
+      setPrList((prev) => {
+        const updatedList = editingId
+          ? prev.map((x) => (x.id === editingId ? savedFromServer : x))
+          : [savedFromServer, ...prev.filter((x) => x.prNo !== savedFromServer.prNo)];
+        try {
+          localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updatedList));
+        } catch {
+          // abaikan kuota penuh
+        }
+        return updatedList;
+      });
 
       if (hasQueuedDraft) {
         localStorage.removeItem(PR_QUEUE_KEY);
@@ -828,7 +856,6 @@ export default function PurchaseRequisition() {
       );
       setViewMode('list');
       setEditingId(null);
-      loadAllData(true);
     } catch (err) {
       const serverMsg =
         err.response?.data?.message ||
@@ -855,18 +882,22 @@ export default function PurchaseRequisition() {
     try {
       let res;
       if (isValidDbId(prItem.id)) {
-        res = await api
-          .patch(`/purchase-requests/${prItem.id}/status`, { status: nextStatus }, { timeout: 8000 })
-          .catch(() => api.put(`/purchase-requests/${prItem.id}`, { status: nextStatus }, { timeout: 8000 }));
+        res = await api.patch(`/purchase-requests/${prItem.id}/status`, { status: nextStatus }, { timeout: 8000 });
       }
 
       const updatedItem = res?.data?.data
         ? normalizePrRecord(res.data.data)
         : { ...prItem, status: nextStatus };
 
-      const updatedList = prList.map((item) => (item.id === prItem.id ? updatedItem : item));
-      setPrList(updatedList);
-      localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updatedList));
+      setPrList((prev) => {
+        const updatedList = prev.map((item) => (item.id === prItem.id ? updatedItem : item));
+        try {
+          localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updatedList));
+        } catch {
+          // abaikan kuota penuh
+        }
+        return updatedList;
+      });
       if (selectedPR?.id === prItem.id) setSelectedPR(updatedItem);
 
       swalToast(res?.data?.message || `Status PR ${prItem.prNo} diperbarui.`, 'success');
@@ -886,9 +917,15 @@ export default function PurchaseRequisition() {
       if (isValidDbId(prItem.id)) {
         await api.delete(`/purchase-requests/${prItem.id}`, { timeout: 8000 });
       }
-      const updated = prList.filter((item) => item.id !== prItem.id);
-      setPrList(updated);
-      localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updated));
+      setPrList((prev) => {
+        const updated = prev.filter((item) => item.id !== prItem.id);
+        try {
+          localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updated));
+        } catch {
+          // abaikan kuota penuh
+        }
+        return updated;
+      });
       if (selectedPR?.id === prItem.id) setSelectedPR(null);
       swalToast('Purchase Request berhasil dihapus.', 'success');
     } catch (err) {
@@ -953,23 +990,38 @@ export default function PurchaseRequisition() {
         // abaikan
       }
 
+      let statusUpdated = true;
       if (isValidDbId(prItem.id)) {
-        await api
-          .patch(`/purchase-requests/${prItem.id}/status`, { status: 'COMPLETED' }, { timeout: 8000 })
-          .catch(() => api.put(`/purchase-requests/${prItem.id}`, { status: 'COMPLETED' }, { timeout: 8000 }))
-          .catch(() => {});
+        try {
+          await api.patch(`/purchase-requests/${prItem.id}/status`, { status: 'COMPLETED' }, { timeout: 8000 });
+        } catch (statusErr) {
+          statusUpdated = false;
+          console.error('PO terbuat, tapi gagal update status PR:', statusErr?.response?.data || statusErr?.message);
+        }
       }
 
-      const updatedPRs = prList.map((item) =>
-        item.id === prItem.id ? { ...item, status: 'COMPLETED', poNumber } : item
-      );
-      setPrList(updatedPRs);
-      localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updatedPRs));
-      if (selectedPR?.id === prItem.id) {
-        setSelectedPR({ ...prItem, status: 'COMPLETED', poNumber });
+      if (statusUpdated) {
+        setPrList((prev) => {
+          const updatedPRs = prev.map((item) =>
+            item.id === prItem.id ? { ...item, status: 'COMPLETED', poNumber } : item
+          );
+          try {
+            localStorage.setItem(PR_STORAGE_KEY, JSON.stringify(updatedPRs));
+          } catch {
+            // abaikan
+          }
+          return updatedPRs;
+        });
+        if (selectedPR?.id === prItem.id) {
+          setSelectedPR({ ...prItem, status: 'COMPLETED', poNumber });
+        }
+        swalToast(`PR ${prItem.prNo} berhasil masuk ke Purchase Order (${poNumber})!`, 'success');
+      } else {
+        swalToast(
+          `PO ${poNumber} sudah dibuat, tetapi status PR ${prItem.prNo} gagal diperbarui di server. Silakan refresh atau ubah status manual.`,
+          'warning'
+        );
       }
-
-      swalToast(`PR ${prItem.prNo} berhasil masuk ke Purchase Order (${poNumber})!`, 'success');
     } catch (err) {
       const msg = err?.response?.data?.message || 'Gagal membuat PO di server. Pastikan backend Laravel aktif.';
       swalError('Gagal Proses ke PO', msg);
@@ -1044,7 +1096,7 @@ export default function PurchaseRequisition() {
     <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
       {viewMode === 'list' && !selectedPR && (
         <>
-          {/* KPI Summary Cards & Search Bar (seragam dengan Purchase Invoice) */}
+          {/* KPI Summary Cards & Search Bar */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
               <div className="flex items-center justify-between">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Search, Plus, ArrowLeft, Save, Trash2, Printer, MoreVertical, Edit2, Package,
   List, History, Calendar, ChevronRight, FileText, FileSpreadsheet
@@ -7,7 +7,7 @@ import * as XLSX from 'xlsx';
 import api, { getProducts } from '../services/api';
 import Pagination from '../components/Pagination';
 import usePagination from '../hooks/usePagination';
-import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
+import { swalConfirm, swalSuccess, swalError, swalToast } from '../utils/swal';
 
 const RI_STORAGE_KEY = 'aldigens_receive_items';
 const PO_STORAGE_KEY = 'aldigens_purchase_orders_v2';
@@ -334,35 +334,27 @@ export default function ReceiveItem() {
 
   const [formData, setFormData] = useState(() => createEmptyForm(receiveItems));
 
-  useEffect(() => {
-    fetchReceiveItems();
-    fetchProductsList();
-  }, []);
-
-  // Sinkronkan nomor RI berurutan otomatis saat tambah baru (mis. saat ganti bulan atau data server selesai dimuat)
-  useEffect(() => {
-    if (viewMode !== 'form' || editingId || riNoManuallyEdited) return;
-    const nextNo = generateNextRiNumber(receiveItems, formData.date);
-    setFormData((prev) => (prev.receiveNo === nextNo ? prev : { ...prev, receiveNo: nextNo }));
-  }, [viewMode, editingId, riNoManuallyEdited, receiveItems, formData.date]);
-
-  const fetchProductsList = async () => {
+  const fetchProductsList = useCallback(async () => {
     try {
-      const res = await getProducts('').catch(() => api.get('/products').catch(() => null));
+      const res = await getProducts('').catch(() => api.get('/products', { timeout: 8000 }).catch(() => null));
       const rows = res?.data?.data?.data ?? res?.data?.data ?? res?.data ?? [];
       if (Array.isArray(rows) && rows.length > 0) {
         setProducts(rows);
-        localStorage.setItem('aldigens_products_cache', JSON.stringify(rows));
+        try {
+          localStorage.setItem('aldigens_products_cache', JSON.stringify(rows));
+        } catch {
+          // abaikan kuota penuh
+        }
       }
     } catch {
       // abaikan jika gagal
     }
-  };
+  }, []);
 
-  const fetchReceiveItems = async () => {
-    if (receiveItems.length === 0) setLoading(true);
+  const fetchReceiveItems = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
-      const response = await api.get('/receive-items').catch(() => null);
+      const response = await api.get('/receive-items', { timeout: 8000 }).catch(() => null);
       const apiData = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
       const localData = readLocalReceiveItems();
 
@@ -379,7 +371,11 @@ export default function ReceiveItem() {
         });
         const merged = sortReceiveItemsLatest(Array.from(mergedMap.values()));
         setReceiveItems(merged);
-        localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(merged));
+        try {
+          localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(merged));
+        } catch {
+          // abaikan kuota penuh
+        }
       } else {
         setReceiveItems(sortReceiveItemsLatest(localData));
       }
@@ -388,7 +384,20 @@ export default function ReceiveItem() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchReceiveItems(receiveItems.length > 0);
+    fetchProductsList();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sinkronkan nomor RI berurutan otomatis saat tambah baru
+  useEffect(() => {
+    if (viewMode !== 'form' || editingId || riNoManuallyEdited) return;
+    const nextNo = generateNextRiNumber(receiveItems, formData.date);
+    setFormData((prev) => (prev.receiveNo === nextNo ? prev : { ...prev, receiveNo: nextNo }));
+  }, [viewMode, editingId, riNoManuallyEdited, receiveItems, formData.date]);
 
   const availableMonthOptions = useMemo(() => {
     const set = new Set();
@@ -583,7 +592,7 @@ export default function ReceiveItem() {
     setRiNoManuallyEdited(false);
     setFormData(createEmptyForm(receiveItems));
     setViewMode('form');
-    fetchReceiveItems();
+    fetchReceiveItems(true);
   };
 
   const handleEdit = (item) => {
@@ -599,7 +608,7 @@ export default function ReceiveItem() {
             product_id: isValidDbId(i.product_id) ? Number(i.product_id) : null,
             part_number: i.part_number === '-' ? '' : (i.part_number || ''),
             description: i.description === '-' ? '' : (i.description || ''),
-            qty: i.qty || i.quantity || 1,
+            qty: i.qty ?? i.quantity ?? 1,
             unit: i.unit || 'PCS',
           }))
         : [emptyItem()];
@@ -630,6 +639,17 @@ export default function ReceiveItem() {
       formData.notes.trim() ? ` | ${formData.notes.trim()}` : ''
     }`;
 
+    const normalizedItems = formData.items.map((it) => {
+      const parsedQty = Number(it.qty);
+      return {
+        product_id: isValidDbId(it.product_id) ? Number(it.product_id) : null,
+        part_number: String(it.part_number || '').trim(),
+        description: String(it.description || '').trim(),
+        qty: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1,
+        unit: it.unit || 'PCS',
+      };
+    });
+
     const payload = {
       document_number: finalReceiveNo,
       receive_no: finalReceiveNo,
@@ -637,55 +657,62 @@ export default function ReceiveItem() {
       receiveNo: finalReceiveNo,
       date: formData.date,
       receive_date: formData.date,
-      vendor_name: formData.vendorName,
-      supplier_name: formData.vendorName,
-      vendorName: formData.vendorName,
-      po_ref: formData.poRef,
-      po_reference: formData.poRef,
-      poRef: formData.poRef,
-      delivery_order: formData.deliveryOrder,
-      spk_supplier: formData.spkSupplier,
+      vendor_name: formData.vendorName.trim(),
+      supplier_name: formData.vendorName.trim(),
+      vendorName: formData.vendorName.trim(),
+      po_ref: formData.poRef.trim(),
+      po_reference: formData.poRef.trim(),
+      poRef: formData.poRef.trim(),
+      delivery_order: formData.deliveryOrder.trim(),
+      spk_supplier: formData.spkSupplier.trim(),
       status: formData.status,
-      notes: formData.notes.trim(),
-      items: formData.items.map((it) => ({
-        product_id: isValidDbId(it.product_id) ? Number(it.product_id) : null,
-        part_number: it.part_number || '',
-        description: it.description || '',
-        qty: Number(it.qty || 1),
-        unit: it.unit || 'PCS',
-      })),
+      notes: formattedNotes,
+      items: normalizedItems,
     };
 
     try {
-      let savedRecord = { ...payload, notes: formattedNotes, id: editingId || Date.now() };
+      let savedRecord = { ...payload, id: editingId || Date.now() };
+      const isEditing = editingId !== null && editingId !== undefined;
 
-      if (editingId && isValidDbId(editingId)) {
-        const res = await api.put(`/receive-items/${editingId}`, payload);
-        if (res?.data?.data) savedRecord = res.data.data;
+      if (isEditing && isValidDbId(editingId)) {
+        const res = await api.put(`/receive-items/${editingId}`, payload, { timeout: 10000 });
+        savedRecord = res?.data?.data || { ...savedRecord, ...(res?.data?.id ? res.data : {}) };
         const savedNo = getRiNumberText(savedRecord) || finalReceiveNo;
         swalSuccess('Berhasil', `Data Penerimaan Barang ${savedNo} berhasil diperbarui!`);
+      } else if (isEditing && !isValidDbId(editingId)) {
+        swalToast('Data lokal diperbarui. Pastikan data tersinkron ke server.', 'warning');
       } else {
-        const res = await api.post('/receive-items', payload);
-        if (res?.data?.data) savedRecord = res.data.data;
+        const res = await api.post('/receive-items', payload, { timeout: 10000 });
+        savedRecord = res?.data?.data || { ...savedRecord, ...(res?.data?.id ? res.data : {}) };
         const savedNo = getRiNumberText(savedRecord) || finalReceiveNo;
         swalSuccess('Berhasil', `Data Penerimaan Barang ${savedNo} berhasil disimpan & stok masuk ke Inventory!`);
       }
 
       const existingRIs = readLocalReceiveItems();
       const updatedLocal = sortReceiveItemsLatest(
-        editingId
-          ? existingRIs.map((i) => (i.id === editingId ? savedRecord : i))
+        isEditing
+          ? existingRIs.map((i) =>
+              String(i.id) === String(editingId) ||
+              (getRiNumberText(i) && getRiNumberText(i).toLowerCase() === finalReceiveNo.toLowerCase())
+                ? { ...i, ...savedRecord }
+                : i
+            )
           : [savedRecord, ...existingRIs]
       );
-      localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(updatedLocal));
+
+      try {
+        localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(updatedLocal));
+      } catch {
+        // abaikan kuota penuh
+      }
       setReceiveItems(updatedLocal);
 
       if (formData.poRef) {
         syncReceivedPoStatus(formData.poRef);
       }
 
+      setEditingId(null);
       setViewMode('list');
-      fetchReceiveItems();
     } catch (err) {
       const msg =
         err?.response?.data?.message ||
@@ -707,16 +734,20 @@ export default function ReceiveItem() {
 
     try {
       if (isValidDbId(id)) {
-        await api.delete(`/receive-items/${id}`);
+        await api.delete(`/receive-items/${id}`, { timeout: 8000 });
       }
 
       const existingRIs = readLocalReceiveItems();
       const updatedRIs = sortReceiveItemsLatest(
         existingRIs.filter(
-          (item) => item.id !== id && item.receive_no !== id && item.ri_number !== id
+          (item) => String(item.id) !== String(id) && item.receive_no !== id && item.ri_number !== id
         )
       );
-      localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(updatedRIs));
+      try {
+        localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(updatedRIs));
+      } catch {
+        // abaikan kuota penuh
+      }
       setReceiveItems(updatedRIs);
       swalSuccess('Terhapus', 'Data penerimaan barang berhasil dihapus.');
     } catch (err) {
@@ -727,7 +758,7 @@ export default function ReceiveItem() {
   const handlePrint = (item) => {
     setActiveMenuId(null);
     const receiveNo = getRiNumberText(item) || '-';
-    const { vendor: rawVendor, poRef: rawPoRef } = parseVendorAndPo(item);
+    const { vendor: rawVendor, poRef: rawPoRef, cleanNotes } = parseVendorAndPo(item);
     const vendor = rawVendor || '-';
     const poRef = rawPoRef || '-';
     const cleanDate = extractCleanDate(item);
@@ -746,40 +777,85 @@ export default function ReceiveItem() {
       )
       .join('');
 
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-
-    printWindow.document.write(`
-      <html><head><title>Penerimaan Barang - ${receiveNo}</title><style>body{font-family:Arial,sans-serif;font-size:12px;padding:20px} table{width:100%;border-collapse:collapse;margin-top:15px} th,td{padding:8px;border:1px solid #000} th{background-color:#f4f4f4} .no-border td{border:none;padding:4px} .no-border{margin-bottom:20px}</style></head>
+    const htmlContent = `<!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>Penerimaan Barang - ${receiveNo}</title>
+        <style>
+          body{font-family:Arial,sans-serif;font-size:12px;padding:20px;color:#111}
+          table{width:100%;border-collapse:collapse;margin-top:15px}
+          th,td{padding:8px;border:1px solid #000}
+          th{background-color:#f4f4f4}
+          .no-border td{border:none;padding:4px}
+          .no-border{margin-bottom:20px}
+        </style>
+      </head>
       <body>
-      <h2 style="margin-bottom:2px;">PT. ALDIGENS PUTERA PERSADA</h2>
-      <h3 style="margin-top:0;">BUKTI PENERIMAAN BARANG (RECEIVE ITEM)</h3>
-      <table class="no-border">
-        <tr><td style="width:150px"><strong>No. Penerimaan</strong></td><td>: ${receiveNo}</td></tr>
-        <tr><td><strong>Tanggal</strong></td><td>: ${cleanDate}</td></tr>
-        <tr><td><strong>Vendor</strong></td><td>: ${vendor}</td></tr>
-        <tr><td><strong>Ref. PO</strong></td><td>: ${poRef}</td></tr>
-        <tr><td><strong>Delivery Order (DO)</strong></td><td>: ${item.delivery_order || '-'}</td></tr>
-        <tr><td><strong>No. SPK</strong></td><td>: ${item.spk_supplier || '-'}</td></tr>
-        <tr><td><strong>Catatan</strong></td><td>: ${item.notes || '-'}</td></tr>
-      </table>
-      ${
-        itemsRows
-          ? `
-      <table>
-        <thead><tr><th>No</th><th>Part Number</th><th>Deskripsi Barang</th><th>Qty</th><th>Satuan</th></tr></thead>
-        <tbody>${itemsRows}</tbody>
-      </table>`
-          : '<p><i>Tidak ada detail barang</i></p>'
+        <h2 style="margin-bottom:2px;">PT. ALDIGENS PUTERA PERSADA</h2>
+        <h3 style="margin-top:0;">BUKTI PENERIMAAN BARANG (RECEIVE ITEM)</h3>
+        <table class="no-border">
+          <tr><td style="width:150px"><strong>No. Penerimaan</strong></td><td>: ${receiveNo}</td></tr>
+          <tr><td><strong>Tanggal</strong></td><td>: ${cleanDate}</td></tr>
+          <tr><td><strong>Vendor</strong></td><td>: ${vendor}</td></tr>
+          <tr><td><strong>Ref. PO</strong></td><td>: ${poRef}</td></tr>
+          <tr><td><strong>Delivery Order (DO)</strong></td><td>: ${item.delivery_order || '-'}</td></tr>
+          <tr><td><strong>No. SPK</strong></td><td>: ${item.spk_supplier || '-'}</td></tr>
+          <tr><td><strong>Catatan</strong></td><td>: ${cleanNotes || item.notes || '-'}</td></tr>
+        </table>
+        ${
+          itemsRows
+            ? `<table>
+                <thead><tr><th>No</th><th>Part Number</th><th>Deskripsi Barang</th><th>Qty</th><th>Satuan</th></tr></thead>
+                <tbody>${itemsRows}</tbody>
+              </table>`
+            : '<p><i>Tidak ada detail barang</i></p>'
+        }
+        <br/><br/>
+        <table style="border:none; text-align:center; margin-top:30px;">
+          <tr>
+            <td style="border:none; width:50%;">Diterima Oleh,<br/><br/><br/><br/>( Bagian Gudang )</td>
+            <td style="border:none; width:50%;">Diserahkan Oleh,<br/><br/><br/><br/>( Pengirim / Vendor )</td>
+          </tr>
+        </table>
+      </body>
+      </html>`;
+
+    const oldFrame = document.getElementById('print-ri-frame');
+    if (oldFrame) oldFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'print-ri-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameWin = iframe.contentWindow;
+    const doc = frameWin?.document || iframe.contentDocument;
+
+    if (!doc) {
+      swalError('Gagal Cetak', 'Browser tidak mendukung cetak otomatis di perangkat ini.');
+      iframe.remove();
+      return;
+    }
+
+    doc.open();
+    doc.write(htmlContent);
+    doc.close();
+
+    setTimeout(() => {
+      try {
+        frameWin.focus();
+        frameWin.print();
+      } catch {
+        swalError('Gagal Cetak', 'Browser tidak mendukung cetak otomatis di perangkat ini.');
       }
-      <br/><br/>
-      <table style="border:none; text-align:center; margin-top:30px;">
-        <tr><td style="border:none; width:50%;">Diterima Oleh,<br/><br/><br/><br/>( Bagian Gudang )</td><td style="border:none; width:50%;">Diserahkan Oleh,<br/><br/><br/><br/>( Pengirim / Vendor )</td></tr>
-      </table>
-      <script>window.onload = function() { window.print(); }</script>
-      </body></html>
-    `);
-    printWindow.document.close();
+    }, 250);
   };
 
   if (viewMode === 'form') {
@@ -1204,7 +1280,7 @@ export default function ReceiveItem() {
             />
           </>
         ) : (
-          /* TAB 2: HISTORY PER BULAN (INLINE ACCORDION LANGSUNG DI BAWAH BARIS BULAN) */
+          /* TAB 2: HISTORY PER BULAN */
           <div className="p-5 space-y-4">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
               <div>

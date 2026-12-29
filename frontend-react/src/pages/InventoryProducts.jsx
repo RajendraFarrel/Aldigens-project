@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useMemo, useRef } from 'react';
+﻿import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Plus, Search, Edit2, Trash2, Barcode, X, Save, RefreshCw,
   Package, Printer, Upload, FileSpreadsheet, Boxes, PackageCheck,
@@ -19,6 +19,7 @@ import {
 
 const PR_QUEUE_KEY = 'aldigens_pr_draft_queue';
 const PR_ROUTE_PATH = '/purchases/purchase-requisition';
+const PRODUCTS_STORAGE_KEY = 'aldigens_products';
 
 const EMPTY_FORM = {
   product_code: '',
@@ -43,8 +44,25 @@ const TABS = [
   { key: 'finished', label: 'Produk Jadi', icon: PackageCheck },
 ];
 
+const safeReadArray = (key) => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const safeWriteJson = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // abaikan jika kuota storage penuh
+  }
+};
+
 export default function InventoryProducts() {
-  const [products, setProducts] = useState([]);
+  const [products, setProducts] = useState(() => safeReadArray(PRODUCTS_STORAGE_KEY));
   const [customers, setCustomers] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -58,8 +76,11 @@ export default function InventoryProducts() {
   const [barcodeProduct, setBarcodeProduct] = useState(null);
   const [activeTab, setActiveTab] = useState('components');
   const [lockType, setLockType] = useState(null);
+
   const searchRef = useRef('');
   searchRef.current = search.trim();
+  const isFirstSearchRun = useRef(true);
+  const masterLoadedRef = useRef(false);
 
   const [showImport, setShowImport] = useState(false);
   const [importFile, setImportFile] = useState(null);
@@ -90,45 +111,57 @@ export default function InventoryProducts() {
     else if (!finishedProducts.length && componentProducts.length) setActiveTab('components');
   }, [products, loading, search, componentProducts.length, finishedProducts.length]);
 
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async (keywordParam) => {
     setLoading(true);
-    const keyword = search.trim();
+    const keyword = (keywordParam ?? searchRef.current).trim();
     try {
       const res = await getProducts(keyword);
       if (keyword === searchRef.current) {
-        setProducts(res.data?.data || []);
+        const list = res.data?.data || [];
+        setProducts(list);
+        if (!keyword) {
+          safeWriteJson(PRODUCTS_STORAGE_KEY, list);
+        }
         setError('');
       }
     } catch (err) {
       const cancelled = err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError';
       if (!cancelled && keyword === searchRef.current) {
-        setProducts([]);
         setError('Gagal memuat data produk.');
       }
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchProducts();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Fetch awal cukup 1x
   useEffect(() => {
-    const timeout = setTimeout(() => fetchProducts(), 400);
+    fetchProducts('');
+  }, [fetchProducts]);
+
+  // Debounce hanya jalan kalau search benar-benar berubah (skip render pertama)
+  useEffect(() => {
+    if (isFirstSearchRun.current) {
+      isFirstSearchRun.current = false;
+      return;
+    }
+    const timeout = setTimeout(() => fetchProducts(search), 400);
     return () => clearTimeout(timeout);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search]);
+  }, [search, fetchProducts]);
 
+  // Customers & Suppliers cuma di-load sekali saat modal Tambah/Edit dibuka
   useEffect(() => {
-    getCustomers()
-      .then((res) => setCustomers(res.data?.data || res.data || []))
-      .catch(() => setCustomers([]));
-    getSuppliers()
-      .then((res) => setSuppliers(res.data?.data || res.data || []))
-      .catch(() => setSuppliers([]));
-  }, []);
+    if (!showModal || masterLoadedRef.current) return;
+    masterLoadedRef.current = true;
+    Promise.allSettled([getCustomers(), getSuppliers()]).then(([custRes, supRes]) => {
+      if (custRes.status === 'fulfilled') {
+        setCustomers(custRes.value.data?.data || custRes.value.data || []);
+      }
+      if (supRes.status === 'fulfilled') {
+        setSuppliers(supRes.value.data?.data || supRes.value.data || []);
+      }
+    });
+  }, [showModal]);
 
   // Ajukan PR dari halaman Inventory
   const handleAjukanPR = (product) => {
@@ -150,7 +183,7 @@ export default function InventoryProducts() {
         },
       ],
     };
-    localStorage.setItem(PR_QUEUE_KEY, JSON.stringify(queuePayload));
+    safeWriteJson(PR_QUEUE_KEY, queuePayload);
     window.location.href = PR_ROUTE_PATH;
   };
 
@@ -183,6 +216,7 @@ export default function InventoryProducts() {
   };
 
   const handleSave = async () => {
+    if (saving) return;
     if (!form.part_number.trim()) {
       setError('Part Number wajib diisi.');
       return;
@@ -202,7 +236,7 @@ export default function InventoryProducts() {
       }
       swalToast('Produk berhasil disimpan via API.', 'success');
     } catch {
-      let currentLocal = JSON.parse(localStorage.getItem('aldigens_products') || '[]');
+      let currentLocal = safeReadArray(PRODUCTS_STORAGE_KEY);
       if (editingProduct) {
         currentLocal = currentLocal.map((item) =>
           item.id === editingProduct.id || item.part_number === editingProduct.part_number
@@ -215,7 +249,7 @@ export default function InventoryProducts() {
         currentLocal.push(newProduct);
         swalToast('Produk ditambahkan (Offline Mode).', 'success');
       }
-      localStorage.setItem('aldigens_products', JSON.stringify(currentLocal));
+      safeWriteJson(PRODUCTS_STORAGE_KEY, currentLocal);
     } finally {
       setShowModal(false);
       setSaving(false);
@@ -358,9 +392,9 @@ export default function InventoryProducts() {
       await deleteProduct(product.id || product.part_number);
       swalToast('Produk berhasil dihapus.', 'success');
     } catch {
-      let currentLocal = JSON.parse(localStorage.getItem('aldigens_products') || '[]');
+      let currentLocal = safeReadArray(PRODUCTS_STORAGE_KEY);
       currentLocal = currentLocal.filter((item) => item.id !== product.id && item.part_number !== product.part_number);
-      localStorage.setItem('aldigens_products', JSON.stringify(currentLocal));
+      safeWriteJson(PRODUCTS_STORAGE_KEY, currentLocal);
       swalToast('Produk dihapus (Offline Mode).', 'success');
     } finally {
       fetchProducts();
@@ -479,7 +513,7 @@ export default function InventoryProducts() {
           />
         </div>
         <button
-          onClick={fetchProducts}
+          onClick={() => fetchProducts(search)}
           className="p-2.5 border border-slate-800 bg-slate-900 rounded-xl hover:bg-slate-800 transition text-slate-300 cursor-pointer"
           title="Refresh"
         >
@@ -503,7 +537,7 @@ export default function InventoryProducts() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {loading ? (
+              {loading && products.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="text-center py-12 text-slate-400">
                     <RefreshCw className="h-5 w-5 animate-spin inline mr-2" /> Memuat data...
@@ -726,7 +760,8 @@ export default function InventoryProducts() {
             <div className="flex gap-3 pt-2">
               <button
                 onClick={() => setShowModal(false)}
-                className="flex-1 border border-slate-700 text-slate-300 py-2.5 rounded-xl text-sm font-medium hover:bg-slate-800 transition cursor-pointer"
+                disabled={saving}
+                className="flex-1 border border-slate-700 text-slate-300 py-2.5 rounded-xl text-sm font-medium hover:bg-slate-800 disabled:opacity-50 transition cursor-pointer"
               >
                 Batal
               </button>

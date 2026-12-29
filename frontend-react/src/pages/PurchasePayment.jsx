@@ -870,7 +870,7 @@ export default function PurchasePayment() {
     if (cleanRefs.length === 0) return;
 
     const paidMap = buildPaidByInvoiceMap(paymentList, null);
-    const existingInv = safeReadStorage(PI_STORAGE_KEY, []);
+    const existingInv = safeReadStorage(PI_STORAGE_KEY, allInvoices);
     const updatedInv = existingInv.map((inv) => {
       const hit = cleanRefs.some((ref) => matchesInvoiceRef(inv, ref));
       if (!hit || isInvoiceInactive(inv)) return inv;
@@ -938,7 +938,9 @@ export default function PurchasePayment() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (saving) return;
 
+    const isEditing = editingId != null;
     const cleanPaymentNo = formData.paymentNo.trim();
     const cleanVendor = formData.vendorName.trim();
     const cleanRef = formData.invoice_reference.trim();
@@ -973,7 +975,7 @@ export default function PurchasePayment() {
       notes: formData.notes.trim(),
     };
 
-    const previousRecord = editingId != null
+    const previousRecord = isEditing
       ? payments.find((p) => String(p.id) === String(editingId))
       : null;
 
@@ -984,7 +986,7 @@ export default function PurchasePayment() {
     let savedToApi = false;
 
     try {
-      if (editingId != null) {
+      if (isEditing) {
         if (isValidDbId(editingId)) {
           try {
             const res = await updatePurchasePayment(editingId, apiPayload);
@@ -1012,9 +1014,9 @@ export default function PurchasePayment() {
         }
       }
 
-      const existingPay = safeReadStorage(PP_STORAGE_KEY, []).map(normalizePaymentRecord);
+      const existingPay = safeReadStorage(PP_STORAGE_KEY, payments).map(normalizePaymentRecord);
       const updatedPay = sortPaymentsLatest(
-        editingId != null
+        isEditing
           ? [
             savedRecord,
             ...existingPay.filter(
@@ -1038,7 +1040,7 @@ export default function PurchasePayment() {
         previousRecord?.invoice_reference,
       ]);
 
-      if (editingId == null) {
+      if (!isEditing) {
         pagination.setCurrentPage(1);
       }
       setEditingId(null);
@@ -1046,7 +1048,7 @@ export default function PurchasePayment() {
       setViewMode('list');
 
       swalSuccess(
-        editingId != null ? 'Pembayaran Diperbarui' : 'Pembayaran Tersimpan',
+        isEditing ? 'Pembayaran Diperbarui' : 'Pembayaran Tersimpan',
         savedToApi
           ? `${savedRecord.paymentNo} sebesar ${formatRupiah(payAmount)} berhasil dicatat.`
           : `${savedRecord.paymentNo} sebesar ${formatRupiah(payAmount)} disimpan ke penyimpanan lokal.`
@@ -1090,7 +1092,7 @@ export default function PurchasePayment() {
         }
       }
 
-      const existingPay = safeReadStorage(PP_STORAGE_KEY, []).map(normalizePaymentRecord);
+      const existingPay = safeReadStorage(PP_STORAGE_KEY, payments).map(normalizePaymentRecord);
       const updatedPay = existingPay.filter((p) => String(p.id) !== String(targetId));
       safeWriteStorage(PP_STORAGE_KEY, updatedPay);
       setPayments(updatedPay);
@@ -1367,7 +1369,8 @@ export default function PurchasePayment() {
                   setIsManualPaymentNo(false);
                   setError('');
                 }}
-                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+                disabled={saving}
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition cursor-pointer"
               >
                 <ArrowLeft className="h-5 w-5 text-slate-500 dark:text-slate-300" />
               </button>
@@ -1627,7 +1630,8 @@ export default function PurchasePayment() {
                   setIsManualPaymentNo(false);
                   setError('');
                 }}
-                className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+                disabled={saving}
+                className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg text-sm font-medium transition cursor-pointer"
               >
                 Batal
               </button>

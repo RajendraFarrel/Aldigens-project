@@ -27,6 +27,23 @@ const MONTHS_ID = [
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
 ];
 
+const readLocalArray = (key) => {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+};
+
+const writeLocalJson = (key, value) => {
+    try {
+        localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+        // abaikan jika kuota penuh
+    }
+};
+
 const isValidDbId = (id) => {
     const num = Number(id);
     return Number.isInteger(num) && num > 0 && num < 2147483647;
@@ -832,47 +849,18 @@ export default function PurchaseInvoice() {
     const currentYear = new Date().getFullYear();
     const currentMonth = new Date().getMonth() + 1;
 
-    const [invoices, setInvoices] = useState(() => {
-        try {
-            const saved = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            return Array.isArray(saved) ? mergeAndSortInvoices([], saved) : [];
-        } catch {
-            return [];
-        }
-    });
+    const [invoices, setInvoices] = useState(() =>
+        mergeAndSortInvoices([], readLocalArray(PI_STORAGE_KEY))
+    );
     const [purchaseOrders, setPurchaseOrders] = useState(() => {
-        try {
-            const saved = JSON.parse(localStorage.getItem(PO_STORAGE_KEY) || localStorage.getItem('aldigens_purchase_orders') || '[]');
-            return Array.isArray(saved) ? saved : [];
-        } catch {
-            return [];
-        }
+        const primary = readLocalArray(PO_STORAGE_KEY);
+        return primary.length > 0 ? primary : readLocalArray('aldigens_purchase_orders');
     });
-    const [receiveItems, setReceiveItems] = useState(() => {
-        try {
-            const saved = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
-            return Array.isArray(saved) ? saved : [];
-        } catch {
-            return [];
-        }
-    });
-    const [suppliers, setSuppliers] = useState(() => {
-        try {
-            const saved = JSON.parse(localStorage.getItem(SUPPLIER_STORAGE_KEY) || '[]');
-            return Array.isArray(saved) ? saved : [];
-        } catch {
-            return [];
-        }
-    });
-    const [masterProducts, setMasterProducts] = useState(() => {
-        try {
-            const saved = JSON.parse(localStorage.getItem(PRODUCT_STORAGE_KEY) || '[]');
-            return Array.isArray(saved) ? saved : [];
-        } catch {
-            return [];
-        }
-    });
+    const [receiveItems, setReceiveItems] = useState(() => readLocalArray(RI_STORAGE_KEY));
+    const [suppliers, setSuppliers] = useState(() => readLocalArray(SUPPLIER_STORAGE_KEY));
+    const [masterProducts, setMasterProducts] = useState(() => readLocalArray(PRODUCT_STORAGE_KEY));
     const [loading, setLoading] = useState(false);
+    const [saving, setSaving] = useState(false);
     const [exporting, setExporting] = useState(false);
 
     const [activeTab, setActiveTab] = useState('list');
@@ -887,7 +875,6 @@ export default function PurchaseInvoice() {
     const [detailInvoice, setDetailInvoice] = useState(null);
     const [formData, setFormData] = useState(() => createEmptyForm([]));
 
-    // Cross-reference status Receive Item (RI) untuk setiap PO
     const receivedPoRefs = useMemo(() => {
         const ids = new Set();
         const codes = new Set();
@@ -934,7 +921,6 @@ export default function PurchaseInvoice() {
         };
     };
 
-    // Opsi barang gabungan dari Master Barang + riwayat PO/Invoice (agar selalu kaya pilihan)
     const productOptions = useMemo(() => {
         const map = new Map();
 
@@ -965,7 +951,6 @@ export default function PurchaseInvoice() {
         );
     }, [masterProducts, purchaseOrders, invoices]);
 
-    // Filter PO aktif & belum memiliki Purchase Invoice aktif (kecuali PO milik invoice yang sedang diedit)
     const availablePOs = useMemo(() => {
         const usedPoIds = new Set();
         const usedPoCodes = new Set();
@@ -1084,9 +1069,10 @@ export default function PurchaseInvoice() {
         for (let m = maxMonth; m >= 1; m -= 1) {
             const key = `${selectedHistoryYear}-${String(m).padStart(2, '0')}`;
             const list = grouped.get(key) || [];
-            const paidItems = list.filter(isInvoicePaid);
+            const activeList = list.filter((inv) => !isInvoiceInactive(inv));
+            const paidItems = activeList.filter(isInvoicePaid);
             const paidCount = paidItems.length;
-            const totalAmount = list.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
+            const totalAmount = activeList.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
             const paidAmount = paidItems.reduce((sum, inv) => sum + Number(inv.grand_total || 0), 0);
             const unpaidAmount = totalAmount - paidAmount;
 
@@ -1097,9 +1083,9 @@ export default function PurchaseInvoice() {
                 label: `${MONTHS_ID[m - 1]} ${selectedHistoryYear}`,
                 isPastMonth: selectedHistoryYear < currentYear || m < currentMonth,
                 items: list,
-                totalInv: list.length,
+                totalInv: activeList.length,
                 paidCount,
-                unpaidCount: list.length - paidCount,
+                unpaidCount: activeList.length - paidCount,
                 paidAmount,
                 unpaidAmount,
                 totalAmount,
@@ -1137,6 +1123,7 @@ export default function PurchaseInvoice() {
         );
         if (!matched) return null;
         return { po: matched, status: getPoReceiveStatus(matched) };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [formData.po_reference, formData.purchase_order_id, purchaseOrders, receivedPoRefs]);
 
     useEffect(() => {
@@ -1146,26 +1133,25 @@ export default function PurchaseInvoice() {
         fetchReceiveItems();
         fetchSuppliers();
         fetchProducts();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const fetchInvoices = async () => {
         if (invoices.length === 0) setLoading(true);
         try {
-            const response = await api.get('/purchase-invoices').catch(() => null);
+            const response = await api.get('/purchase-invoices', { timeout: 8000 }).catch(() => null);
             const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
-            const localData = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            const safeLocal = Array.isArray(localData) ? localData : [];
+            const safeLocal = readLocalArray(PI_STORAGE_KEY);
 
             if (Array.isArray(raw)) {
                 const merged = mergeAndSortInvoices(raw, safeLocal, true);
                 setInvoices(merged);
-                localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(merged));
+                writeLocalJson(PI_STORAGE_KEY, merged);
             } else {
                 setInvoices(mergeAndSortInvoices([], safeLocal, false));
             }
         } catch {
-            const localData = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-            setInvoices(mergeAndSortInvoices([], Array.isArray(localData) ? localData : [], false));
+            setInvoices(mergeAndSortInvoices([], readLocalArray(PI_STORAGE_KEY), false));
         } finally {
             setLoading(false);
         }
@@ -1186,12 +1172,12 @@ export default function PurchaseInvoice() {
         };
 
         try {
-            const response = await api.get('/purchase-orders').catch(() => null);
+            const response = await api.get('/purchase-orders', { timeout: 8000 }).catch(() => null);
             const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
             if (Array.isArray(raw)) {
                 const syncedPOs = dedupePOs(raw);
                 setPurchaseOrders(syncedPOs);
-                localStorage.setItem(PO_STORAGE_KEY, JSON.stringify(syncedPOs));
+                writeLocalJson(PO_STORAGE_KEY, syncedPOs);
                 return;
             }
         } catch { /* abaikan, fallback lokal */ }
@@ -1199,67 +1185,54 @@ export default function PurchaseInvoice() {
         const possibleKeys = [PO_STORAGE_KEY, 'aldigens_purchase_orders', 'purchase_orders', 'po_list'];
         let localPOs = [];
         possibleKeys.forEach((key) => {
-            const stored = localStorage.getItem(key);
-            if (stored) {
-                try {
-                    const parsed = JSON.parse(stored);
-                    if (Array.isArray(parsed)) localPOs = [...localPOs, ...parsed];
-                } catch { /* abaikan */ }
-            }
+            localPOs = [...localPOs, ...readLocalArray(key)];
         });
         setPurchaseOrders(dedupePOs(localPOs));
     };
 
     const fetchReceiveItems = async () => {
         try {
-            const response = await api.get('/receive-items').catch(() => null);
+            const response = await api.get('/receive-items', { timeout: 8000 }).catch(() => null);
             const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
             if (Array.isArray(raw)) {
                 setReceiveItems(raw);
-                localStorage.setItem(RI_STORAGE_KEY, JSON.stringify(raw));
+                writeLocalJson(RI_STORAGE_KEY, raw);
                 return;
             }
         } catch { /* abaikan */ }
 
-        try {
-            const localRI = JSON.parse(localStorage.getItem(RI_STORAGE_KEY) || '[]');
-            setReceiveItems(Array.isArray(localRI) ? localRI : []);
-        } catch { /* abaikan */ }
+        setReceiveItems(readLocalArray(RI_STORAGE_KEY));
     };
 
     const fetchSuppliers = async () => {
         try {
-            const response = await api.get('/suppliers').catch(() => null);
+            const response = await api.get('/suppliers', { timeout: 8000 }).catch(() => null);
             const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
             if (Array.isArray(raw) && raw.length > 0) {
                 setSuppliers(raw);
-                localStorage.setItem(SUPPLIER_STORAGE_KEY, JSON.stringify(raw));
+                writeLocalJson(SUPPLIER_STORAGE_KEY, raw);
                 return raw;
             }
         } catch { /* abaikan */ }
 
-        const localSuppliers = JSON.parse(localStorage.getItem(SUPPLIER_STORAGE_KEY) || '[]');
-        setSuppliers(Array.isArray(localSuppliers) ? localSuppliers : []);
-        return Array.isArray(localSuppliers) ? localSuppliers : [];
+        const localSuppliers = readLocalArray(SUPPLIER_STORAGE_KEY);
+        setSuppliers(localSuppliers);
+        return localSuppliers;
     };
 
     const fetchProducts = async () => {
         try {
-            const response = await api.get('/products').catch(() => null);
+            const response = await api.get('/products', { timeout: 8000 }).catch(() => null);
             const raw = response?.data?.data?.data ?? response?.data?.data ?? response?.data;
             if (Array.isArray(raw) && raw.length > 0) {
                 setMasterProducts(raw);
-                localStorage.setItem(PRODUCT_STORAGE_KEY, JSON.stringify(raw));
+                writeLocalJson(PRODUCT_STORAGE_KEY, raw);
                 return;
             }
         } catch { /* abaikan */ }
 
-        try {
-            const localProd = JSON.parse(
-                localStorage.getItem(PRODUCT_STORAGE_KEY) || localStorage.getItem('aldigens_items') || '[]'
-            );
-            setMasterProducts(Array.isArray(localProd) ? localProd : []);
-        } catch { /* abaikan */ }
+        const localProd = readLocalArray(PRODUCT_STORAGE_KEY);
+        setMasterProducts(localProd.length > 0 ? localProd : readLocalArray('aldigens_items'));
     };
 
     const registerSupplier = async (name, address) => {
@@ -1280,7 +1253,7 @@ export default function PurchaseInvoice() {
                     supplier_name: name,
                     address: address || null,
                     status: 'AKTIF',
-                });
+                }, { timeout: 8000 });
                 const created = res?.data?.data ?? res?.data;
                 await fetchSuppliers();
                 return created?.id;
@@ -1298,7 +1271,7 @@ export default function PurchaseInvoice() {
         };
         const updatedSuppliers = [localNew, ...latest];
         setSuppliers(updatedSuppliers);
-        localStorage.setItem(SUPPLIER_STORAGE_KEY, JSON.stringify(updatedSuppliers));
+        writeLocalJson(SUPPLIER_STORAGE_KEY, updatedSuppliers);
         return localNew.id;
     };
 
@@ -1306,7 +1279,7 @@ export default function PurchaseInvoice() {
         const hasItems = Array.isArray(inv?.items || inv?.details || inv?.lines) &&
             (inv?.items || inv?.details || inv?.lines).length > 0;
         if (!hasItems && isValidDbId(inv?.id)) {
-            const res = await api.get(`/purchase-invoices/${inv.id}`).catch(() => null);
+            const res = await api.get(`/purchase-invoices/${inv.id}`, { timeout: 8000 }).catch(() => null);
             const full = res?.data?.data ?? res?.data;
             if (full && typeof full === 'object' && !Array.isArray(full)) {
                 return { ...inv, ...full };
@@ -1483,6 +1456,7 @@ export default function PurchaseInvoice() {
     };
 
     const closeFormModal = () => {
+        if (saving) return;
         setIsModalOpen(false);
         setEditingInvoice(null);
         setIsManualInvNumber(false);
@@ -1586,6 +1560,9 @@ export default function PurchaseInvoice() {
 
     const handleSubmitInvoice = async (e) => {
         e.preventDefault();
+        if (saving) return;
+        setSaving(true);
+
         try {
             if (formData.due_date && formData.date && formData.due_date < formData.date) {
                 swalError('Tanggal Tidak Valid', 'Jatuh tempo tidak boleh lebih awal dari tanggal invoice.');
@@ -1665,7 +1642,7 @@ export default function PurchaseInvoice() {
             if (editingInvoice) {
                 if (isValidDbId(editingInvoice.id)) {
                     try {
-                        const apiRes = await api.put(`/purchase-invoices/${editingInvoice.id}`, payload);
+                        const apiRes = await api.put(`/purchase-invoices/${editingInvoice.id}`, payload, { timeout: 10000 });
                         const updatedApi = apiRes?.data?.data || apiRes?.data;
                         if (updatedApi && typeof updatedApi === 'object' && !Array.isArray(updatedApi)) {
                             recordToSave = {
@@ -1686,17 +1663,18 @@ export default function PurchaseInvoice() {
                     }
                 }
 
-                const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-                const safeExisting = Array.isArray(existingLocal) ? existingLocal : [];
+                const safeExisting = readLocalArray(PI_STORAGE_KEY);
                 const updatedList = safeExisting.some((it) => String(it.id) === String(editingInvoice.id))
                     ? safeExisting.map((it) => (String(it.id) === String(editingInvoice.id) ? recordToSave : it))
                     : [recordToSave, ...safeExisting];
 
                 const sorted = mergeAndSortInvoices(updatedList, [], false);
-                localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(sorted));
+                writeLocalJson(PI_STORAGE_KEY, sorted);
                 setInvoices(sorted);
 
-                closeFormModal();
+                setIsModalOpen(false);
+                setEditingInvoice(null);
+                setIsManualInvNumber(false);
                 swalSuccess(
                     'Berhasil',
                     savedToApi
@@ -1705,7 +1683,7 @@ export default function PurchaseInvoice() {
                 );
             } else {
                 try {
-                    const apiRes = await api.post('/purchase-invoices', payload);
+                    const apiRes = await api.post('/purchase-invoices', payload, { timeout: 10000 });
                     const createdApi = apiRes?.data?.data || apiRes?.data;
                     if (createdApi && typeof createdApi === 'object' && !Array.isArray(createdApi)) {
                         recordToSave = {
@@ -1725,18 +1703,16 @@ export default function PurchaseInvoice() {
                     savedToApi = false;
                 }
 
-                const existingLocal = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-                const updatedList = mergeAndSortInvoices(
-                    [recordToSave],
-                    Array.isArray(existingLocal) ? existingLocal : [],
-                    false
-                );
+                const existingLocal = readLocalArray(PI_STORAGE_KEY);
+                const updatedList = mergeAndSortInvoices([recordToSave], existingLocal, false);
 
-                localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updatedList));
+                writeLocalJson(PI_STORAGE_KEY, updatedList);
                 setInvoices(updatedList);
                 pagination.setCurrentPage(1);
 
-                closeFormModal();
+                setIsModalOpen(false);
+                setEditingInvoice(null);
+                setIsManualInvNumber(false);
                 swalSuccess(
                     'Berhasil',
                     savedToApi
@@ -1758,6 +1734,8 @@ export default function PurchaseInvoice() {
                 ? Object.values(validationErrors).flat().join(', ')
                 : (error?.response?.data?.message || 'Periksa kembali inputan Anda.');
             swalError('Gagal Menyimpan', detailMsg);
+        } finally {
+            setSaving(false);
         }
     };
 
@@ -1776,21 +1754,26 @@ export default function PurchaseInvoice() {
 
         if (isValidDbId(id)) {
             try {
-                const res = await api.put(`/purchase-invoices/${id}`, { status: 'PAID' });
+                const res = await api.put(`/purchase-invoices/${id}`, { status: 'PAID' }, { timeout: 8000 });
                 if (res?.data?.data?.status) {
                     newStatus = res.data.data.status;
                 }
-            } catch {
-                // Tetap simpan status Lunas di penyimpanan lokal jika offline
+            } catch (err) {
+                if (err?.response) {
+                    swalError('Gagal Mengubah Status', err.response.data?.message || 'Server menolak perubahan status.');
+                    return;
+                }
             }
         }
 
-        const updated = invoices.map((inv) => (inv.id === id ? { ...inv, status: newStatus } : inv));
+        const updated = invoices.map((inv) =>
+            String(inv.id) === String(id) ? { ...inv, status: newStatus } : inv
+        );
         setInvoices(updated);
-        if (detailInvoice?.id === id) {
+        if (detailInvoice && String(detailInvoice.id) === String(id)) {
             setDetailInvoice((prev) => (prev ? { ...prev, status: newStatus } : null));
         }
-        localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updated));
+        writeLocalJson(PI_STORAGE_KEY, updated);
         swalSuccess('Berhasil', 'Status invoice diperbarui menjadi Lunas.');
     };
 
@@ -1807,13 +1790,13 @@ export default function PurchaseInvoice() {
 
         try {
             if (isValidDbId(inv.id)) {
-                await api.delete(`/purchase-invoices/${inv.id}`);
+                await api.delete(`/purchase-invoices/${inv.id}`, { timeout: 8000 });
             }
 
-            const updated = invoices.filter((item) => item.id !== inv.id);
+            const updated = invoices.filter((item) => String(item.id) !== String(inv.id));
             setInvoices(updated);
-            if (detailInvoice?.id === inv.id) setDetailInvoice(null);
-            localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(updated));
+            if (detailInvoice && String(detailInvoice.id) === String(inv.id)) setDetailInvoice(null);
+            writeLocalJson(PI_STORAGE_KEY, updated);
             fetchPurchaseOrders();
             swalSuccess('Terhapus', 'Purchase Invoice berhasil dihapus.');
         } catch (error) {
@@ -2604,7 +2587,7 @@ export default function PurchaseInvoice() {
                                                         </label>
                                                         <input
                                                             type="number"
-                                                            min="1"
+                                                            min="0.01"
                                                             step="any"
                                                             required
                                                             value={item.qty}
@@ -2721,15 +2704,21 @@ export default function PurchaseInvoice() {
                                 <button
                                     type="button"
                                     onClick={closeFormModal}
-                                    className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 rounded-lg text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition"
+                                    disabled={saving}
+                                    className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 rounded-lg text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer transition"
                                 >
                                     Batal
                                 </button>
                                 <button
                                     type="submit"
-                                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium cursor-pointer transition"
+                                    disabled={saving}
+                                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-lg text-sm font-medium cursor-pointer transition"
                                 >
-                                    {editingInvoice ? 'Simpan Perubahan' : 'Simpan Invoice'}
+                                    {saving
+                                        ? 'Menyimpan...'
+                                        : editingInvoice
+                                            ? 'Simpan Perubahan'
+                                            : 'Simpan Invoice'}
                                 </button>
                             </div>
                         </form>

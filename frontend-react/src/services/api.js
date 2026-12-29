@@ -1,7 +1,5 @@
 import axios from 'axios';
 
-const defaultApiUrl = `${window.location.protocol}//${window.location.hostname}:8000/api`;
-
 const api = axios.create({
     baseURL: '/api',
     headers: {

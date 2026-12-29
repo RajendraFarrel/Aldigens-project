@@ -26,6 +26,23 @@ const MONTHS_ID = [
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
+const readLocalArray = (key) => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeLocalJson = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // abaikan jika kuota penuh
+  }
+};
+
 const isValidDbId = (id) => {
   const num = Number(id);
   return Number.isInteger(num) && num > 0 && num < 2147483647;
@@ -719,38 +736,18 @@ export default function PurchaseReturn() {
   const currentMonth = new Date().getMonth() + 1;
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [returns, setReturns] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? sortReturnsLatest(saved.map(normalizeReturnRecord)) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [purchaseInvoices, setPurchaseInvoices] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
-  const [suppliers, setSuppliers] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(SUPPLIER_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
-  const [masterProducts, setMasterProducts] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(PRODUCT_STORAGE_KEY) || '[]');
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  const [returns, setReturns] = useState(() =>
+    sortReturnsLatest(readLocalArray(RETURN_STORAGE_KEY).map(normalizeReturnRecord))
+  );
+  const [purchaseInvoices, setPurchaseInvoices] = useState(() =>
+    readLocalArray(PI_STORAGE_KEY)
+  );
+  const [suppliers, setSuppliers] = useState(() =>
+    readLocalArray(SUPPLIER_STORAGE_KEY)
+  );
+  const [masterProducts, setMasterProducts] = useState(() =>
+    readLocalArray(PRODUCT_STORAGE_KEY)
+  );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -778,14 +775,13 @@ export default function PurchaseReturn() {
         api.get('/products', { timeout: 5000 }),
       ]);
 
-      const localRaw = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-      const safeLocalReturns = Array.isArray(localRaw) ? localRaw : [];
+      const safeLocalReturns = readLocalArray(RETURN_STORAGE_KEY);
       if (retRes.status === 'fulfilled') {
         const raw = retRes.value?.data?.data?.data ?? retRes.value?.data?.data ?? retRes.value?.data;
         if (Array.isArray(raw)) {
           const merged = mergeAndSortReturns(raw, safeLocalReturns, true);
           setReturns(merged);
-          localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(merged));
+          writeLocalJson(RETURN_STORAGE_KEY, merged);
         } else {
           setReturns(mergeAndSortReturns([], safeLocalReturns, false));
         }
@@ -793,14 +789,13 @@ export default function PurchaseReturn() {
         setReturns(mergeAndSortReturns([], safeLocalReturns, false));
       }
 
-      const localInvRaw = JSON.parse(localStorage.getItem(PI_STORAGE_KEY) || '[]');
-      const safeLocalInv = Array.isArray(localInvRaw) ? localInvRaw : [];
+      const safeLocalInv = readLocalArray(PI_STORAGE_KEY);
       if (invRes.status === 'fulfilled') {
         const rawInv = invRes.value?.data?.data?.data ?? invRes.value?.data?.data ?? invRes.value?.data ?? invRes.value;
         if (Array.isArray(rawInv)) {
           const mergedInv = mergeInvoices(rawInv, safeLocalInv, true);
           setPurchaseInvoices(mergedInv);
-          localStorage.setItem(PI_STORAGE_KEY, JSON.stringify(mergedInv));
+          writeLocalJson(PI_STORAGE_KEY, mergedInv);
         } else {
           setPurchaseInvoices(safeLocalInv);
         }
@@ -812,34 +807,24 @@ export default function PurchaseReturn() {
         const rawSup = supRes.value?.data?.data?.data ?? supRes.value?.data?.data ?? supRes.value?.data;
         if (Array.isArray(rawSup) && rawSup.length > 0) {
           setSuppliers(rawSup);
-          localStorage.setItem(SUPPLIER_STORAGE_KEY, JSON.stringify(rawSup));
+          writeLocalJson(SUPPLIER_STORAGE_KEY, rawSup);
         }
       } else {
-        try {
-          const localSup = JSON.parse(localStorage.getItem(SUPPLIER_STORAGE_KEY) || '[]');
-          if (Array.isArray(localSup)) setSuppliers(localSup);
-        } catch { /* abaikan */ }
+        setSuppliers(readLocalArray(SUPPLIER_STORAGE_KEY));
       }
 
       if (prodRes.status === 'fulfilled') {
         const rawProd = prodRes.value?.data?.data?.data ?? prodRes.value?.data?.data ?? prodRes.value?.data;
         if (Array.isArray(rawProd) && rawProd.length > 0) {
           setMasterProducts(rawProd);
-          localStorage.setItem(PRODUCT_STORAGE_KEY, JSON.stringify(rawProd));
+          writeLocalJson(PRODUCT_STORAGE_KEY, rawProd);
         }
       } else {
-        try {
-          const localProd = JSON.parse(
-            localStorage.getItem(PRODUCT_STORAGE_KEY) || localStorage.getItem('aldigens_items') || '[]'
-          );
-          if (Array.isArray(localProd)) setMasterProducts(localProd);
-        } catch { /* abaikan */ }
+        const localProd = readLocalArray(PRODUCT_STORAGE_KEY);
+        setMasterProducts(localProd.length > 0 ? localProd : readLocalArray('aldigens_items'));
       }
     } catch {
-      try {
-        const localReturns = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-        setReturns(mergeAndSortReturns([], Array.isArray(localReturns) ? localReturns : [], false));
-      } catch { /* abaikan */ }
+      setReturns(mergeAndSortReturns([], readLocalArray(RETURN_STORAGE_KEY), false));
     } finally {
       setLoading(false);
     }
@@ -1110,7 +1095,7 @@ export default function PurchaseReturn() {
     }
 
     const found = activeInvoices.find(
-      (inv) => (inv.invoice_number || inv.supplier_invoice_number) === invoiceNumber
+      (inv) => String(inv.invoice_number || inv.supplier_invoice_number || '') === String(invoiceNumber)
     );
     if (!found) return;
 
@@ -1191,6 +1176,7 @@ export default function PurchaseReturn() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (saving) return;
 
     const cleanReturnNo = formData.return_number.trim();
     const cleanSupplier = formData.supplier_name.trim();
@@ -1258,8 +1244,7 @@ export default function PurchaseReturn() {
           }
         }
 
-        const existing = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-        const safeExisting = Array.isArray(existing) ? existing : [];
+        const safeExisting = readLocalArray(RETURN_STORAGE_KEY);
         const updatedList = sortReturnsLatest([
           savedRecord,
           ...safeExisting
@@ -1270,7 +1255,7 @@ export default function PurchaseReturn() {
                 String(x.return_number).toLowerCase() !== String(savedRecord.return_number).toLowerCase()
             ),
         ]);
-        localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updatedList));
+        writeLocalJson(RETURN_STORAGE_KEY, updatedList);
         setReturns(updatedList);
 
         setEditingReturn(null);
@@ -1300,8 +1285,7 @@ export default function PurchaseReturn() {
           savedToApi = false;
         }
 
-        const existing = JSON.parse(localStorage.getItem(RETURN_STORAGE_KEY) || '[]');
-        const safeExisting = Array.isArray(existing) ? existing : [];
+        const safeExisting = readLocalArray(RETURN_STORAGE_KEY);
         const updatedList = sortReturnsLatest([
           savedRecord,
           ...safeExisting
@@ -1310,7 +1294,7 @@ export default function PurchaseReturn() {
               (x) => String(x.return_number).toLowerCase() !== String(savedRecord.return_number).toLowerCase()
             ),
         ]);
-        localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updatedList));
+        writeLocalJson(RETURN_STORAGE_KEY, updatedList);
         setReturns(updatedList);
         pagination.setCurrentPage(1);
 
@@ -1366,7 +1350,7 @@ export default function PurchaseReturn() {
         String(r.id) === String(item.id) ? { ...r, status: finalStatus } : r
       );
       setReturns(updated);
-      localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updated));
+      writeLocalJson(RETURN_STORAGE_KEY, updated);
       if (selectedReturn && String(selectedReturn.id) === String(item.id)) {
         setSelectedReturn({ ...selectedReturn, status: finalStatus });
       }
@@ -1400,7 +1384,7 @@ export default function PurchaseReturn() {
       }
       const updated = returns.filter((item) => String(item.id) !== String(targetId));
       setReturns(updated);
-      localStorage.setItem(RETURN_STORAGE_KEY, JSON.stringify(updated));
+      writeLocalJson(RETURN_STORAGE_KEY, updated);
       if (selectedReturn && String(selectedReturn.id) === String(targetId)) {
         setSelectedReturn(null);
       }
@@ -1667,7 +1651,8 @@ export default function PurchaseReturn() {
                   setEditingReturn(null);
                   setIsManualReturnNumber(false);
                 }}
-                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition cursor-pointer"
+                disabled={saving}
+                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition cursor-pointer"
               >
                 <ArrowLeft className="h-5 w-5 text-slate-500 dark:text-slate-300" />
               </button>
@@ -1751,7 +1736,7 @@ export default function PurchaseReturn() {
                 <select
                   value={
                     activeInvoices.some(
-                      (inv) => (inv.invoice_number || inv.supplier_invoice_number) === formData.ref_document
+                      (inv) => String(inv.invoice_number || inv.supplier_invoice_number || '') === String(formData.ref_document)
                     )
                       ? formData.ref_document
                       : ''
@@ -1924,7 +1909,7 @@ export default function PurchaseReturn() {
                           <input
                             required
                             type="number"
-                            min="1"
+                            min="0.01"
                             step="any"
                             value={item.qty}
                             onChange={(e) => handleItemChange(item.id, 'qty', e.target.value)}
@@ -2000,7 +1985,8 @@ export default function PurchaseReturn() {
                   setEditingReturn(null);
                   setIsManualReturnNumber(false);
                 }}
-                className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg text-sm font-medium transition cursor-pointer"
+                disabled={saving}
+                className="px-4 py-2 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg text-sm font-medium transition cursor-pointer"
               >
                 Batal
               </button>

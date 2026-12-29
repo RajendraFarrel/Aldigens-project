@@ -1,6 +1,6 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
-import api, { getProducts } from '../services/api';
-import { swalConfirm, swalSuccess, swalError } from '../utils/swal';
+﻿import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import api from '../services/api';
+import { swalConfirm, swalSuccess, swalError, swalToast } from '../utils/swal';
 import {
     PlusCircle, X, Trash2, Plus, Printer, Edit3,
     Calendar, History, List, ChevronRight, FileText, FileSpreadsheet,
@@ -224,88 +224,7 @@ const getPoFinancials = (po = {}) => {
 
 const getPoGrandTotal = (po) => getPoFinancials(po).grandTotal;
 
-const PO_PRINT_STYLE = `
-    @media screen {
-        #aldigens-po-print-root { display: none !important; }
-    }
-    @media print {
-        @page { size: A4 portrait; margin: 0; }
-        body > *:not(#aldigens-po-print-root) { display: none !important; }
-        html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #fff !important;
-            visibility: visible !important;
-            height: auto !important;
-            overflow: visible !important;
-        }
-        #aldigens-po-print-root,
-        #aldigens-po-print-root * {
-            visibility: visible !important;
-            opacity: 1 !important;
-        }
-        #aldigens-po-print-root {
-            display: block !important;
-            position: static !important;
-            width: 100% !important;
-            font-family: Tahoma, Verdana, Arial, sans-serif;
-            font-size: 10px;
-            color: #111;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-        }
-        #aldigens-po-print-root * { box-sizing: border-box; }
-        #aldigens-po-print-root .page { padding: 10mm 12mm; }
-        #aldigens-po-print-root .box { border: 1px solid #444; border-radius: 6px; }
-
-        #aldigens-po-print-root .top { display: flex; gap: 16px; align-items: flex-start; }
-        #aldigens-po-print-root .top-left { flex: 0 0 62%; }
-        #aldigens-po-print-root .top-right { flex: 1; }
-        #aldigens-po-print-root .company { margin-left: 62px; }
-        #aldigens-po-print-root .company .name { font-weight: 700; padding: 4px 8px; border-bottom: 1px solid #444; }
-        #aldigens-po-print-root .company .addr { padding: 4px 8px; line-height: 1.4; }
-        #aldigens-po-print-root .party { display: flex; margin-top: 8px; }
-        #aldigens-po-print-root .party .lbl { flex: 0 0 62px; text-align: right; padding: 4px 8px 0 0; }
-        #aldigens-po-print-root .party .box { flex: 1; padding: 5px 8px; min-height: 44px; line-height: 1.45; }
-        #aldigens-po-print-root .party .contact { margin-top: 10px; }
-
-        #aldigens-po-print-root .title { text-align: right; font-size: 24px; margin: 0 0 6px; }
-        #aldigens-po-print-root .meta { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #444; border-radius: 6px; overflow: hidden; }
-        #aldigens-po-print-root .meta .cell { padding: 3px 6px 5px; min-height: 36px; }
-        #aldigens-po-print-root .meta .cell:nth-child(odd) { border-right: 1px solid #444; }
-        #aldigens-po-print-root .meta .cell:nth-child(-n+6) { border-bottom: 1px solid #444; }
-        #aldigens-po-print-root .meta .k { font-size: 9px; }
-        #aldigens-po-print-root .meta .v { text-align: center; margin-top: 5px; }
-
-        #aldigens-po-print-root .items { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; }
-        #aldigens-po-print-root .items th { border: 1px solid #444; padding: 3px 4px; font-weight: 400; text-align: center; }
-        #aldigens-po-print-root .items td { border-left: 1px solid #444; border-right: 1px solid #444; padding: 2px 5px; vertical-align: top; word-wrap: break-word; }
-        #aldigens-po-print-root .items tr.fill td { border-bottom: 1px solid #444; }
-        #aldigens-po-print-root .items .r { text-align: right; }
-
-        #aldigens-po-print-root .bottom { display: flex; gap: 14px; margin-top: 6px; align-items: flex-start; }
-        #aldigens-po-print-root .bottom-left { flex: 0 0 62%; }
-        #aldigens-po-print-root .bottom-right { flex: 1; }
-        #aldigens-po-print-root .words { padding: 6px 8px; min-height: 28px; }
-        #aldigens-po-print-root .desc { position: relative; margin-top: 8px; padding: 10px 8px 6px; min-height: 54px; line-height: 1.4; }
-        #aldigens-po-print-root .desc .cap { position: absolute; top: -7px; left: 10px; background: #fff; padding: 0 4px; }
-
-        #aldigens-po-print-root .sum { padding: 4px 8px; margin-bottom: 6px; }
-        #aldigens-po-print-root .sum .line { display: flex; padding: 2px 0; }
-        #aldigens-po-print-root .sum .l { flex: 1; text-align: right; padding-right: 14px; }
-        #aldigens-po-print-root .sum .l.left { text-align: left; padding-right: 0; }
-        #aldigens-po-print-root .sum .v { flex: 0 0 38%; text-align: right; }
-        #aldigens-po-print-root .sum.total { font-weight: 700; }
-
-        #aldigens-po-print-root .sign { display: flex; gap: 10px; margin-top: 10px; }
-        #aldigens-po-print-root .sign .col { flex: 1; }
-        #aldigens-po-print-root .sign .space { min-height: 18mm; }
-        #aldigens-po-print-root .logo { width: 58mm; height: auto; display: block; margin: 0 0 3mm 62px; filter: brightness(1.06); }
-        #aldigens-po-print-root .sign .line { border-bottom: 1px solid #444; width: 90%; margin-bottom: 3px; }
-    }
-`;
-
-function buildPurchaseOrderInnerHtml(po = {}, { logoUrl = '' } = {}) {
+function buildPurchaseOrderHtml(po = {}, { logoUrl = '' } = {}) {
     const items = Array.isArray(po.items) ? po.items : [];
 
     const { subTotal, discount, taxPct, taxAmount, freight } = getPoFinancials(po);
@@ -359,89 +278,152 @@ function buildPurchaseOrderInnerHtml(po = {}, { logoUrl = '' } = {}) {
         ? `<img class="logo" src="${esc(logoUrl)}" alt="PT. Aldigens Putera Persada" onerror="this.style.display='none'" />`
         : '';
 
-    return `
-<div class="page">
-    <div class="top">
-        <div class="top-left">
-            ${logoBlock}
-            <div class="box company">
-                <div class="name">${esc(COMPANY.name)}</div>
-                <div class="addr">${COMPANY.address.map(esc).join('<br/>')}</div>
-            </div>
-            <div class="party">
-                <div class="lbl">Vendor :</div>
-                <div class="box">
-                    <strong>${esc(vendorName)}</strong><br/>
-                    ${escLines(vendorAddress)}
-                    <div class="contact">T. ${esc(phone)} &nbsp; F. ${esc(fax)} &nbsp; CP. ${esc(cp)}</div>
+    return `<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>Purchase Order ${esc(po.po_number || '')}</title>
+    <style>
+        @page { size: A4 portrait; margin: 0; }
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            background: #fff;
+            font-family: Tahoma, Verdana, Arial, sans-serif;
+            font-size: 10px;
+            color: #111;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+        .page { padding: 10mm 12mm; }
+        .box { border: 1px solid #444; border-radius: 6px; }
+        .top { display: flex; gap: 16px; align-items: flex-start; }
+        .top-left { flex: 0 0 62%; }
+        .top-right { flex: 1; }
+        .company { margin-left: 62px; }
+        .company .name { font-weight: 700; padding: 4px 8px; border-bottom: 1px solid #444; }
+        .company .addr { padding: 4px 8px; line-height: 1.4; }
+        .party { display: flex; margin-top: 8px; }
+        .party .lbl { flex: 0 0 62px; text-align: right; padding: 4px 8px 0 0; }
+        .party .box { flex: 1; padding: 5px 8px; min-height: 44px; line-height: 1.45; }
+        .party .contact { margin-top: 10px; }
+        .title { text-align: right; font-size: 24px; margin: 0 0 6px; }
+        .meta { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #444; border-radius: 6px; overflow: hidden; }
+        .meta .cell { padding: 3px 6px 5px; min-height: 36px; }
+        .meta .cell:nth-child(odd) { border-right: 1px solid #444; }
+        .meta .cell:nth-child(-n+6) { border-bottom: 1px solid #444; }
+        .meta .k { font-size: 9px; }
+        .meta .v { text-align: center; margin-top: 5px; }
+        .items { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 10px; }
+        .items th { border: 1px solid #444; padding: 3px 4px; font-weight: 400; text-align: center; }
+        .items td { border-left: 1px solid #444; border-right: 1px solid #444; padding: 2px 5px; vertical-align: top; word-wrap: break-word; }
+        .items tr.fill td { border-bottom: 1px solid #444; }
+        .items .r { text-align: right; }
+        .bottom { display: flex; gap: 14px; margin-top: 6px; align-items: flex-start; }
+        .bottom-left { flex: 0 0 62%; }
+        .bottom-right { flex: 1; }
+        .words { padding: 6px 8px; min-height: 28px; }
+        .desc { position: relative; margin-top: 8px; padding: 10px 8px 6px; min-height: 54px; line-height: 1.4; }
+        .desc .cap { position: absolute; top: -7px; left: 10px; background: #fff; padding: 0 4px; }
+        .sum { padding: 4px 8px; margin-bottom: 6px; }
+        .sum .line { display: flex; padding: 2px 0; }
+        .sum .l { flex: 1; text-align: right; padding-right: 14px; }
+        .sum .l.left { text-align: left; padding-right: 0; }
+        .sum .v { flex: 0 0 38%; text-align: right; }
+        .sum.total { font-weight: 700; }
+        .sign { display: flex; gap: 10px; margin-top: 10px; }
+        .sign .col { flex: 1; }
+        .sign .space { min-height: 18mm; }
+        .logo { width: 58mm; height: auto; display: block; margin: 0 0 3mm 62px; filter: brightness(1.06); }
+        .sign .line { border-bottom: 1px solid #444; width: 90%; margin-bottom: 3px; }
+    </style>
+</head>
+<body>
+    <div class="page">
+        <div class="top">
+            <div class="top-left">
+                ${logoBlock}
+                <div class="box company">
+                    <div class="name">${esc(COMPANY.name)}</div>
+                    <div class="addr">${COMPANY.address.map(esc).join('<br/>')}</div>
+                </div>
+                <div class="party">
+                    <div class="lbl">Vendor :</div>
+                    <div class="box">
+                        <strong>${esc(vendorName)}</strong><br/>
+                        ${escLines(vendorAddress)}
+                        <div class="contact">T. ${esc(phone)} &nbsp; F. ${esc(fax)} &nbsp; CP. ${esc(cp)}</div>
+                    </div>
+                </div>
+                <div class="party">
+                    <div class="lbl">Ship To :</div>
+                    <div class="box">${escLines(shipTo)}</div>
                 </div>
             </div>
-            <div class="party">
-                <div class="lbl">Ship To :</div>
-                <div class="box">${escLines(shipTo)}</div>
+            <div class="top-right">
+                <div class="title">Purchase Order</div>
+                <div class="meta">
+                    ${meta.map(([k, v]) => `<div class="cell"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('')}
+                </div>
             </div>
         </div>
-        <div class="top-right">
-            <div class="title">Purchase Order</div>
-            <div class="meta">
-                ${meta.map(([k, v]) => `<div class="cell"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('')}
+
+        <table class="items">
+            <colgroup>
+                <col style="width:18%" /><col style="width:33%" /><col style="width:9%" />
+                <col style="width:13%" /><col style="width:6%" /><col style="width:4%" /><col style="width:17%" />
+            </colgroup>
+            <thead>
+                <tr><th>Item</th><th>Description</th><th>Qty</th><th>Unit Price</th><th>Disc %</th><th>Tax</th><th>Amount</th></tr>
+            </thead>
+            <tbody>
+                ${rows}
+                <tr class="fill"><td style="height:${fillHeightMm}mm"></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+            </tbody>
+        </table>
+
+        <div class="bottom">
+            <div class="bottom-left">
+                <div class="box words">${esc(numberToWordsEn(total))}</div>
+                <div class="box desc">
+                    <span class="cap">Description</span>
+                    ${escLines(po.subject ?? po.notes ?? po.description ?? '')}
+                </div>
+                <div class="sign">
+                    <div class="col">
+                        <div>Prepared By</div>
+                        <div class="space"></div>
+                        <div class="line"></div>
+                        <div>Date:</div>
+                    </div>
+                    <div class="col">
+                        <div>Approved By</div>
+                        <div class="space"></div>
+                        <div class="line"></div>
+                        <div>Date:</div>
+                    </div>
+                </div>
+            </div>
+            <div class="bottom-right">
+                <div class="box sum">
+                    <div class="line"><span class="l">Sub Total :</span><span class="v">${fmtNumber(subTotal)}</span></div>
+                    <div class="line"><span class="l">Discount :</span><span class="v">${fmtNumber(discount)}</span></div>
+                </div>
+                <div class="box sum">
+                    <div class="line"><span class="l">${esc(taxLabel)}</span><span class="v">${fmtNumber(taxAmount)}</span></div>
+                </div>
+                <div class="box sum">
+                    <div class="line"><span class="l left">Estimated Freight</span><span class="v">${fmtNumber(freight)}</span></div>
+                </div>
+                <div class="box sum total">
+                    <div class="line"><span class="l left">Total Order :</span><span class="v">${fmtNumber(total)}</span></div>
+                </div>
             </div>
         </div>
     </div>
-
-    <table class="items">
-        <colgroup>
-            <col style="width:18%" /><col style="width:33%" /><col style="width:9%" />
-            <col style="width:13%" /><col style="width:6%" /><col style="width:4%" /><col style="width:17%" />
-        </colgroup>
-        <thead>
-            <tr><th>Item</th><th>Description</th><th>Qty</th><th>Unit Price</th><th>Disc %</th><th>Tax</th><th>Amount</th></tr>
-        </thead>
-        <tbody>
-            ${rows}
-            <tr class="fill"><td style="height:${fillHeightMm}mm"></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
-        </tbody>
-    </table>
-
-    <div class="bottom">
-        <div class="bottom-left">
-            <div class="box words">${esc(numberToWordsEn(total))}</div>
-            <div class="box desc">
-                <span class="cap">Description</span>
-                ${escLines(po.subject ?? po.notes ?? po.description ?? '')}
-            </div>
-            <div class="sign">
-                <div class="col">
-                    <div>Prepared By</div>
-                    <div class="space"></div>
-                    <div class="line"></div>
-                    <div>Date:</div>
-                </div>
-                <div class="col">
-                    <div>Approved By</div>
-                    <div class="space"></div>
-                    <div class="line"></div>
-                    <div>Date:</div>
-                </div>
-            </div>
-        </div>
-        <div class="bottom-right">
-            <div class="box sum">
-                <div class="line"><span class="l">Sub Total :</span><span class="v">${fmtNumber(subTotal)}</span></div>
-                <div class="line"><span class="l">Discount :</span><span class="v">${fmtNumber(discount)}</span></div>
-            </div>
-            <div class="box sum">
-                <div class="line"><span class="l">${esc(taxLabel)}</span><span class="v">${fmtNumber(taxAmount)}</span></div>
-            </div>
-            <div class="box sum">
-                <div class="line"><span class="l left">Estimated Freight</span><span class="v">${fmtNumber(freight)}</span></div>
-            </div>
-            <div class="box sum total">
-                <div class="line"><span class="l left">Total Order :</span><span class="v">${fmtNumber(total)}</span></div>
-            </div>
-        </div>
-    </div>
-</div>`;
+</body>
+</html>`;
 }
 
 function cleanupBlockingOverlays() {
@@ -454,69 +436,55 @@ function cleanupBlockingOverlays() {
 function printPurchaseOrder(po) {
     cleanupBlockingOverlays();
 
-    let printRoot = document.getElementById('aldigens-po-print-root');
-    if (!printRoot) {
-        printRoot = document.createElement('div');
-        printRoot.id = 'aldigens-po-print-root';
-        printRoot.setAttribute('data-gramm', 'false');
-        printRoot.setAttribute('data-gramm_editor', 'false');
-        document.body.appendChild(printRoot);
-    }
-
     const logoUrl = `${window.location.origin}/${encodeURI(LOGO_FILE)}`;
-    printRoot.innerHTML = buildPurchaseOrderInnerHtml(po, { logoUrl });
+    const htmlContent = buildPurchaseOrderHtml(po, { logoUrl });
 
-    const disabledRules = [];
-    const disablePrintRules = (rules) => {
-        for (const rule of Array.from(rules || [])) {
-            if (rule.type === CSSRule.MEDIA_RULE && rule.conditionText?.includes('print')) {
-                disabledRules.push({ rule, media: rule.media.mediaText });
-                rule.media.mediaText = 'not all';
-            } else if (rule.cssRules) {
-                disablePrintRules(rule.cssRules);
-            }
-        }
-    };
+    const oldFrame = document.getElementById('print-po-frame');
+    if (oldFrame) oldFrame.remove();
 
-    for (const sheet of Array.from(document.styleSheets)) {
-        if (sheet.ownerNode?.id === 'aldigens-po-print-style') continue;
-        try {
-            disablePrintRules(sheet.cssRules);
-        } catch {
-            // abaikan stylesheet cross-origin
-        }
+    const iframe = document.createElement('iframe');
+    iframe.id = 'print-po-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const frameWin = iframe.contentWindow;
+    const doc = frameWin?.document || iframe.contentDocument;
+
+    if (!doc) {
+        swalError('Gagal Cetak', 'Browser tidak mendukung cetak otomatis di perangkat ini.');
+        iframe.remove();
+        return;
     }
 
-    let styleEl = document.getElementById('aldigens-po-print-style');
-    if (!styleEl) {
-        styleEl = document.createElement('style');
-        styleEl.id = 'aldigens-po-print-style';
-        document.head.appendChild(styleEl);
-    }
-    styleEl.textContent = PO_PRINT_STYLE;
-
-    const restore = () => {
-        disabledRules.forEach(({ rule, media }) => {
-            rule.media.mediaText = media;
-        });
-        window.removeEventListener('afterprint', restore);
-    };
-    window.addEventListener('afterprint', restore);
+    doc.open();
+    doc.write(htmlContent);
+    doc.close();
 
     let printed = false;
     const triggerPrint = () => {
         if (printed) return;
         printed = true;
-        window.print();
+        try {
+            frameWin.focus();
+            frameWin.print();
+        } catch {
+            swalError('Gagal Cetak', 'Browser tidak mendukung cetak otomatis di perangkat ini.');
+        }
     };
 
-    const img = printRoot.querySelector('img.logo');
+    const img = doc.querySelector('img.logo');
     if (img && !img.complete) {
         img.onload = triggerPrint;
         img.onerror = triggerPrint;
-        setTimeout(triggerPrint, 300);
+        setTimeout(triggerPrint, 800);
     } else {
-        requestAnimationFrame(triggerPrint);
+        setTimeout(triggerPrint, 250);
     }
 }
 
@@ -900,13 +868,117 @@ export default function POList() {
         }
     };
 
+    const fetchPurchaseOrders = useCallback(async (silent = false) => {
+        if (!silent) setLoading(true);
+        try {
+            const [poRes, riRes] = await Promise.allSettled([
+                api.get('/purchase-orders', { timeout: 8000 }),
+                api.get('/receive-items', { timeout: 8000 }),
+            ]);
+
+            if (poRes.status === 'fulfilled') {
+                const apiData = poRes.value?.data?.data || poRes.value?.data || [];
+                const receivedSet = getReceivedPoSet();
+
+                if (riRes.status === 'fulfilled') {
+                    const riData = riRes.value?.data?.data || riRes.value?.data || [];
+                    const localRiList = (() => {
+                        try {
+                            return JSON.parse(localStorage.getItem(RI_CACHE_KEY) || localStorage.getItem('receive_items') || '[]');
+                        } catch {
+                            return [];
+                        }
+                    })();
+
+                    [...(Array.isArray(riData) ? riData : []), ...(Array.isArray(localRiList) ? localRiList : [])].forEach((ri) => {
+                        const ref = ri?.poRef || ri?.po_ref || ri?.po_number || ri?.reference_number;
+                        if (ref) receivedSet.add(String(ref).trim().toLowerCase());
+                        const notes = String(ri?.notes || '');
+                        const match = notes.match(/PO Ref:\s*([^|\s]+)/i);
+                        if (match && match[1]) receivedSet.add(String(match[1]).trim().toLowerCase());
+                    });
+
+                    addReceivedPoToCache(Array.from(receivedSet));
+                }
+
+                if (Array.isArray(apiData)) {
+                    const normalized = apiData.map((item) => ({
+                        ...item,
+                        status: isPoAlreadyReceived(item, receivedSet) ? 'Received (RI)' : item.status,
+                    }));
+                    setPurchaseOrders(normalized);
+                    try {
+                        localStorage.setItem(PO_CACHE_KEY, JSON.stringify(normalized));
+                    } catch {
+                        // abaikan kuota penuh
+                    }
+                }
+            } else {
+                console.error('Gagal memuat /purchase-orders:', poRes.reason?.response?.data || poRes.reason?.message);
+                swalToast('Gagal menyinkronkan Purchase Order dari server. Menampilkan cache lokal.', 'warning');
+            }
+        } catch (err) {
+            console.error(err);
+            swalToast('Koneksi ke server bermasalah. Menampilkan cache lokal.', 'warning');
+        } finally {
+            setLoading(false);
+        }
+    }, []);
+
+    const fetchSuppliers = useCallback(async () => {
+        try {
+            const res = await api.get('/suppliers', { timeout: 8000 });
+            const rows = res?.data?.data || res?.data || [];
+            if (Array.isArray(rows)) {
+                setSuppliers(rows);
+                try {
+                    localStorage.setItem(SUPPLIERS_CACHE_KEY, JSON.stringify(rows));
+                } catch {
+                    // abaikan kuota penuh
+                }
+            }
+        } catch {
+            // abaikan jika offline
+        }
+    }, []);
+
+    const fetchInventoryParts = useCallback(async () => {
+        try {
+            const response = await api.get('/inventory/products', { timeout: 8000 });
+            const apiData = response?.data?.data || response?.data;
+            if (Array.isArray(apiData) && apiData.length > 0) {
+                setInventoryItems(apiData);
+                try {
+                    localStorage.setItem('aldigens_products_cache', JSON.stringify(apiData));
+                } catch {
+                    // abaikan kuota penuh
+                }
+                return;
+            }
+        } catch {
+            // lanjut ke fallback lokal
+        }
+
+        try {
+            const localProducts = JSON.parse(localStorage.getItem('aldigens_products') || '[]');
+            const localInventory = JSON.parse(localStorage.getItem('aldigens_inventory') || '[]');
+            const localCustomerParts = JSON.parse(localStorage.getItem('aldigens_customer_part_numbers') || '[]');
+            const combined = [...localProducts, ...localInventory, ...localCustomerParts];
+            const uniqueItems = Array.from(new Map(combined.map(item => [item.part_number || item.product_code || item.id, item])).values());
+            setInventoryItems(uniqueItems);
+        } catch {
+            // abaikan error parse
+        }
+    }, []);
+
     useEffect(() => {
         cleanupBlockingOverlays();
         localStorage.removeItem('aldigens_purchase_orders');
         localStorage.removeItem('purchase_orders');
-        fetchPurchaseOrders();
+        fetchPurchaseOrders(purchaseOrders.length > 0);
         fetchInventoryParts();
         fetchSuppliers();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // Sinkronkan nomor PO berurutan otomatis saat membuat PO baru
@@ -915,89 +987,6 @@ export default function POList() {
         const nextNo = generateNextPoNumber(purchaseOrders, formData.date);
         setFormData((prev) => (prev.po_number === nextNo ? prev : { ...prev, po_number: nextNo }));
     }, [isModalOpen, editingPo, poNumberManuallyEdited, purchaseOrders, formData.date]);
-
-    const fetchSuppliers = async () => {
-        try {
-            const res = await api.get('/suppliers', { timeout: 8000 });
-            const rows = res?.data?.data || res?.data || [];
-            if (Array.isArray(rows)) {
-                setSuppliers(rows);
-                localStorage.setItem(SUPPLIERS_CACHE_KEY, JSON.stringify(rows));
-            }
-        } catch {
-            // abaikan jika offline
-        }
-    };
-
-    const fetchPurchaseOrders = async () => {
-        if (purchaseOrders.length === 0) setLoading(true);
-        try {
-            const poResponse = await api.get('/purchase-orders');
-            const apiData = poResponse?.data?.data || poResponse?.data || [];
-
-            const receivedSet = getReceivedPoSet();
-            if (Array.isArray(apiData)) {
-                const normalized = apiData.map((item) => ({
-                    ...item,
-                    status: isPoAlreadyReceived(item, receivedSet) ? 'Received (RI)' : item.status,
-                }));
-
-                setPurchaseOrders(normalized);
-                localStorage.setItem(PO_CACHE_KEY, JSON.stringify(normalized));
-            }
-            setLoading(false);
-
-            api.get('/receive-items').then((riResponse) => {
-                const riData = riResponse?.data?.data || riResponse?.data || [];
-                const localRiList = JSON.parse(localStorage.getItem(RI_CACHE_KEY) || localStorage.getItem('receive_items') || '[]');
-                const updatedSet = getReceivedPoSet();
-
-                [...(Array.isArray(riData) ? riData : []), ...(Array.isArray(localRiList) ? localRiList : [])].forEach((ri) => {
-                    const ref = ri?.poRef || ri?.po_ref || ri?.po_number || ri?.reference_number;
-                    if (ref) updatedSet.add(String(ref).trim().toLowerCase());
-                    const notes = String(ri?.notes || '');
-                    const match = notes.match(/PO Ref:\s*([^|\s]+)/i);
-                    if (match && match[1]) updatedSet.add(String(match[1]).trim().toLowerCase());
-                });
-
-                addReceivedPoToCache(Array.from(updatedSet));
-
-                if (Array.isArray(apiData)) {
-                    const synced = apiData.map((item) => ({
-                        ...item,
-                        status: isPoAlreadyReceived(item, updatedSet) ? 'Received (RI)' : item.status,
-                    }));
-                    setPurchaseOrders(synced);
-                    localStorage.setItem(PO_CACHE_KEY, JSON.stringify(synced));
-                }
-            }).catch(() => null);
-        } catch (err) {
-            console.error(err);
-            setLoading(false);
-        }
-    };
-
-    const fetchInventoryParts = async () => {
-        try {
-            const response = await getProducts('').catch(() => api.get('/products').catch(() => null));
-            const apiData = response?.data?.data || response?.data;
-            if (Array.isArray(apiData) && apiData.length > 0) {
-                setInventoryItems(apiData);
-                localStorage.setItem('aldigens_products_cache', JSON.stringify(apiData));
-                return;
-            }
-        } catch {
-            // lanjut ke fallback lokal
-        }
-
-        const localProducts = JSON.parse(localStorage.getItem('aldigens_products') || '[]');
-        const localInventory = JSON.parse(localStorage.getItem('aldigens_inventory') || '[]');
-        const localCustomerParts = JSON.parse(localStorage.getItem('aldigens_customer_part_numbers') || '[]');
-
-        const combined = [...localProducts, ...localInventory, ...localCustomerParts];
-        const uniqueItems = Array.from(new Map(combined.map(item => [item.part_number || item.product_code || item.id, item])).values());
-        setInventoryItems(uniqueItems);
-    };
 
     const productOptions = inventoryItems.map((inv) => ({
         value: isValidDbId(inv.id) ? Number(inv.id) : (inv.part_number || inv.product_code),
@@ -1159,7 +1148,7 @@ export default function POList() {
             if (editingPo) {
                 let updatedPO = { ...editingPo, ...payloadToSend };
                 if (isValidDbId(editingPo.id)) {
-                    const res = await api.put(`/purchase-orders/${editingPo.id}`, payloadToSend);
+                    const res = await api.put(`/purchase-orders/${editingPo.id}`, payloadToSend, { timeout: 10000 });
                     if (res?.data?.data) updatedPO = res.data.data;
                 }
 
@@ -1169,18 +1158,26 @@ export default function POList() {
                             ? updatedPO
                             : item
                     );
-                    localStorage.setItem(PO_CACHE_KEY, JSON.stringify(updated));
+                    try {
+                        localStorage.setItem(PO_CACHE_KEY, JSON.stringify(updated));
+                    } catch {
+                        // abaikan kuota penuh
+                    }
                     return updated;
                 });
 
                 swalSuccess('Berhasil', `Purchase Order ${finalPoNumber} berhasil diperbarui!`);
             } else {
-                const res = await api.post('/purchase-orders', payloadToSend);
+                const res = await api.post('/purchase-orders', payloadToSend, { timeout: 10000 });
                 const savedPO = res?.data?.data || payloadToSend;
 
                 setPurchaseOrders((prev) => {
                     const updated = [savedPO, ...prev];
-                    localStorage.setItem(PO_CACHE_KEY, JSON.stringify(updated));
+                    try {
+                        localStorage.setItem(PO_CACHE_KEY, JSON.stringify(updated));
+                    } catch {
+                        // abaikan kuota penuh
+                    }
                     return updated;
                 });
 
@@ -1188,7 +1185,6 @@ export default function POList() {
             }
 
             handleCloseModal();
-            fetchPurchaseOrders();
         } catch (err) {
             const msg =
                 err?.response?.data?.message ||
@@ -1210,11 +1206,15 @@ export default function POList() {
 
         try {
             if (isValidDbId(po.id)) {
-                await api.delete(`/purchase-orders/${po.id}`);
+                await api.delete(`/purchase-orders/${po.id}`, { timeout: 8000 });
             }
             setPurchaseOrders((prev) => {
                 const updated = prev.filter((item) => item.id !== po.id && item.po_number !== po.po_number);
-                localStorage.setItem(PO_CACHE_KEY, JSON.stringify(updated));
+                try {
+                    localStorage.setItem(PO_CACHE_KEY, JSON.stringify(updated));
+                } catch {
+                    // abaikan kuota penuh
+                }
                 return updated;
             });
             if (selectedPoDetail?.id === po.id) setSelectedPoDetail(null);
@@ -1243,7 +1243,7 @@ export default function POList() {
 
                 let existingRIs = [];
                 try {
-                    const riRes = await api.get('/receive-items');
+                    const riRes = await api.get('/receive-items', { timeout: 8000 });
                     const riRows = riRes?.data?.data?.data ?? riRes?.data?.data ?? riRes?.data ?? [];
                     existingRIs = Array.isArray(riRows) ? riRows : [];
                 } catch {
@@ -1290,7 +1290,7 @@ export default function POList() {
                     }))
                 };
 
-                const createRes = await api.post('/receive-items', payload);
+                const createRes = await api.post('/receive-items', payload, { timeout: 10000 });
                 const savedRecord =
                     createRes?.data?.data ||
                     (createRes?.data?.id ? createRes.data : null) ||
@@ -1314,17 +1314,41 @@ export default function POList() {
                     // abaikan error storage
                 }
 
+                let statusUpdated = true;
                 if (isValidDbId(targetPO.id)) {
-                    await api.put(`/purchase-orders/${targetPO.id}`, {
-                        status: 'Received (RI)',
-                    }).catch(() => null);
+                    try {
+                        await api.put(`/purchase-orders/${targetPO.id}`, {
+                            status: 'Received (RI)',
+                        }, { timeout: 8000 });
+                    } catch (statusErr) {
+                        statusUpdated = false;
+                        console.error('RI terbuat, tapi gagal update status PO:', statusErr?.response?.data || statusErr?.message);
+                    }
                 }
 
-                addReceivedPoToCache([targetPO.po_number, targetPO.customer_po_number, targetPO.id]);
-                swalSuccess('Berhasil', `Barang diterima (${savedRiNo}) dan rincian item masuk ke Receive Item!`);
+                if (statusUpdated) {
+                    addReceivedPoToCache([targetPO.po_number, targetPO.customer_po_number, targetPO.id]);
+                    setPurchaseOrders((prev) => {
+                        const updated = prev.map((po) =>
+                            (po.id === targetPO.id || po.po_number === targetPO.po_number)
+                                ? { ...po, status: 'Received (RI)' }
+                                : po
+                        );
+                        try {
+                            localStorage.setItem(PO_CACHE_KEY, JSON.stringify(updated));
+                        } catch {
+                            // abaikan kuota penuh
+                        }
+                        return updated;
+                    });
+                    swalSuccess('Berhasil', `Barang diterima (${savedRiNo}) dan rincian item masuk ke Receive Item!`);
+                } else {
+                    swalToast(
+                        `RI (${savedRiNo}) sudah tercatat, tetapi status PO ${poRefNumber} gagal diperbarui di server. Silakan refresh.`,
+                        'warning'
+                    );
+                }
             }
-
-            fetchPurchaseOrders();
         } catch (error) {
             console.error(error);
             const errorMsg = error.response?.data?.message || 'Terjadi kesalahan saat memproses penerimaan barang.';
@@ -1336,7 +1360,7 @@ export default function POList() {
 
     return (
         <div className="p-6 bg-white dark:bg-slate-800 rounded-lg shadow space-y-5">
-            {/* KPI Summary Cards & Search Bar (seragam dengan Purchase Invoice) */}
+            {/* KPI Summary Cards & Search Bar */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700 flex flex-col justify-between">
                     <div className="flex items-center justify-between">
@@ -1466,7 +1490,7 @@ export default function POList() {
 
                     <button
                         type="button"
-                        onClick={fetchPurchaseOrders}
+                        onClick={() => fetchPurchaseOrders(false)}
                         className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
                         title="Muat ulang data"
                     >

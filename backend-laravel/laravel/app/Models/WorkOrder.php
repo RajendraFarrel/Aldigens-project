@@ -47,16 +47,16 @@ class WorkOrder extends Model
 
     public function getWoNoAttribute(): ?string
     {
-        return $this->wo_no;
+        return $this->attributes['wo_no'] ?? null;
     }
 
     public function getRefBOMAttribute(): ?string
     {
-        return $this->ref_bom;
+        return $this->attributes['ref_bom'] ?? null;
     }
 
     public function getTargetQtyAttribute(): int
     {
-        return (int) ($this->target_qty ?? 1);
+        return (int) ($this->attributes['target_qty'] ?? 1);
     }
 }

@@ -280,7 +280,7 @@ export const createInvoice = (data) =>
     api.post('/invoices', data);
 
 export const updateInvoiceStatus = (id, status) =>
-    api.put(`/invoices/${id}/status`, { status });
+    api.put(`/invoices/${id}`, { status });
 
 // -----------------------------------------------
 // Operasional – SPK (Surat Perintah Kerja)

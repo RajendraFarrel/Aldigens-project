@@ -18,6 +18,7 @@ import usePagination from '../hooks/usePagination';
 
 const DEFAULT_ACCOUNT_NAME = 'PT. ALDIGENS PUTERA PERSADA';
 const CUSTOM_TABS_STORAGE_KEY = 'aldigens_custom_setting_categories';
+const SETTINGS_STORAGE_KEY = 'aldigens_master_settings';
 
 const BASE_TABS = [
   {
@@ -193,13 +194,21 @@ function buildCustomTab(key, label) {
   };
 }
 
-function loadSavedCustomTabs() {
+function safeReadArray(key) {
   try {
-    const raw = localStorage.getItem(CUSTOM_TABS_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
+  }
+}
+
+function safeWriteJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // abaikan jika kuota penuh atau storage diblokir
   }
 }
 
@@ -215,8 +224,8 @@ const getEmptyForm = (category) => ({
 });
 
 export default function Pengaturan() {
-  const [settings, setSettings] = useState([]);
-  const [customTabs, setCustomTabs] = useState(() => loadSavedCustomTabs());
+  const [settings, setSettings] = useState(() => safeReadArray(SETTINGS_STORAGE_KEY));
+  const [customTabs, setCustomTabs] = useState(() => safeReadArray(CUSTOM_TABS_STORAGE_KEY));
   const [activeTab, setActiveTab] = useState('terms');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -236,7 +245,6 @@ export default function Pengaturan() {
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
   const [newCategoryKey, setNewCategoryKey] = useState('');
 
-  // Gabung tab bawaan + tab custom lokal + kategori lain yang udah ada di database
   const tabs = useMemo(() => {
     const map = new Map();
     BASE_TABS.forEach((t) => map.set(t.key, t));
@@ -268,6 +276,7 @@ export default function Pengaturan() {
         throw new Error('Format respons /master-settings tidak berupa array.');
       }
       setSettings(raw);
+      safeWriteJson(SETTINGS_STORAGE_KEY, raw);
     } catch (err) {
       const msg = err.response?.data?.message || err.message;
       setError(`Gagal memuat Pengaturan: ${msg}`);
@@ -309,6 +318,7 @@ export default function Pengaturan() {
   };
 
   const handleSync = async () => {
+    if (syncing) return;
     setSyncing(true);
     try {
       const res = await syncMasterSettings();
@@ -346,10 +356,16 @@ export default function Pengaturan() {
 
     const updated = [...customTabs, { key, label }];
     setCustomTabs(updated);
-    localStorage.setItem(CUSTOM_TABS_STORAGE_KEY, JSON.stringify(updated));
+    safeWriteJson(CUSTOM_TABS_STORAGE_KEY, updated);
     setActiveTab(key);
+    pagination.setCurrentPage(1);
     setShowCategoryModal(false);
-    swalToast(`Tab "${label}" berhasil ditambahkan.`, 'success');
+
+    // Langsung buka form item pertama supaya kategori langsung tersimpan ke database
+    setEditingItem(null);
+    setForm(getEmptyForm(key));
+    setShowModal(true);
+    swalToast(`Tab "${label}" dibuat. Simpan 1 data agar tersimpan ke database.`, 'info');
   };
 
   const handleOpenCreate = () => {
@@ -375,6 +391,8 @@ export default function Pengaturan() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+
     const cleanName = form.name.trim();
     if (!cleanName) {
       swalError('Data Belum Lengkap', `${currentTabConfig.nameLabel} wajib diisi.`);
@@ -399,13 +417,25 @@ export default function Pengaturan() {
         ? await updateMasterSetting(editingItem.id, payload)
         : await createMasterSetting(payload);
 
+      const savedItem = res.data?.data;
+      if (savedItem && savedItem.id != null) {
+        setSettings((prev) => {
+          const next = editingItem
+            ? prev.map((row) => (row.id === editingItem.id ? savedItem : row))
+            : [savedItem, ...prev];
+          safeWriteJson(SETTINGS_STORAGE_KEY, next);
+          return next;
+        });
+      } else {
+        await fetchSettings(true);
+      }
+
       swalToast(
         res.data?.message || (editingItem ? 'Data berhasil diperbarui!' : 'Data berhasil ditambahkan!'),
         'success'
       );
       setShowModal(false);
       setEditingItem(null);
-      await fetchSettings(true);
     } catch (err) {
       const serverMsg =
         err.response?.data?.message ||
@@ -418,13 +448,18 @@ export default function Pengaturan() {
   };
 
   const handleToggleStatus = async (item) => {
+    if (togglingId != null) return;
     setTogglingId(item.id);
     try {
       const res = await toggleMasterSettingStatus(item.id);
       const updated = res.data?.data;
-      setSettings((prev) =>
-        prev.map((row) => (row.id === item.id ? (updated || { ...row, is_active: !row.is_active }) : row))
-      );
+      setSettings((prev) => {
+        const next = prev.map((row) =>
+          row.id === item.id ? (updated || { ...row, is_active: !row.is_active }) : row
+        );
+        safeWriteJson(SETTINGS_STORAGE_KEY, next);
+        return next;
+      });
       swalToast(res.data?.message || 'Status berhasil diperbarui.', 'success');
     } catch (err) {
       swalError('Gagal Ubah Status', err.response?.data?.message || err.message);
@@ -434,6 +469,7 @@ export default function Pengaturan() {
   };
 
   const handleDelete = async (item) => {
+    if (deletingId != null) return;
     const ok = await swalConfirm(
       `Hapus "${item.name}"?`,
       'Data yang udah dipakai di transaksi lama tetap aman karena disimpan sebagai teks. Kalau cuma nggak dipakai lagi, lebih aman dinonaktifkan lewat tombol status.'
@@ -443,7 +479,11 @@ export default function Pengaturan() {
     setDeletingId(item.id);
     try {
       const res = await deleteMasterSetting(item.id);
-      setSettings((prev) => prev.filter((row) => row.id !== item.id));
+      setSettings((prev) => {
+        const next = prev.filter((row) => row.id !== item.id);
+        safeWriteJson(SETTINGS_STORAGE_KEY, next);
+        return next;
+      });
       swalToast(res.data?.message || 'Data berhasil dihapus.', 'success');
     } catch (err) {
       swalError('Gagal Menghapus', err.response?.data?.message || err.message);

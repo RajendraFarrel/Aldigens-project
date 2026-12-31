@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
+﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle, ArrowLeft, Calendar, CheckCircle2, ChevronRight, FileSpreadsheet, FileText,
@@ -11,6 +11,7 @@ import api from '../services/api';
 import { swalToast } from '../utils/swal';
 
 const PRODUCT_RESULT_STORAGE_KEY = 'aldigens_product_result';
+const PRODUCTS_STORAGE_KEY = 'aldigens_products';
 const WO_STORAGE_KEY = 'aldigens_wo';
 const WO_ALT_STORAGE_KEY = 'aldigens_work_orders';
 
@@ -139,6 +140,14 @@ const writeCache = (key, data) => {
     }
   } catch {
     // abaikan jika kuota penuh
+  }
+};
+
+const invalidateInventoryCache = () => {
+  try {
+    localStorage.removeItem(PRODUCTS_STORAGE_KEY);
+  } catch {
+    // abaikan error storage
   }
 };
 
@@ -361,6 +370,7 @@ export default function ProductResult() {
 
   const [workOrders, setWorkOrders] = useState(() => readMergedWorkOrders());
   const [formData, setFormData] = useState(emptyFormData);
+  const woLoadedRef = useRef(false);
 
   const markWorkOrderCompleted = useCallback((woNo, finishDate, currentList = null) => {
     if (!woNo || woNo === '-') return;
@@ -374,58 +384,68 @@ export default function ProductResult() {
     writeCache(WO_STORAGE_KEY, updatedWO);
   }, []);
 
+  const fetchWorkOrders = useCallback(async (force = false) => {
+    if (!force && woLoadedRef.current) return;
+    try {
+      const woRes = await api.get('/work-orders');
+      const apiWo = woRes?.data?.data || woRes?.data || [];
+      setWorkOrders(readMergedWorkOrders(apiWo));
+      woLoadedRef.current = true;
+    } catch {
+      setWorkOrders((prev) => readMergedWorkOrders(prev));
+    }
+  }, []);
+
   const fetchResults = useCallback(async () => {
     setSyncing(true);
     try {
-      const [prRes, woRes] = await Promise.allSettled([
-        api.get('/product-results'),
-        api.get('/work-orders'),
-      ]);
-
+      const prRes = await api.get('/product-results');
       const localList = readCache(PRODUCT_RESULT_STORAGE_KEY).map(normalizeApiResult);
-      if (prRes.status === 'fulfilled') {
-        const rawApi = prRes.value?.data?.data || prRes.value?.data || [];
-        if (Array.isArray(rawApi)) {
-          const apiList = rawApi.map(normalizeApiResult);
-          const mergedMap = new Map();
+      const rawApi = prRes?.data?.data || prRes?.data || [];
+      if (Array.isArray(rawApi)) {
+        const apiList = rawApi.map(normalizeApiResult);
+        const mergedMap = new Map();
 
-          localList.forEach((item) => {
-            const key = String(item.prNo || item.id).trim().toLowerCase();
-            if (key) mergedMap.set(key, item);
-          });
-          apiList.forEach((item) => {
-            const key = String(item.prNo || item.id).trim().toLowerCase();
-            const prev = mergedMap.get(key);
-            if (key) {
-              mergedMap.set(key, {
-                ...prev,
-                ...item,
-                product_id: item.product_id || prev?.product_id || null,
-                part_number: item.part_number || prev?.part_number || '',
-              });
-            }
-          });
+        localList.forEach((item) => {
+          const key = String(item.prNo || item.id).trim().toLowerCase();
+          if (key) mergedMap.set(key, item);
+        });
+        apiList.forEach((item) => {
+          const key = String(item.prNo || item.id).trim().toLowerCase();
+          const prev = mergedMap.get(key);
+          if (key) {
+            mergedMap.set(key, {
+              ...prev,
+              ...item,
+              product_id: item.product_id || prev?.product_id || null,
+              part_number: item.part_number || prev?.part_number || '',
+            });
+          }
+        });
 
-          const merged = sortNewestResults(Array.from(mergedMap.values()));
-          setProductResults(merged);
-          writeCache(PRODUCT_RESULT_STORAGE_KEY, merged);
-        }
-      } else {
-        setProductResults(sortNewestResults(localList));
+        const merged = sortNewestResults(Array.from(mergedMap.values()));
+        setProductResults(merged);
+        writeCache(PRODUCT_RESULT_STORAGE_KEY, merged);
       }
-
-      const apiWo = woRes.status === 'fulfilled'
-        ? (woRes.value?.data?.data || woRes.value?.data || [])
-        : [];
-      setWorkOrders(readMergedWorkOrders(apiWo));
+    } catch {
+      const localList = readCache(PRODUCT_RESULT_STORAGE_KEY).map(normalizeApiResult);
+      setProductResults(sortNewestResults(localList));
     } finally {
       setSyncing(false);
     }
   }, []);
 
+  // Load awal hanya daftar product-results agar tidak tertahan endpoint work-orders
   useEffect(() => {
     fetchResults();
   }, [fetchResults]);
+
+  // Lazy-load work-orders saat form dibuka
+  useEffect(() => {
+    if (viewMode === 'form') {
+      fetchWorkOrders();
+    }
+  }, [viewMode, fetchWorkOrders]);
 
   const resultSummary = useMemo(() => {
     let approvedCount = 0;
@@ -669,6 +689,7 @@ export default function ProductResult() {
 
       if (cleanPayload.status === 'Disetujui') {
         markWorkOrderCompleted(cleanPayload.refWO, cleanPayload.date, workOrders);
+        invalidateInventoryCache();
       }
 
       const apiRecord = response.data?.data ? normalizeApiResult(response.data.data) : null;
@@ -733,6 +754,7 @@ export default function ProductResult() {
       }
 
       markWorkOrderCompleted(item.refWO, extractCleanDate(item), workOrders);
+      invalidateInventoryCache();
 
       const updatedList = productResults.map((pr) => (pr.id === item.id ? updatedRecord : pr));
       setProductResults(updatedList);
@@ -1098,7 +1120,10 @@ export default function ProductResult() {
           <button
             type="button"
             disabled={syncing}
-            onClick={fetchResults}
+            onClick={() => {
+              fetchResults();
+              fetchWorkOrders(true);
+            }}
             className="p-2 rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
             title="Sinkronkan Product Result"
           >

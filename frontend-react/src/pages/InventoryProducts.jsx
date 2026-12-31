@@ -130,7 +130,9 @@ export default function InventoryProducts() {
         setError('Gagal memuat data produk.');
       }
     } finally {
-      setLoading(false);
+      if (keyword === searchRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -149,18 +151,25 @@ export default function InventoryProducts() {
     return () => clearTimeout(timeout);
   }, [search, fetchProducts]);
 
-  // Customers & Suppliers cuma di-load sekali saat modal Tambah/Edit dibuka
+  // Customers & Suppliers cuma di-load saat modal Tambah/Edit dibuka; retry otomatis kalau sempat gagal
   useEffect(() => {
     if (!showModal || masterLoadedRef.current) return;
-    masterLoadedRef.current = true;
+    let active = true;
     Promise.allSettled([getCustomers(), getSuppliers()]).then(([custRes, supRes]) => {
+      if (!active) return;
       if (custRes.status === 'fulfilled') {
         setCustomers(custRes.value.data?.data || custRes.value.data || []);
       }
       if (supRes.status === 'fulfilled') {
         setSuppliers(supRes.value.data?.data || supRes.value.data || []);
       }
+      if (custRes.status === 'fulfilled' && supRes.status === 'fulfilled') {
+        masterLoadedRef.current = true;
+      }
     });
+    return () => {
+      active = false;
+    };
   }, [showModal]);
 
   // Ajukan PR dari halaman Inventory
@@ -235,6 +244,7 @@ export default function InventoryProducts() {
         await createProduct(payload);
       }
       swalToast('Produk berhasil disimpan via API.', 'success');
+      fetchProducts();
     } catch {
       let currentLocal = safeReadArray(PRODUCTS_STORAGE_KEY);
       if (editingProduct) {
@@ -250,10 +260,10 @@ export default function InventoryProducts() {
         swalToast('Produk ditambahkan (Offline Mode).', 'success');
       }
       safeWriteJson(PRODUCTS_STORAGE_KEY, currentLocal);
+      setProducts(currentLocal);
     } finally {
       setShowModal(false);
       setSaving(false);
-      fetchProducts();
     }
   };
 
@@ -391,13 +401,13 @@ export default function InventoryProducts() {
     try {
       await deleteProduct(product.id || product.part_number);
       swalToast('Produk berhasil dihapus.', 'success');
+      fetchProducts();
     } catch {
       let currentLocal = safeReadArray(PRODUCTS_STORAGE_KEY);
       currentLocal = currentLocal.filter((item) => item.id !== product.id && item.part_number !== product.part_number);
       safeWriteJson(PRODUCTS_STORAGE_KEY, currentLocal);
+      setProducts(currentLocal);
       swalToast('Produk dihapus (Offline Mode).', 'success');
-    } finally {
-      fetchProducts();
     }
   };
 

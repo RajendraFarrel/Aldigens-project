@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useMemo, useCallback } from 'react';
+﻿import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import {
   Receipt, PlusCircle, ArrowLeft, Save, Edit3, Trash2, Printer,
@@ -629,19 +629,31 @@ export default function PurchasePayment() {
 
   const [formData, setFormData] = useState(() => createEmptyForm([]));
 
+  const suppliersLoadedRef = useRef(false);
+
+  const loadSuppliersOnce = useCallback(async (force = false) => {
+    if (!force && suppliersLoadedRef.current) return;
+    suppliersLoadedRef.current = true;
+    try {
+      const supRes = await api.get('/suppliers', { timeout: 5000 });
+      const rawSup = supRes?.data?.data?.data ?? supRes?.data?.data ?? supRes?.data;
+      if (Array.isArray(rawSup) && rawSup.length > 0) {
+        setSuppliers(rawSup);
+        safeWriteStorage(SUPPLIER_STORAGE_KEY, rawSup);
+      }
+    } catch {
+      setSuppliers(safeReadStorage(SUPPLIER_STORAGE_KEY, []));
+    }
+  }, []);
+
   const loadData = useCallback(async (isInitial = false) => {
     if (!isInitial) setLoading(true);
     setError('');
-    try {
-      const [invRes, payRes, supRes] = await Promise.allSettled([
-        getPurchaseInvoices(),
-        getPurchasePayments(),
-        api.get('/suppliers', { timeout: 5000 }),
-      ]);
 
-      const localInv = safeReadStorage(PI_STORAGE_KEY, []);
-      if (invRes.status === 'fulfilled') {
-        const rawInv = invRes.value?.data?.data?.data ?? invRes.value?.data?.data ?? invRes.value?.data ?? invRes.value;
+    const invTask = getPurchaseInvoices()
+      .then((invRes) => {
+        const localInv = safeReadStorage(PI_STORAGE_KEY, []);
+        const rawInv = invRes?.data?.data?.data ?? invRes?.data?.data ?? invRes?.data ?? invRes;
         if (Array.isArray(rawInv)) {
           const mergedInv = mergeInvoices(rawInv, localInv, true);
           setAllInvoices(mergedInv);
@@ -649,13 +661,15 @@ export default function PurchasePayment() {
         } else {
           setAllInvoices(localInv);
         }
-      } else {
-        setAllInvoices(localInv);
-      }
+      })
+      .catch(() => {
+        setAllInvoices(safeReadStorage(PI_STORAGE_KEY, []));
+      });
 
-      const localPay = safeReadStorage(PP_STORAGE_KEY, []);
-      if (payRes.status === 'fulfilled') {
-        const rawPay = payRes.value?.data?.data?.data ?? payRes.value?.data?.data ?? payRes.value?.data ?? payRes.value;
+    const payTask = getPurchasePayments()
+      .then((payRes) => {
+        const localPay = safeReadStorage(PP_STORAGE_KEY, []);
+        const rawPay = payRes?.data?.data?.data ?? payRes?.data?.data ?? payRes?.data ?? payRes;
         if (Array.isArray(rawPay)) {
           const mergedPay = mergeAndSortPayments(rawPay, localPay, true);
           setPayments(mergedPay);
@@ -663,19 +677,13 @@ export default function PurchasePayment() {
         } else {
           setPayments(mergeAndSortPayments([], localPay, false));
         }
-      } else {
-        setPayments(mergeAndSortPayments([], localPay, false));
-      }
+      })
+      .catch(() => {
+        setPayments(mergeAndSortPayments([], safeReadStorage(PP_STORAGE_KEY, []), false));
+      });
 
-      if (supRes.status === 'fulfilled') {
-        const rawSup = supRes.value?.data?.data?.data ?? supRes.value?.data?.data ?? supRes.value?.data;
-        if (Array.isArray(rawSup) && rawSup.length > 0) {
-          setSuppliers(rawSup);
-          safeWriteStorage(SUPPLIER_STORAGE_KEY, rawSup);
-        }
-      } else {
-        setSuppliers(safeReadStorage(SUPPLIER_STORAGE_KEY, []));
-      }
+    try {
+      await Promise.allSettled([invTask, payTask]);
     } catch {
       setError('Gagal memuat data dari server.');
     } finally {
@@ -687,6 +695,12 @@ export default function PurchasePayment() {
     cleanupBlockingOverlays();
     loadData(true);
   }, [loadData]);
+
+  useEffect(() => {
+    if (viewMode === 'form') {
+      loadSuppliersOnce();
+    }
+  }, [viewMode, loadSuppliersOnce]);
 
   const paidByInvoiceMap = useMemo(
     () => buildPaidByInvoiceMap(payments, editingId),
@@ -897,7 +911,9 @@ export default function PurchasePayment() {
     setError('');
     setFormData(createEmptyForm(payments));
     setViewMode('form');
-    loadData(true);
+    if (allInvoices.length === 0) {
+      loadData(true);
+    }
   };
 
   const handleOpenEditForm = (rawItem) => {

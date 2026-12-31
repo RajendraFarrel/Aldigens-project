@@ -17,6 +17,7 @@ class MasterSetting extends Model
         'account_no',
         'account_name',
         'description',
+        'source',
         'is_active',
         'sort_order',
     ];

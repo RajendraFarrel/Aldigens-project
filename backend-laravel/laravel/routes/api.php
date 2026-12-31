@@ -51,8 +51,7 @@ use App\Http\Controllers\Api\MaterialReleaseController;
 use App\Http\Controllers\Api\ProductResultController;
 use App\Http\Controllers\Api\MasterSettingController;
 
-
-/*  
+/*
 |--------------------------------------------------------------------------
 | API Routes
 |--------------------------------------------------------------------------
@@ -71,9 +70,6 @@ Route::get('/ping', function () {
     ]);
 });
 
-// Endpoint untuk mengatasi error 404 pada Dashboard Financials
-Route::get('/dashboard-financials', [DashboardController::class, 'getFinancials']);
-
 // -----------------------------------------------
 // Protected routes (butuh Sanctum token)
 // -----------------------------------------------
@@ -84,6 +80,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::put('/profile', [AuthController::class, 'updateProfile']);
     Route::put('/profile/password', [AuthController::class, 'changePassword']);
+
+    // Dashboard Financials
+    Route::get('/dashboard-financials', [DashboardController::class, 'getFinancials']);
 
     // -----------------------------------------------
     // Dashboard Inventory
@@ -98,8 +97,7 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('permission:inventory.products.manage');
     Route::post('/inventory/products/import', [ProductController::class, 'import'])
         ->middleware('permission:inventory.products.manage');
-        
-    Route::apiResource('/inventory/products', ProductController::class)->only([]);
+
     Route::get('/inventory/products', [ProductController::class, 'index'])
         ->middleware('permission:inventory.products.view');
     Route::get('/inventory/products/{inventory_product}', [ProductController::class, 'show'])
@@ -299,6 +297,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // --- Existing routes (modul Sales) ---
     Route::apiResource('quotations', QuotationController::class);
+    Route::post('/quotations/{id}/convert-to-po', [PurchaseOrderController::class, 'storeFromQuotation']);
     Route::get('/sales-orders', [SalesOrderController::class, 'index']);
     Route::post('/sales-orders', [SalesOrderController::class, 'store']);
     Route::get('/sales-orders/{id}', [SalesOrderController::class, 'show']);
@@ -316,8 +315,6 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/invoices/{id}', [InvoiceController::class, 'show']);
     Route::put('/invoices/{id}', [InvoiceController::class, 'updateStatus']);
     Route::post('/invoices/{id}/post-jurnal', [InvoiceController::class, 'postJurnal']);
-    Route::post('/quotations/{id}/convert-to-po', [PurchaseOrderController::class, 'storeFromQuotation']);
-    Route::put('/quotations/{id}', [QuotationController::class, 'update']);
 
     // --- Modul Akuntansi ---
     Route::get('/accounting/accounts', [AccountController::class, 'index'])
